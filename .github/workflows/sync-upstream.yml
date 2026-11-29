@@ -31,7 +31,10 @@ jobs:
       - name: Fetch upstream
         run: |
           git remote add upstream "https://github.com/${UPSTREAM}.git"
-          git fetch --tags upstream main
+          # Upstream releases the same v* numbers we do, and the checkout brought our own
+          # tags. Force upstream's tags over them here: main is their mirror, and the
+          # Compare step names the release by upstream's tag.
+          git fetch --tags --force upstream main
 
       - name: Compare
         id: cmp
