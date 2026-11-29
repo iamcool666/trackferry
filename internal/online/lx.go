@@ -16,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"trackferry/internal/names"
 )
 
 // Lx is 洛雪音乐 (LX Music) served by a self-hosted server, spoken to over its Subsonic
@@ -222,50 +220,6 @@ func lxNote(id, suffix string) string {
 		return strings.ToUpper(suffix)
 	}
 	return p
-}
-
-// ArtistSongs lists songs by one singer, for a singer's list that the library cannot fill.
-func (l *Lx) ArtistSongs(ctx context.Context, artist string, limit int) ([]Candidate, error) {
-	var r struct {
-		Status string `json:"status"`
-		Songs  struct {
-			Song []struct {
-				ID       string `json:"id"`
-				Title    string `json:"title"`
-				Artist   string `json:"artist"`
-				Duration int    `json:"duration"`
-				Suffix   string `json:"suffix"`
-				IsLocal  bool   `json:"isLocal"`
-			} `json:"song"`
-		} `json:"searchResult3"`
-	}
-	v := url.Values{"query": {strings.Join(strings.Fields(artist), " ")},
-		"songCount": {fmt.Sprint(max(limit, 20))}, "songOffset": {"0"}, "artistCount": {"0"}, "albumCount": {"0"}}
-	if err := l.get(ctx, "search3", v, &r); err != nil {
-		return nil, err
-	}
-	if r.Status != "ok" {
-		return nil, errors.New("没有找到这个歌手")
-	}
-	seen := map[string]bool{}
-	var out []Candidate
-	for _, s := range r.Songs.Song {
-		if s.ID == "" || s.IsLocal || seen[names.Norm(s.Title)] {
-			continue
-		}
-		// The search answers with other singers too; only songs this singer is on count.
-		if !names.ArtistMatch(s.Artist, artist) {
-			continue
-		}
-		d := time.Duration(s.Duration) * time.Second
-		seen[names.Norm(s.Title)] = true
-		// Every song here comes from the server's own resolvers, which is a way of playing what
-		// the platform does not hand out freely. These are songs a listener asked for by name,
-		// so they may be kept on disk like any other (see cache.keep).
-		out = append(out, Candidate{Source: "lx", ID: s.ID, Title: s.Title, Artist: s.Artist,
-			Duration: d, DurationMS: d.Milliseconds(), Note: lxNote(s.ID, s.Suffix)})
-	}
-	return out[:min(limit, len(out))], nil
 }
 
 // Resolve implements Source. The address points back at the server, which talks to its own
