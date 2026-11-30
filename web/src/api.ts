@@ -67,6 +67,8 @@ export interface Device {
   mp3: boolean;
   /** ffmpeg is there, so mp3 can be turned on. */
   can_mp3: boolean;
+  /** 飞牛音乐 is linked: it converts its own songs, ffmpeg or not. */
+  feiniu_mp3: boolean;
   /** What this model's firmware does differently. */
   notes: { kind: string; text: string }[];
 }

@@ -220,7 +220,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 				} else {
 					rt.Because("转码", "用转好的 320k MP3")
 				}
-			case errors.Is(err, stream.ErrNotLossless):
+			case errors.Is(err, stream.ErrNotLossless), errors.Is(err, stream.ErrNoConverter):
 			default:
 				d.Log.Warn("转码　没转成，改放原文件", "歌", rt.Label(), "原因", err)
 				rt.Because("转码", "没转成，放原文件：%v", err)
@@ -231,7 +231,11 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 		}
 		if h != nil && h.Lossless() && d.Store != nil {
 			if dv, e := d.Store.Device(context.Background(), dev); e == nil && xiaomi.NoFLAC(dv.Hardware) {
-				rt.Because("格式", "这个型号放不了无损原文件：不出声就在音箱页打开“无损转 MP3”，或换在线 MP3 版本")
+				if dv.MP3Off {
+					rt.Because("格式", "这个型号据说放不了无损原文件，你关了“无损转 MP3”：不出声就在音箱页打开它")
+				} else {
+					rt.Because("格式", "这个型号放不了无损原文件，这首又没能转成 MP3：换在线 MP3 版本，或用带 ffmpeg 的镜像")
+				}
 			}
 		}
 	case rt.Found() != nil:

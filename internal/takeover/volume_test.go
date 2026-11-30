@@ -87,9 +87,11 @@ func TestFadingReadingIsNotTheVolume(t *testing.T) {
 	}
 }
 
-// Turned up since it was last read: that answer is believed, a mute only lowers.
+// Turned up since it was last read: that answer is believed, a mute only lowers. The read goes
+// out before the mute, and a speaker answers in that order (#38).
 func TestLouderReadingIsTheVolume(t *testing.T) {
 	e, sp, _ := setup(t)
+	sp.inOrder = true
 	e.know("d1", 40)
 	sp.mu.Lock()
 	sp.volume = 60

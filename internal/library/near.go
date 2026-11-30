@@ -44,7 +44,7 @@ func (l *Library) Near(title, artist, request string) Result {
 // nearBy allows for one of both to have been misheard, not for both.
 func (x *index) nearBy(title, artist, request string) Result {
 	want := names.Norm(title)
-	if len(x.byArtist[names.Norm(artist)]) > 0 {
+	if len(x.artist(artist)) > 0 {
 		return x.gather(x.titlesNear(want, true), artist, request)
 	}
 	if want == "" {

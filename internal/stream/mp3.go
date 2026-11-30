@@ -88,13 +88,49 @@ func (m *MP3) pathOf(key string) string {
 	return filepath.Join(m.Dir, hex.EncodeToString(sum[:16])+".mp3")
 }
 
-// Convert returns the MP3 of key, converting it first. in is a file path, or "-" with body
-// carrying the source (it is closed). Callers asking for the same key share one conversion.
+// ErrNoConverter means nothing here can convert the song: no ffmpeg, and it is not one 飞牛
+// converts. It is played as it is.
+var ErrNoConverter = errors.New("没有能转这首歌的：没有 ffmpeg")
+
+// Convert returns the MP3 of key, converting it with ffmpeg first. in is a file path, or "-"
+// with body carrying the source (it is closed). Callers asking for the same key share one
+// conversion.
 func (m *MP3) Convert(ctx context.Context, key, in string, body io.ReadCloser) (string, error) {
-	if p, ok := m.Cached(key); ok {
+	if m.FFmpeg == "" {
 		if body != nil {
 			body.Close()
 		}
+		return "", ErrNoConverter
+	}
+	return m.Make(ctx, key, func(ctx context.Context, tmp string) error {
+		b := body
+		if b != nil {
+			defer b.Close()
+		}
+		return m.ffmpeg(ctx, in, cmdStdin(in, b), tmp)
+	}, func() {
+		if body != nil {
+			body.Close()
+		}
+	})
+}
+
+func cmdStdin(in string, body io.ReadCloser) io.Reader {
+	if in == "-" && body != nil {
+		return body
+	}
+	return nil
+}
+
+// Make returns the MP3 of key, made by fill first: fill writes the whole file to tmp within
+// the time it is given. unused, when set, runs when fill will not: the file was there, or
+// another caller is making it. Callers asking for the same key share one making.
+func (m *MP3) Make(ctx context.Context, key string, fill func(ctx context.Context, tmp string) error, unused func()) (string, error) {
+	if unused == nil {
+		unused = func() {}
+	}
+	if p, ok := m.Cached(key); ok {
+		unused()
 		return p, nil
 	}
 	m.mu.Lock()
@@ -103,14 +139,14 @@ func (m *MP3) Convert(ctx context.Context, key, in string, body io.ReadCloser) (
 		c = &conversion{done: make(chan struct{})}
 		m.running[key] = c
 		go func() {
-			c.path, c.err = m.convert(key, in, body)
+			c.path, c.err = m.make(key, fill)
 			m.mu.Lock()
 			delete(m.running, key)
 			m.mu.Unlock()
 			close(c.done)
 		}()
-	} else if body != nil {
-		body.Close()
+	} else {
+		unused()
 	}
 	m.mu.Unlock()
 	select {
@@ -121,48 +157,25 @@ func (m *MP3) Convert(ctx context.Context, key, in string, body io.ReadCloser) (
 	}
 }
 
-func (m *MP3) convert(key, in string, body io.ReadCloser) (string, error) {
-	if body != nil {
-		defer body.Close()
-	}
+func (m *MP3) make(key string, fill func(ctx context.Context, tmp string) error) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), m.Limit)
 	defer cancel()
-	select {
-	case m.slot <- struct{}{}:
-		defer func() { <-m.slot }()
-	case <-ctx.Done():
-		return "", errors.New("转码排队超时")
-	}
 	if err := os.MkdirAll(m.Dir, 0o755); err != nil {
 		return "", err
 	}
 	out := m.pathOf(key)
 	tmp := out + ".part"
 	os.Remove(tmp)
-	// 44.1 kHz stereo at a constant 320 kbps: every speaker plays it and a start in the middle
-	// is exact. No tags and no cover: some firmware chokes on a large ID3 block.
-	cmd := exec.CommandContext(ctx, m.FFmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-		"-i", in, "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-ac", "2", "-ar", "44100",
-		"-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "0", "-write_id3v1", "0", "-f", "mp3", tmp)
-	if body != nil {
-		cmd.Stdin = body
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := fill(ctx, tmp); err != nil {
 		os.Remove(tmp)
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 200 {
-			msg = msg[len(msg)-200:]
-		}
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("转码超过 %d 秒", int(m.Limit.Seconds()))
 		}
-		return "", fmt.Errorf("ffmpeg 失败：%v %s", err, msg)
+		return "", err
 	}
 	if fi, err := os.Stat(tmp); err != nil || fi.Size() == 0 {
 		os.Remove(tmp)
-		return "", errors.New("ffmpeg 没有输出")
+		return "", errors.New("转码没有输出")
 	}
 	if err := os.Rename(tmp, out); err != nil {
 		os.Remove(tmp)
@@ -170,6 +183,37 @@ func (m *MP3) convert(key, in string, body io.ReadCloser) (string, error) {
 	}
 	m.trim(out)
 	return out, nil
+}
+
+// ffmpeg converts in (a path, or "-" for stdin) to tmp.
+func (m *MP3) ffmpeg(ctx context.Context, in string, stdin io.Reader, tmp string) error {
+	select {
+	case m.slot <- struct{}{}:
+		defer func() { <-m.slot }()
+	case <-ctx.Done():
+		return errors.New("转码排队超时")
+	}
+	// 44.1 kHz stereo at a constant 320 kbps: every speaker plays it and a start in the middle
+	// is exact. No tags and no cover: some firmware chokes on a large ID3 block.
+	cmd := exec.CommandContext(ctx, m.FFmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+		"-i", in, "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-ac", "2", "-ar", "44100",
+		"-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "0", "-write_id3v1", "0", "-f", "mp3", tmp)
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 200 {
+			msg = msg[len(msg)-200:]
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("ffmpeg 失败：%v %s", err, msg)
+	}
+	return nil
 }
 
 // trim deletes the least recently used files until the directory fits its cap, never keep.
@@ -234,7 +278,7 @@ func (s *Server) WarmMP3(rel string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.MP3.Limit)
 		defer cancel()
-		if _, err := s.mp3Of(ctx, rel); err != nil && !errors.Is(err, ErrNotLossless) && s.Log != nil {
+		if _, err := s.mp3Of(ctx, rel); err != nil && !errors.Is(err, ErrNotLossless) && !errors.Is(err, ErrNoConverter) && s.Log != nil {
 			s.Log.Warn("转码　提前转下一首失败", "原因", err)
 		}
 	}()
@@ -254,6 +298,29 @@ func (s *Server) mp3Of(ctx context.Context, rel string) (string, error) {
 		}
 		if p, ok := s.MP3.Cached(rel); ok {
 			return p, nil
+		}
+		if s.Transcode != nil {
+			// 飞牛 converts its own songs: no ffmpeg needed, and nothing to pull through here.
+			p, err := s.MP3.Make(ctx, rel, func(ctx context.Context, tmp string) error {
+				f, err := os.Create(tmp)
+				if err != nil {
+					return err
+				}
+				err = s.Transcode(ctx, rel, f)
+				if cerr := f.Close(); err == nil {
+					err = cerr
+				}
+				return err
+			}, nil)
+			if err == nil || ctx.Err() != nil || s.MP3.FFmpeg == "" {
+				return p, err
+			}
+			if s.Log != nil {
+				s.Log.Warn("转码　飞牛没转成，改用 ffmpeg", "原因", err)
+			}
+		}
+		if s.MP3.FFmpeg == "" {
+			return "", ErrNoConverter
 		}
 		// Opened apart from the caller: a conversion it gave up on still finishes and is kept.
 		resp, err := open(context.WithoutCancel(ctx), "")

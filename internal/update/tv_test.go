@@ -23,7 +23,7 @@ func tvWorld(t *testing.T, body string, sign func(sum string) []byte) (*Checker,
 	publicKey = base64.StdEncoding.EncodeToString(pub)
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		name := "/madrays/trackferry/releases/download/v1.3.0/trackferry-tv-1.3.0-arm64-v8a.apk"
+		name := "/madrays/trackferry/releases/download/v1.3.0/trackferry-tv-1.3.0-android-arm64-v8a.apk"
 		switch r.URL.Path {
 		case name:
 			hits.Add(1)

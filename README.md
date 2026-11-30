@@ -161,9 +161,9 @@ TRACKFERRY_URL: "http://192.168.1.10:18561"
 ```
 
 > [!WARNING]
-> **音箱放 FLAC 不出声？** L05B、L05C、LX05、LX06、L16A 等型号放不了无损。把 `compose.yaml` 里的 `image` 改成 **`madrays/trackferry:ffmpeg`**，装好后在“音箱”页点开那台音箱，打开 **“无损转 MP3”**：无损歌先在 NAS 上转成 320k MP3 再放。默认镜像不带 ffmpeg，看不到这个开关。
+> **音箱放 FLAC 不出声？** L05B、L05C、LX05、L16A 等型号放不了无损，TrackFerry 默认先把无损歌转成 320k MP3 再给它们（你的能放无损就在音箱页关掉“无损转 MP3”）。飞牛音乐里的歌由飞牛转，默认镜像就行（48 kHz 的歌结尾会少最多 2 秒左右）。音乐文件夹里的歌要 ffmpeg：把 `compose.yaml` 里的 `image` 改成 **`madrays/trackferry:ffmpeg`**。别的型号不出声，装了 ffmpeg 后在“音箱”页点开那台音箱，打开 **“无损转 MP3”**。
 >
-> 代价：每首歌第一次要等几秒（ARM 小盒子可能十几秒）、转码时占一个 CPU 核、MP3 有损；这个镜像约 220 MB，不能在设置页一键更新。详见[无损转 MP3](docs/configuration.md#无损转-mp3)。
+> ffmpeg 的代价：每首歌第一次要等几秒（ARM 小盒子可能十几秒）、转码时占一个 CPU 核、MP3 有损；这个镜像约 220 MB，不能在设置页一键更新。详见[无损转 MP3](docs/configuration.md#无损转-mp3)。
 
 **3. 启动**
 

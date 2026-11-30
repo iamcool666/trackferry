@@ -742,9 +742,11 @@ type deviceView struct {
 	TakeoverAllowed bool `json:"takeover_allowed"`
 	CanWake         bool `json:"can_wake"`
 	CanHush         bool `json:"can_hush"`
-	// CanMP3 is whether ffmpeg is there for the lossless-to-MP3 switch.
-	CanMP3 bool          `json:"can_mp3"`
-	Notes  []xiaomi.Note `json:"notes"`
+	// CanMP3 is whether ffmpeg is there for the lossless-to-MP3 switch; FeiniuMP3 whether
+	// 飞牛音乐 is, which converts its own songs without it.
+	CanMP3    bool          `json:"can_mp3"`
+	FeiniuMP3 bool          `json:"feiniu_mp3"`
+	Notes     []xiaomi.Note `json:"notes"`
 }
 
 func (s *Server) deviceView(d store.Device) deviceView {
@@ -753,8 +755,12 @@ func (s *Server) deviceView(d store.Device) deviceView {
 	if notes == nil {
 		notes = []xiaomi.Note{}
 	}
-	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.MP3 != nil, notes}
+	d.MP3 = xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off) // what is done, chosen or not
+	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.feiniuMP3(), notes}
 }
+
+// feiniuMP3 is whether 飞牛音乐 is linked and can convert its songs.
+func (s *Server) feiniuMP3() bool { return s.Feiniu != nil && s.Feiniu.Ready() }
 
 func (s *Server) takeoverAllowed(d store.Device) bool {
 	return s.Config.TakeoverAllowed(firstNonEmpty(d.Alias, d.Name))

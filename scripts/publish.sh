@@ -90,24 +90,21 @@ git push origin "$tag"
 assets=(compose.yaml dist/trackferry-homeassistant.zip)
 mkdir -p dist
 git archive --format=zip -o dist/trackferry-homeassistant.zip HEAD custom_components/trackferry # unpacks into the configuration folder
-# Named trackferry-<version>-<os>-<arch>. The same files go up again under the names used before
-# 1.9.0 (trackferry-linux-<goarch>, trackferry-tv-<version>-<abi>.apk), which servers of those
-# versions ask for; the signature covers the content, so one .sig serves both names.
-# internal/update ServerAssets and TVAssets hold the same names.
+# Named trackferry-<version>-<os>-<arch>, as internal/update ServerAssets and TVAssets ask.
+# Since 1.12.0 they no longer go up again under the names before 1.9.0: servers that old update
+# by pulling the image (docs/deployment.md).
 for arch in amd64 arm64 arm; do
   name=$arch; [ $arch = arm ] && name=armv7
-  f="dist/trackferry-$v-linux-$name" old="dist/trackferry-linux-$arch"
+  f="dist/trackferry-$v-linux-$name"
   cp "dist/$arch/trackferry" "$f"
   go run ./scripts/sign "$v" "$arch" "$f" > "$f.sig"
-  cp "$f" "$old"; cp "$f.sig" "$old.sig"
-  assets+=("$f" "$f.sig" "$old" "$old.sig")
+  assets+=("$f" "$f.sig")
 done
 # The television apps: the server fetches these and checks the signature (internal/update/tv.go).
 for abi in armeabi-v7a arm64-v8a; do
-  f="dist/trackferry-tv-$v-android-$abi.apk" old="dist/trackferry-tv-$v-$abi.apk"
+  f="dist/trackferry-tv-$v-android-$abi.apk"
   go run ./scripts/sign "$v" "android/$abi" "$f" > "$f.sig"
-  cp "$f" "$old"; cp "$f.sig" "$old.sig"
-  assets+=("$f" "$f.sig" "$old" "$old.sig")
+  assets+=("$f" "$f.sig")
 done
 if have="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' 2>/dev/null)"; then
   missing=0

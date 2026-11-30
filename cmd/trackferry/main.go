@@ -254,12 +254,14 @@ func serve() error {
 	hub := live.New()
 	streams := stream.New(cfg.PublicBaseURL, cfg.MusicDir)
 	streams.Log = log
-	if ff := stream.FindFFmpeg(cfg.FFmpeg); ff != "" {
-		mb := cfg.MP3CacheMB
-		if mb <= 0 {
-			mb = 2048
-		}
-		streams.MP3 = stream.NewMP3(ff, filepath.Join(cfg.DataDir, "mp3"), int64(mb)<<20)
+	mb := cfg.MP3CacheMB
+	if mb <= 0 {
+		mb = 2048
+	}
+	// Without ffmpeg it still keeps what 飞牛音乐 converts.
+	ff := stream.FindFFmpeg(cfg.FFmpeg)
+	streams.MP3 = stream.NewMP3(ff, filepath.Join(cfg.DataDir, "mp3"), int64(mb)<<20)
+	if ff != "" {
 		log.Info("转码　找到 ffmpeg，音箱可以打开“无损转 MP3”", "路径", ff, "缓存上限MB", mb)
 	} else if cfg.FFmpeg != "" {
 		log.Warn("转码　配置的 ffmpeg 找不到，“无损转 MP3”不可用", "配置", cfg.FFmpeg)
@@ -334,6 +336,17 @@ func serve() error {
 		}
 		return func(ctx context.Context, rng string) (*http.Response, error) { return fn.Open(ctx, t.GUID, rng) }, "." + ext
 	}
+	streams.Transcode = func(ctx context.Context, rel string, w io.Writer) error {
+		t, ok := lib.ByPath(rel)
+		if !ok || !fn.Ready() {
+			return errors.New("飞牛音乐里没有这首歌，或者没连上")
+		}
+		short, err := fn.MP3(ctx, t.GUID, 320, t.SampleRate, w)
+		if err == nil && short > 0 {
+			log.Info("转码　飞牛转成 MP3，飞牛不给最后一段，结尾短一点", "歌", t.Title, "短了秒", fmt.Sprintf("%.1f", short.Seconds()))
+		}
+		return err
+	}
 	go fn.Run(ctx)
 	go lib.Run(ctx)
 	client := online.Client()
@@ -398,12 +411,11 @@ func serve() error {
 		return d.Name
 	}
 	dispatcher := &takeover.Dispatcher{Live: hub, Name: speakerName, Engine: engine, Store: st, Router: router, Streams: streams, Log: log, SilentWhenMissing: true,
+		// Lossless songs reach it as MP3 when it is set so, or is a model known to stay silent on
+		// them. What cannot be converted (no ffmpeg, not 飞牛's) is played as it is.
 		MP3: func(id string) bool {
-			if streams.MP3 == nil {
-				return false
-			}
 			d, err := st.Device(context.Background(), id)
-			return err == nil && d.MP3
+			return err == nil && xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off)
 		},
 		Allowed: func(id string) bool {
 			name := speakerName(id)

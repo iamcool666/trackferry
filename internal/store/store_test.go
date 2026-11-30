@@ -231,3 +231,30 @@ func TestPruneKeepsTheFirstStartAndTheNewest(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+// The lossless-to-MP3 switch tells "switched off" from "never touched", so a model that
+// converts by default can be switched off.
+func TestDeviceMP3KeepsAnOff(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.SyncDevices(ctx, []DiscoveredDevice{{DeviceID: "a", Name: "书房", Hardware: "L05B"}}, time.Now())
+	for _, c := range []struct {
+		set     *bool
+		on, off bool
+	}{{nil, false, false}, {ptr(true), true, false}, {ptr(false), false, true}} {
+		if c.set != nil {
+			if err := s.SetDeviceMP3(ctx, "a", *c.set); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if d, err := s.Device(ctx, "a"); err != nil || d.MP3 != c.on || d.MP3Off != c.off {
+			t.Errorf("after %v: mp3 %v off %v %v", c.set, d.MP3, d.MP3Off, err)
+		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

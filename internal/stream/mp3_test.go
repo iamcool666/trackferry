@@ -2,7 +2,9 @@ package stream
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,5 +121,64 @@ func TestSongMP3OnlyForLossless(t *testing.T) {
 	h, err := s.SongMP3(context.Background(), "b.flac", "", time.Minute)
 	if err != nil || !strings.HasSuffix(h.URL, ".mp3") || !h.Seekable() {
 		t.Fatal(h, err)
+	}
+}
+
+// 飞牛's songs are converted by 飞牛, ffmpeg or not; when it fails, ffmpeg takes over if it
+// is there. Songs of the music folder need ffmpeg.
+func TestFeiniuConvertsItsOwnSongs(t *testing.T) {
+	music := t.TempDir()
+	os.WriteFile(filepath.Join(music, "b.flac"), []byte("y"), 0o644)
+	setup := func(ffmpeg string, fails bool) (*Server, *int) {
+		s := New("http://nas:1", music)
+		s.MP3 = NewMP3(ffmpeg, t.TempDir(), 1<<20)
+		s.RemotePrefix = "fn:"
+		s.Remote = func(rel string) (Opener, string) {
+			return func(context.Context, string) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("flac"))}, nil
+			}, ".flac"
+		}
+		n := 0
+		s.Transcode = func(ctx context.Context, rel string, w io.Writer) error {
+			n++
+			if fails {
+				w.Write([]byte("half"))
+				return errors.New("飞牛不行")
+			}
+			_, err := w.Write([]byte("FN:" + rel))
+			return err
+		}
+		return s, &n
+	}
+	read := func(s *Server, rel string) string {
+		p, err := s.mp3Of(context.Background(), rel)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		b, _ := os.ReadFile(p)
+		return string(b)
+	}
+
+	s, n := setup("", false)
+	if got := read(s, "fn:g1"); got != "FN:fn:g1" {
+		t.Errorf("without ffmpeg: %s", got)
+	}
+	if read(s, "fn:g1"); *n != 1 {
+		t.Errorf("converted %d times", *n)
+	}
+	if _, err := s.mp3Of(context.Background(), "b.flac"); !errors.Is(err, ErrNoConverter) {
+		t.Errorf("a file without ffmpeg: %v", err)
+	}
+
+	s, _ = setup(fakeFFmpeg(t), true)
+	if got := read(s, "fn:g1"); got != "MP3:flac" {
+		t.Errorf("飞牛 failed, ffmpeg there: %s", got)
+	}
+	s, _ = setup("", true)
+	if got := read(s, "fn:g1"); !strings.Contains(got, "飞牛不行") {
+		t.Errorf("飞牛 failed, no ffmpeg: %s", got)
+	}
+	if entries, _ := os.ReadDir(s.MP3.Dir); len(entries) != 0 {
+		t.Errorf("a failed conversion left %d files", len(entries))
 	}
 }

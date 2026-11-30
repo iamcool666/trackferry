@@ -194,8 +194,11 @@ type Server struct {
 	// returns the URL extension (".flac") too; a nil Opener means it has no such song.
 	Remote       func(rel string) (Opener, string)
 	RemotePrefix string
-	// MP3 converts lossless songs for speakers that ask for it; nil without ffmpeg.
+	// MP3 converts lossless songs for speakers that ask for it, and keeps what it converted.
+	// Without ffmpeg (MP3.FFmpeg ""), only 飞牛音乐's songs convert, by Transcode.
 	MP3 *MP3
+	// Transcode has 飞牛音乐 convert one of its songs (a RemotePrefix name) to MP3, written to w.
+	Transcode func(ctx context.Context, rel string, w io.Writer) error
 
 	mu      sync.Mutex
 	items   map[string]*item
@@ -212,6 +215,9 @@ func New(base, musicDir string) *Server {
 
 // ErrNoBaseURL means public_base_url is not configured, so speakers cannot reach us.
 var ErrNoBaseURL = errors.New("public_base_url is not set")
+
+// FFmpeg reports whether ffmpeg is there to convert any lossless song.
+func (s *Server) FFmpeg() bool { return s.MP3 != nil && s.MP3.FFmpeg != "" }
 
 // Ready reports whether streams can be handed out.
 func (s *Server) Ready() error {

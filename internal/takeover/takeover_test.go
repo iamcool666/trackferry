@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,7 @@ type fakeSpeaker struct {
 	playErr  error
 	speakErr error
 	statusOK bool
+	inOrder  bool // a status read asked for before a volume is answered first, as on the wire
 	playHook func()
 	volHook  func(v int) error // an answer that got lost: the volume is set all the same
 }
@@ -77,6 +79,11 @@ func (f *fakeSpeaker) PlayerOp(_ context.Context, _ string, action string) error
 func (f *fakeSpeaker) SetVolume(_ context.Context, _ string, v int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	for start := time.Now(); f.inOrder && !slices.Contains(f.calls, "status") && time.Since(start) < time.Second; {
+		f.mu.Unlock()
+		time.Sleep(time.Millisecond)
+		f.mu.Lock()
+	}
 	f.log("volume")
 	f.volume = max(v, f.least)
 	f.volumes = append(f.volumes, v)

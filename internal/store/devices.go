@@ -25,7 +25,8 @@ type Device struct {
 	Presence    string    `json:"presence"`
 	Mode        string    `json:"mode"`
 	Hush        string    `json:"hush"` // "" (up to the model) | normal | strong | wait
-	MP3         bool      `json:"mp3"`  // lossless songs reach it as MP3, when ffmpeg is there
+	MP3         bool      `json:"mp3"`  // lossless songs reach it as MP3: switched on
+	MP3Off      bool      `json:"-"`    // switched off; with neither, the model decides (xiaomi.WantsMP3)
 	FirstSeenAt time.Time `json:"first_seen_at"`
 	LastSeenAt  time.Time `json:"last_seen_at"`
 	InAccount   bool      `json:"in_account"`
@@ -153,9 +154,10 @@ func (s *Store) SetDeviceHush(ctx context.Context, id, hush string) error {
 	return err
 }
 
-// SetDeviceMP3 turns the lossless-to-MP3 conversion on or off for one speaker.
+// SetDeviceMP3 turns the lossless-to-MP3 conversion on or off for one speaker. The column
+// holds 0 while nobody chose, 1 for on and 2 for off.
 func (s *Store) SetDeviceMP3(ctx context.Context, id string, on bool) error {
-	v := 0
+	v := 2
 	if on {
 		v = 1
 	}
@@ -172,7 +174,7 @@ func scanDevice(r scanner) (Device, error) {
 	if err := r.Scan(&d.DeviceID, &d.Name, &d.Alias, &d.Model, &d.Hardware, &d.MiotDID, &d.Presence, &d.Mode, &first, &last, &in, &d.Hush, &mp3); err != nil {
 		return d, err
 	}
-	d.InAccount, d.MP3 = in == 1, mp3 == 1
+	d.InAccount, d.MP3, d.MP3Off = in == 1, mp3 == 1, mp3 == 2
 	d.FirstSeenAt, _ = time.Parse(time.RFC3339Nano, first)
 	d.LastSeenAt, _ = time.Parse(time.RFC3339Nano, last)
 	return d, nil

@@ -410,18 +410,19 @@ var errNoAsset = errors.New("这个版本不能在线安装，请用 docker comp
 
 // Asset names are trackferry-<version>-<os>-<arch>; releases before 1.9.0 used the older
 // names, which are still uploaded so servers of those versions keep updating.
-// ServerAssets gives both for the architecture this program runs on, the new one first.
+// ServerAssets gives the program's name in a release for the architecture it runs on. The
+// names before 1.9.0 are no longer published since 1.12.0.
 func ServerAssets(version, goarch string) []string {
 	arch := goarch
 	if arch == "arm" {
 		arch = "armv7" // the only 32-bit ARM that is built
 	}
-	return []string{"trackferry-" + version + "-linux-" + arch, "trackferry-linux-" + goarch}
+	return []string{"trackferry-" + version + "-linux-" + arch}
 }
 
-// TVAssets gives both names of the television app for abi, the new one first.
+// TVAssets gives the television app's name in a release for abi.
 func TVAssets(version, abi string) []string {
-	return []string{"trackferry-tv-" + version + "-android-" + abi + ".apk", "trackferry-tv-" + version + "-" + abi + ".apk"}
+	return []string{"trackferry-tv-" + version + "-android-" + abi + ".apk"}
 }
 
 // findAsset fetches the signature of the first of names the release has; base is its download address.

@@ -9,7 +9,7 @@
 | `TRACKFERRY_LISTEN` | `listen` | `:18561` | 监听地址与端口。只监听一个地址时写成 `192.168.1.10:18561` |
 | `TRACKFERRY_TV_LISTEN` | `tv_listen` | `:18562` | Android TV 独立 TLS 监听地址。设为 `off` 停用 TV 连接和局域网广播 |
 | `TRACKFERRY_CAST` | `cast` | `on` | 投放到局域网里的 DLNA 和 Chromecast 设备。设为 `off` 不再搜索、也不驱动已打开的设备 |
-| `TRACKFERRY_FFMPEG` | `ffmpeg` | 空 | “无损转 MP3”用的 ffmpeg。空着时用 PATH 里的；默认镜像里没有，见下面“无损转 MP3” |
+| `TRACKFERRY_FFMPEG` | `ffmpeg` | 空 | “无损转 MP3”转音乐文件夹里的歌用的 ffmpeg（飞牛音乐的歌由飞牛转，不用它）。空着时用 PATH 里的；默认镜像里没有，见下面“无损转 MP3” |
 | `TRACKFERRY_MP3_CACHE_MB` | `mp3_cache_mb` | `2048` | 转好的 MP3 最多占多少 MB，放在 `data/mp3`，超出先删最久没放的 |
 | `TRACKFERRY_UPDATE_CHECK` | `update_check` | 开 | `off` 关闭定时检查新版本；页面上的手动检查仍可用 |
 | `TRACKFERRY_LX_URL` | `lx.url` | 空 | 自己部署的洛雪音乐（LX Music 服务端）的 Subsonic 地址，如 `http://192.168.1.10:9527/rest`。填了才会用它一起找歌 |
@@ -45,11 +45,16 @@
 
 ## 无损转 MP3
 
-有些型号（L05B、L05C、LX05、LX06、L16A）放不了 FLAC 等无损格式，取了流也不出声。给这台音箱打开“无损转 MP3”后，曲库里的无损歌（flac、wav、ape、aiff、wv、dsf、dff）先在 NAS 上转成 320k MP3 再交给它，其他格式照原样放。
+据用户反馈，有些型号（L05B、L05C、LX05、L16A）放不了 FLAC 等无损格式，取了流也不出声。这几个型号的“无损转 MP3”默认是开的，无损歌（flac、wav、ape、aiff、wv、dsf、dff）会先转成 320k MP3 再交给它，其他格式照原样放；你的这台其实能放无损，就在音箱页把开关关掉。别的型号默认关，放无损不出声时打开。开关在装了 ffmpeg 或连了飞牛音乐时才能打开：没有 ffmpeg 时只转飞牛音乐的歌。
 
-- 需要 ffmpeg。默认镜像不带，换成 `madrays/trackferry:ffmpeg`（或 `1.10-ffmpeg`、`1.10.0-ffmpeg`），约 220 MB，只在 Docker Hub 上。这个镜像不在设置页一键更新，用 `docker compose pull && docker compose up -d` 更新。不用 Docker 的，装好 ffmpeg 放进 PATH 或用 `TRACKFERRY_FFMPEG` 指定。
-- 没转过的歌第一次要等几秒才出声，ARM 小盒子可能十几秒，最多等 90 秒；同一时间只转一首，占一个 CPU 核。下一首会提前转好，转过的直接放。
-- 转不成（超时、源文件读不到、ffmpeg 报错）就照常放原文件，原因写在这首歌的“链路”里。
+谁来转：
+
+- **飞牛音乐里的歌，由飞牛转。** 不需要 ffmpeg，默认镜像就行：TrackFerry 请飞牛转成 MP3，把它分好的小段拼成一个普通 MP3 文件，逐帧核对、和总时长对上了才交给音箱。一首歌通常几秒就转好。
+  - 采样率 48 kHz 的歌，飞牛总是不给最后一段，转出来的结尾会少一点，最多 2 秒左右（实测 0.4～2 秒），日志里会写短了多少。别的采样率完整。
+  - 飞牛没转成（没连上、某一段读不到、核对不上）时，有 ffmpeg 就改用 ffmpeg 转，没有就照常放原文件。
+- **音乐文件夹里的歌，由 ffmpeg 转。** 需要 ffmpeg。默认镜像不带，换成 `madrays/trackferry:ffmpeg`（或 `1.10-ffmpeg`、`1.10.0-ffmpeg`），约 220 MB，只在 Docker Hub 上。这个镜像不在设置页一键更新，用 `docker compose pull && docker compose up -d` 更新。不用 Docker 的，装好 ffmpeg 放进 PATH 或用 `TRACKFERRY_FFMPEG` 指定。没有 ffmpeg 时这些歌照原样放。
+- ffmpeg 转的歌第一次要等几秒才出声，ARM 小盒子可能十几秒，最多等 90 秒；同一时间只转一首，占一个 CPU 核。下一首会提前转好，转过的直接放。
+- 转不成（超时、源文件读不到、转码出错）就照常放原文件，原因写在这首歌的“链路”里。
 - MP3 是有损的。音箱能放无损的就别开。
 
 ## 投放到 DLNA / Chromecast

@@ -80,8 +80,9 @@ function HushPick({ device, onChange }: { device: Device; onChange: (d: Device) 
   );
 }
 
-/** Lossless songs converted to MP3 on the NAS, for models that cannot play them. */
-function MP3Switch({ device, onChange }: { device: Device; onChange: (d: Device) => void }) {
+/** Lossless songs converted to MP3 on the NAS, for models that cannot play them. Models known
+ *  to stay silent on them start switched on; it can always be switched off. */
+function MP3Switch({ device, noFLAC, onChange }: { device: Device; noFLAC: boolean; onChange: (d: Device) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = async (on: boolean) => {
@@ -92,7 +93,9 @@ function MP3Switch({ device, onChange }: { device: Device; onChange: (d: Device)
     <div className="hush spk-mp3">
       <span>无损转 MP3</span>
       <label className="switch"><input type="checkbox" role="switch" checked={device.mp3} disabled={busy} onChange={(e) => void set(e.target.checked)} aria-label={`${deviceTitle(device)}无损转 MP3`} /><span /></label>
-      <small>{device.mp3 ? '无损歌先在 NAS 上转成 320k MP3 再放，第一次要等几秒；转不成就放原文件' : '音箱放无损不出声时打开'}</small>
+      <small>{device.mp3
+        ? `无损歌先转成 320k MP3 再放（飞牛音乐的歌由飞牛转${device.can_mp3 ? '' : '；没装 ffmpeg，音乐文件夹的歌不转'}），第一次要等几秒；转不成就放原文件`
+        : noFLAC ? '关着：无损歌照原文件放。这个型号据说放不了无损，不出声就打开' : '音箱放无损不出声时打开'}</small>
       {error && <p className="field-error" role="alert">{error}</p>}
     </div>
   );
@@ -153,6 +156,7 @@ export function SpeakerRow({ device, watch, onChange, tests }: { device: Device;
 /** Everything that is set on one speaker. */
 function SpeakerSettings({ device, watch, onChange, tests, onClose }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean; onClose: () => void }) {
   const on = device.in_account && device.mode !== 'off';
+  const noFLAC = device.notes?.some((n) => n.kind === 'flac') ?? false; // converted unless switched off
   return (
     <Sheet title={deviceTitle(device)} onClose={onClose} className="spk-sheet">
       <p className="spk-meta">{deviceSubtitle(device)}{on && watch ? <span className={watch.state === 'error' ? 'bad' : ''}>{watchText[watch.state]}{watch.error ? `：${watch.error}` : watch.recorded > 0 ? `，启动后听到 ${watch.recorded} 次点歌` : ''}</span> : null}</p>
@@ -161,8 +165,8 @@ function SpeakerSettings({ device, watch, onChange, tests, onClose }: { device: 
         <p className="spk-hint">{device.in_account ? modeHint[device.mode] : '设置会保留，重新绑定后恢复。'}{device.in_account && !device.takeover_allowed && device.mode !== 'takeover' && <> 接管要先在 config.yaml 的 <code>takeover_speakers</code> 里写上它的名字。</>}</p>
       </section>
       {on && device.mode === 'takeover' && <section className="spk-part"><HushPick device={device} onChange={onChange} /></section>}
-      {on && (device.can_mp3 || device.mp3) && <section className="spk-part"><MP3Switch device={device} onChange={onChange} /></section>}
-      {on && device.notes?.length > 0 && <ul className="spk-notes">{device.notes.map((n) => <li key={n.kind}>{n.text}{n.kind === 'flac' && (device.can_mp3 ? (device.mp3 ? '' : '打开上面的“无损转 MP3”就能放。') : '换“换个版本”里的在线 MP3，或用带 ffmpeg 的镜像自动转码。')}</li>)}</ul>}
+      {on && (device.can_mp3 || device.feiniu_mp3 || device.mp3 || noFLAC) && <section className="spk-part"><MP3Switch device={device} noFLAC={noFLAC} onChange={onChange} /></section>}
+      {on && device.notes?.length > 0 && <ul className="spk-notes">{device.notes.map((n) => <li key={n.kind}>{n.text}{n.kind === 'flac' && (!device.mp3 ? '“无损转 MP3”已关，无损歌照原文件放。' : device.can_mp3 ? '无损歌会自动转成 MP3 再放。' : '飞牛音乐里的无损歌会自动请飞牛转成 MP3 再放；音乐文件夹里的无损歌，换“换个版本”里的在线 MP3，或用带 ffmpeg 的镜像自动转码。')}</li>)}</ul>}
       {on && tests && <Takeover devices={[device]} one />}
     </Sheet>
   );
