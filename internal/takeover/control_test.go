@@ -2,9 +2,62 @@ package takeover
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
+
+	"trackferry/internal/xiaomi"
 )
+
+type anonymousSpeech struct{ *fakeSpeaker }
+
+func (s anonymousSpeech) PlayStatus(_ context.Context, _ string) (xiaomi.PlayStatus, error) {
+	return xiaomi.PlayStatus{Status: xiaomi.PlayPlaying, Volume: s.lastVolume(), Position: -1}, nil
+}
+
+func TestInterruptVoiceStopsIdleAndAnonymousPlayback(t *testing.T) {
+	for _, tt := range []string{"idle", "anonymous playing"} {
+		t.Run(tt, func(t *testing.T) {
+			e, speaker, st := setup(t)
+			e.checks = nil
+			speaker.playing = ""
+			if tt == "anonymous playing" {
+				e.sp = anonymousSpeech{speaker}
+			}
+			before := speaker.lastVolume()
+			sent, err := e.InterruptVoice(t.Context(), "d1")
+			if !sent || err != nil {
+				t.Fatalf("sent=%t err=%v", sent, err)
+			}
+			speaker.mu.Lock()
+			calls := slices.Clone(speaker.calls)
+			speaker.mu.Unlock()
+			if !slices.Contains(calls, "pause") || !slices.Contains(calls, "stop") {
+				t.Fatal(calls)
+			}
+			if got := speaker.lastVolume(); got != before {
+				t.Fatalf("volume got %d want %d", got, before)
+			}
+			if _, pending, err := st.PendingVolume(t.Context(), "d1"); err != nil || pending {
+				t.Fatalf("mute recovery still pending: %t %v", pending, err)
+			}
+		})
+	}
+}
+
+func TestInterruptVoiceLeavesIdentifiedMusicAlone(t *testing.T) {
+	e, speaker, _ := setup(t)
+	speaker.playing = "external song"
+	sent, err := e.InterruptVoice(t.Context(), "d1")
+	if sent || err != nil {
+		t.Fatalf("sent=%t err=%v", sent, err)
+	}
+	speaker.mu.Lock()
+	defer speaker.mu.Unlock()
+	if slices.Contains(speaker.calls, "stop") || slices.Contains(speaker.calls, "volume") {
+		t.Fatal(speaker.calls)
+	}
+}
 
 func (f *fakeSpeaker) lastVolume() int {
 	f.mu.Lock()

@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 /** Comes up from the bottom of a phone, stands in the middle of a desktop. A pull down closes it. */
-export function Sheet({ title, onClose, children, className = '' }: { title: string; onClose: () => void; children: ReactNode; className?: string }) {
+export function Sheet({ title, onClose, children, footer, className = '' }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; className?: string }) {
   const box = useRef<HTMLDialogElement>(null);
   const pull = useRef<{ y: number; id: number } | null>(null);
   useEffect(() => {
@@ -30,6 +30,7 @@ export function Sheet({ title, onClose, children, className = '' }: { title: str
           <h2>{title}</h2><button type="button" className="sheet-x" onClick={onClose} aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></button>
         </header>
         <div className="sheet-body">{children}</div>
+        {footer}
       </div>
     </dialog>, document.body);
 }

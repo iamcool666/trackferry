@@ -170,7 +170,8 @@ export interface Layer {
 }
 
 /** What a song really plays as, read from the file or the stream. */
-export interface SongTech { format: string; kbps?: number; sample_rate?: number; bits?: number; tier: 'hires' | 'lossless' | 'high' | 'standard' | ''; label: string; known: boolean }
+/** from: the original's label when this is a smaller copy made of it for the web player. */
+export interface SongTech { format: string; kbps?: number; sample_rate?: number; bits?: number; tier: 'hires' | 'lossless' | 'high' | 'standard' | ''; label: string; known: boolean; from?: string }
 /** One copy of the song: a file of the library or one platform's. */
 export interface SongVersion { track_id?: number; online?: string; source: NonNullable<Route['source']>; title: string; artist: string; album?: string; cover?: string; duration_ms: number; tech: SongTech; error?: string }
 
@@ -260,6 +261,8 @@ export interface ScanReport {
   source?: 'feiniu' | 'files';
   total?: number;
   skipped?: number;
+  skipped_by?: Record<string, number>;
+  skipped_some?: Record<string, string[]>;
   roots: RootReport[];
 }
 
@@ -352,7 +355,7 @@ export interface TakeoverRun {
   device_name: string;
   command_id?: number;
   kind: 'test' | 'command' | 'push';
-  song?: { track_id: number; title: string; artist: string; album?: string; cover?: string; duration_ms?: number; list?: string; online?: string };
+  song?: { track_id: number; title: string; artist: string; album?: string; cover?: string; duration_ms?: number; list?: string; online?: string; mp3?: boolean };
   source: string;
   started_ms: number;
   upstream_ms?: number;
@@ -417,7 +420,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
 }
 
 export const api = {
-  tech: (ref: { track?: number; online?: string }, signal?: AbortSignal) => request<SongTech>('GET', `/api/tech?${ref.track ? `track=${ref.track}` : `online=${encodeURIComponent(ref.online ?? '')}`}`, undefined, signal),
+  tech: (ref: { track?: number; online?: string; kbps?: number }, signal?: AbortSignal) => request<SongTech>('GET', `/api/tech?${ref.track ? `track=${ref.track}${ref.kbps ? `&kbps=${ref.kbps}` : ''}` : `online=${encodeURIComponent(ref.online ?? '')}`}`, undefined, signal),
   versions: (title: string, artist: string, fresh = false, signal?: AbortSignal) => request<{ versions: SongVersion[] }>('GET', `/api/versions?${new URLSearchParams({ title, artist, ...(fresh ? { fresh: '1' } : {}) })}`, undefined, signal),
   speakerHandoff: (id: string, signal?: AbortSignal) => request<{ run_id: number; items: TVRef[]; tracks: TVTrack[]; index: number; position_ms: number; mode: PlayMode }>('GET', `/api/devices/${encodeURIComponent(id)}/handoff`, undefined, signal),
   speakerReceive: (id: string, items: TVRef[], index: number, position_ms: number, signal?: AbortSignal) => request<{ run_id: number; took?: string }>('POST', `/api/devices/${encodeURIComponent(id)}/handoff`, { items, index, position_ms }, signal),

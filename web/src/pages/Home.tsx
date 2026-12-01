@@ -21,7 +21,7 @@ import type { SongVersion } from '../api';
 import { swapOn } from '../handoff';
 import { connected, HERE } from '../ear';
 import { useEar } from '../outputs';
-import { here, hereName, hereSong, hereSounding, onlineHere, routeHere, useHere } from '../here';
+import { here, hereName, hereRates, hereSong, hereSounding, onlineHere, routeHere, useHere } from '../here';
 import { playOn, type Playback } from '../playback';
 import { onSpeaker, phaseText, sounding, useLive, type Flow, type Sounding } from '../live';
 import { Buttons, HereButtons, watchText } from '../components/Speaker';
@@ -234,8 +234,8 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const now = heard, seek = isHere ? (heard?.seek ? here.seek : undefined) : far.seek;
   // What is on screen, to say its real quality and offer the other copies there are.
   const hs = isHere ? hereSong(h) : null, rs = !isHere && !tv && heard ? scene?.run?.song : undefined;
-  const qref: QualityRef | null = hs ? { track: hs.track_id, online: hs.online, title: hs.title, artist: hs.artist }
-    : rs && (rs.track_id || rs.online) ? { track: rs.track_id || undefined, online: rs.online, title: rs.title, artist: rs.artist }
+  const qref: QualityRef | null = hs ? { track: hs.track_id, online: hs.online, title: hs.title, artist: hs.artist, kbps: h.kbps }
+    : rs && (rs.track_id || rs.online) ? { track: rs.track_id || undefined, online: rs.online, title: rs.title, artist: rs.artist, mp3: rs.mp3 }
     : tv && playback && (tvTrack?.id || tvTrack?.online || playback.current.id || playback.current.online)
       ? { track: tvTrack?.id || playback.current.id || undefined, online: tvTrack?.online || playback.current.online, title: tvTitle ?? '', artist: tvTrack?.artist ?? playback.current.artist ?? '' } : null;
   const swap = isHere ? (v: SongVersion) => here.swap(v.online
@@ -417,7 +417,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
           <h1 style={{ '--n': Math.max(3, [...t].reduce((a, c) => a + (c.charCodeAt(0) < 256 ? 0.55 : 1), 0)) } as React.CSSProperties}>{t}</h1>
           {!scene && <button className="link say-link" onClick={() => navigate({ page: ownDevice ? 'search' : 'say' })}>{ownDevice ? '去找歌' : '看看都能怎么说'}</button>}
           {r && !native && <p className="by">{[singer(r.artist), singer(r.album)].filter(Boolean).join('　')}</p>}
-          {qref && !native && <p className="by tech-line"><Quality key={qref.track ?? qref.online} song={qref} onPick={swap} /></p>}
+          {qref && !native && <p className="by tech-line"><Quality key={qref.track ?? qref.online} song={qref} onPick={swap} rate={isHere ? { value: h.kbps, rates: hereRates, pick: here.quality } : undefined} /></p>}
           {r && native && <p className="by">{r.reason || '由小爱处理'}</p>}
           {r?.track_id && !native ? <div className="acts"><Heart key={`h${r.track_id}/${kept?.key}`} trackID={r.track_id} title={t} /><AddTo trackID={r.track_id} title={t} /></div> : null}
           </div>

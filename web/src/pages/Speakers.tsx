@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { api, ApiError, type Account, type Device, type ObserverStatus, type SyncInfo } from '../api';
 import { Notice } from '../components/Notice';
 import { SpeakerRow } from '../components/Speaker';
 import { useBackdrop } from '../stage/Stage';
 import { explainSync, timeAgo } from '../copy';
+
+const AIMode = lazy(() => import('./AIMode').then(({ AIMode }) => ({ default: AIMode })));
 
 export function Speakers({ account, devices, onDevices, onRescan }: {
   account: Account;
@@ -13,6 +15,8 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
   onRescan: () => void;
 }) {
   useBackdrop();
+  const [aiOpen, setAIOpen] = useState(false);
+  const [aiSpeaker, setAISpeaker] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [justSynced, setJustSynced] = useState(false);
@@ -45,7 +49,7 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
   const last = account.last_sync;
   const explanation = last ? explainSync(last) : null;
   const watchOf = (d: Device) => obs?.devices.find((w) => w.device_id === d.device_id);
-  const row = (d: Device) => <SpeakerRow key={d.device_id} device={d} watch={watchOf(d)} onChange={update} tests={watchOf(d)?.state !== 'unsupported'} />;
+  const row = (d: Device) => <SpeakerRow key={d.device_id} device={d} watch={watchOf(d)} onChange={update} tests={watchOf(d)?.state !== 'unsupported'} onAI={d.in_account ? () => { setAISpeaker(d.device_id); setAIOpen(true); } : undefined} />;
 
   return (
     <section className="speakers">
@@ -80,6 +84,8 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
       {error && <Notice tone="error" title={error} />}
       {obs?.paused === 'off' && <Notice tone="info" title="听歌识别已关闭"><p>说话点歌没反应；从网页、电视、Home Assistant 送歌照常。</p><div className="notice-actions"><a className="btn btn-small" href="#/account">去打开</a></div></Notice>}
       {obs?.paused === 'sleep' && <Notice tone="info" title="在睡眠时段"><p>这段时间不读对话记录，说话点歌没反应；从网页送歌照常。</p></Notice>}
+
+      <Suspense fallback={null}><AIMode devices={devices} open={aiOpen} initially={aiSpeaker} onOpen={(open) => { setAISpeaker(''); setAIOpen(open); }} /></Suspense>
 
       {present.length > 0 ? (
         <ul className="spk-list">{present.map(row)}</ul>

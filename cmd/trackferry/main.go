@@ -26,6 +26,7 @@ import (
 	"trackferry/internal/tv"
 	"unicode/utf8"
 
+	"trackferry/internal/aimode"
 	"trackferry/internal/api"
 	"trackferry/internal/auth"
 	"trackferry/internal/cache"
@@ -336,14 +337,14 @@ func serve() error {
 		}
 		return func(ctx context.Context, rng string) (*http.Response, error) { return fn.Open(ctx, t.GUID, rng) }, "." + ext
 	}
-	streams.Transcode = func(ctx context.Context, rel string, w io.Writer) error {
+	streams.Transcode = func(ctx context.Context, rel string, kbps int, w io.Writer) error {
 		t, ok := lib.ByPath(rel)
 		if !ok || !fn.Ready() {
 			return errors.New("飞牛音乐里没有这首歌，或者没连上")
 		}
-		short, err := fn.MP3(ctx, t.GUID, 320, t.SampleRate, w)
+		short, err := fn.MP3(ctx, t.GUID, kbps, t.SampleRate, w)
 		if err == nil && short > 0 {
-			log.Info("转码　飞牛转成 MP3，飞牛不给最后一段，结尾短一点", "歌", t.Title, "短了秒", fmt.Sprintf("%.1f", short.Seconds()))
+			log.Info("转码　飞牛转成 MP3，飞牛不给最后一段，结尾短一点", "歌", t.Title, "码率", kbps, "短了秒", fmt.Sprintf("%.1f", short.Seconds()))
 		}
 		return err
 	}
@@ -473,8 +474,16 @@ func serve() error {
 		}
 		engine.Hear(id, takeover.Heard{Stop: intent.Silences(r.Query), Audio: slices.Contains(r.AnswerTypes, "AUDIO"), Answer: utf8.RuneCountInString(r.Answer)})
 	}
-	go obs.Run(ctx)
-
+	voiceAI, err := aimode.New(filepath.Join(private, "ai-mode.json"), xm, streams, st.Device)
+	if err != nil {
+		log.Warn("AI 问答　私有配置无法读取")
+	} else {
+		voiceAI.Idle = engine.WhileIdle
+		voiceAI.InterruptVoice = engine.InterruptVoice
+		engine.BeforeStart = voiceAI.Stop
+		obs.OnDialogue = voiceAI.Accept
+		obs.DialogueListening = voiceAI.Listening
+	}
 	checker := update.New(repo, version, cfg.UpdateCheck, log)
 	if err := checker.LoadProxy(filepath.Join(private, "update_proxy")); err != nil {
 		log.Warn("更新　保存的代理地址不能用", "原因", "格式不对或读不出来")
@@ -503,7 +512,7 @@ func serve() error {
 	go atHome.Run(ctx)
 	tvEndpoint := listenTV(cfg.TVListen, private, st, log)
 	options := api.Options{
-		Config: cfg, Store: st, Token: token, SetupCodePath: setupCodePath, LxFile: filepath.Join(private, "lx.json"),
+		Config: cfg, Store: st, Token: token, SetupCodePath: setupCodePath, LxFile: filepath.Join(private, "lx.json"), AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
 		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Router: router, Feiniu: fn, Netease: netease, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, SetupLog: showCode,
 	}
@@ -553,6 +562,13 @@ func serve() error {
 			}}
 		go options.Cast.Run(ctx)
 	}
+	if voiceAI != nil {
+		voiceAI.EnableMusic(&aimode.MusicTools{
+			Store: st, Router: router, Dispatcher: dispatcher, Remote: options.Remote,
+			Cast: options.Cast, Streams: streams, TV: options.TV != nil,
+		})
+	}
+	go obs.Run(ctx)
 	srv := api.New(options)
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,

@@ -19,6 +19,7 @@ import (
 	"trackferry/internal/fill"
 	"trackferry/internal/netcover"
 
+	"trackferry/internal/aimode"
 	"trackferry/internal/auth"
 	"trackferry/internal/cache"
 	"trackferry/internal/config"
@@ -46,6 +47,7 @@ type Build struct {
 
 // Options holds everything the handlers need.
 type Options struct {
+	AI            *aimode.Service
 	TV            *tv.Pairer    // optional, enabled with the TV TLS listener
 	Remote        *tv.Remote    // the outputs driven as TVs: paired TVs and cast devices; defaults to TV's
 	Cast          *cast.Manager // DLNA and Chromecast devices; nil: none
@@ -127,6 +129,17 @@ func (s *Server) Handler() http.Handler {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	authed("POST /api/password", s.changePassword)
 	authed("GET /api/status", s.status)
+	if s.AI != nil {
+		authed("GET /api/ai-mode", s.aiState)
+		authed("GET /api/ai-mode/history", s.aiHistory)
+		authed("GET /api/ai-mode/history/{id}", s.aiHistoryTurn)
+		authed("PUT /api/ai-mode", s.aiSave)
+		authed("POST /api/ai-mode/models", s.aiModels)
+		authed("POST /api/ai-mode/test", s.aiTest)
+		authed("POST /api/ai-mode/preview", s.aiPreview)
+		authed("POST /api/ai-mode/music/preview", s.aiMusicPreview)
+		authed("DELETE /api/ai-mode/session/{id}", s.aiStop)
+	}
 	if s.Remote == nil && s.TV != nil {
 		s.Remote = s.TV.Remote // a pairer given after New
 	}

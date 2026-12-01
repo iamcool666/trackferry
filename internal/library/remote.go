@@ -41,9 +41,16 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, known map[str
 		for _, s := range songs {
 			got++
 			l.seen++
-			t, ok := remoteRow(s)
-			if !ok {
+			t, why := remoteRow(s)
+			if why != "" {
 				rep.Skipped++
+				if rep.SkippedBy == nil {
+					rep.SkippedBy, rep.SkippedSome = map[string]int{}, map[string][]string{}
+				}
+				rep.SkippedBy[why]++
+				if len(rep.SkippedSome[why]) < 3 {
+					rep.SkippedSome[why] = append(rep.SkippedSome[why], skippedName(s))
+				}
 				continue
 			}
 			i, ok := roots[t.Root]
@@ -77,6 +84,11 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, known map[str
 	if got < total {
 		return fmt.Errorf("飞牛音乐说有 %d 首，只读到 %d 首", total, got)
 	}
+	l.mu.Lock()
+	for why, n := range rep.SkippedBy {
+		l.log.Info("曲库　飞牛里这些歌没收进来", "原因", skipReasons[why], "首数", n, "例如", strings.Join(rep.SkippedSome[why], "；"))
+	}
+	l.mu.Unlock()
 	var n int64
 	var gone []int64
 	for p, t := range known {
@@ -100,8 +112,24 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, known map[str
 	return l.Load(ctx)
 }
 
-// remoteRow converts a song; ok is false for what speakers cannot be given on its own.
-func remoteRow(s feiniu.Song) (store.TrackRow, bool) {
+// skipReasons says why a song of 飞牛音乐 was left out, for the log; the page has its own words.
+var skipReasons = map[string]string{"cue": "CUE 分轨", "format": "格式不支持", "dts": "DTS 编码", "broken": "飞牛没给出歌的信息"}
+
+// skippedName is how a left-out song is shown: its file, else its title, with what 飞牛 says it is.
+func skippedName(s feiniu.Song) string {
+	name := path.Base(s.Audio.Path)
+	if s.Audio.Path == "" {
+		name = s.Title
+	}
+	if f := strings.TrimSpace(s.Audio.Format + " " + s.Audio.Codec); f != "" {
+		name += "（" + f + "）"
+	}
+	return name
+}
+
+// remoteRow converts a song; why says what kept it out ("" when it is in): see skipReasons.
+// A song without a title is named after its file, as the music folder does.
+func remoteRow(s feiniu.Song) (store.TrackRow, string) {
 	format := formats[strings.ToLower(path.Ext(s.Audio.Path))]
 	if format == "" {
 		format = formats["."+strings.ToLower(s.Audio.Format)]
@@ -109,11 +137,19 @@ func remoteRow(s feiniu.Song) (store.TrackRow, bool) {
 	if format == "" {
 		format = formats["."+strings.ToLower(s.Audio.Container)]
 	}
-	if format == "" || s.Cue || s.GUID == "" || strings.TrimSpace(s.Title) == "" {
-		return store.TrackRow{}, false
+	title := strings.TrimSpace(s.Title)
+	if title == "" && s.Audio.Path != "" {
+		title = strings.TrimSpace(strings.TrimSuffix(path.Base(s.Audio.Path), path.Ext(s.Audio.Path)))
 	}
-	if strings.Contains(strings.ToLower(s.Audio.Codec), "dts") {
-		return store.TrackRow{}, false
+	switch {
+	case s.GUID == "" || title == "":
+		return store.TrackRow{}, "broken"
+	case s.Cue:
+		return store.TrackRow{}, "cue"
+	case format == "":
+		return store.TrackRow{}, "format"
+	case strings.Contains(strings.ToLower(s.Audio.Codec), "dts"):
+		return store.TrackRow{}, "dts"
 	}
 	var as []string
 	for _, a := range s.Artists {
@@ -121,9 +157,9 @@ func remoteRow(s feiniu.Song) (store.TrackRow, bool) {
 			as = append(as, a.Name)
 		}
 	}
-	t := store.TrackRow{Path: RemotePrefix + s.GUID, GUID: s.GUID, Root: libraryOf(s.Audio.Path), Size: s.Audio.Size, Title: s.Title,
+	t := store.TrackRow{Path: RemotePrefix + s.GUID, GUID: s.GUID, Root: libraryOf(s.Audio.Path), Size: s.Audio.Size, Title: title,
 		Artist: strings.Join(as, "/"), Cover: s.CoverID, DurationMS: int64(s.Duration), Format: format,
-		SampleRate: s.Audio.SampleRate, Bits: s.Audio.Bits, Tagged: true, Favorite: s.Favorite, AddedMS: s.Created * 1000}
+		SampleRate: s.Audio.SampleRate, Bits: s.Audio.Bits, Tagged: strings.TrimSpace(s.Title) != "", Favorite: s.Favorite, AddedMS: s.Created * 1000}
 	if strings.EqualFold(s.Audio.Codec, "alac") {
 		t.Format = "alac"
 	}
@@ -133,7 +169,7 @@ func remoteRow(s feiniu.Song) (store.TrackRow, bool) {
 			t.Cover = s.Album.CoverID
 		}
 	}
-	return t, true
+	return t, ""
 }
 
 // libraryOf names the shared folder a song lies in: "/vol1/1000/音乐/…" is 音乐.

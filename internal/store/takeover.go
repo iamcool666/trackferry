@@ -53,6 +53,7 @@ type Song struct {
 	DurationMS int64  `json:"duration_ms,omitempty"`
 	List       string `json:"list,omitempty"`   // the list it came up in, when one plays on
 	Online     string `json:"online,omitempty"` // the online song's key, when it is not in the library
+	MP3        bool   `json:"mp3,omitempty"`    // a lossless song the speaker got converted to 320k MP3
 }
 
 // StartRun inserts a run in state running and sets r.ID.

@@ -19,6 +19,8 @@ type techView struct {
 	Tier  string `json:"tier"`  // hires | lossless | high | standard | ""
 	Label string `json:"label"` // "FLAC 24bit 96kHz", "MP3 320k"
 	Known bool   `json:"known"` // read from the audio; false: only the format is known
+	// From is the original's label when this is a smaller copy made of it.
+	From string `json:"from,omitempty"`
 }
 
 var lossless = map[string]bool{"flac": true, "wav": true, "alac": true}
@@ -60,7 +62,17 @@ func (s *Server) tech(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "no_track", "曲库里没有这首歌了")
 			return
 		}
-		writeJSON(w, http.StatusOK, s.trackTech(t))
+		v := s.trackTech(t)
+		// ?kbps: what a browser that asked for that rate plays, once the copy is made.
+		if kbps, _ := strconv.Atoi(q.Get("kbps")); kbps > 0 && s.smaller(t, kbps) && s.Stream.HasAt(t.Path, kbps) {
+			c := viewOf(onlineTech(kbps, 44100), true)
+			c.From = v.Label
+			if c.From == "" {
+				c.From = "原文件"
+			}
+			v = c
+		}
+		writeJSON(w, http.StatusOK, v)
 		return
 	}
 	key := q.Get("online")

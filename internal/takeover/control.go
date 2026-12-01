@@ -25,6 +25,65 @@ const (
 // pressed is how long a speaker gets to do what a button asked before it is looked at.
 const pressed = 350 * time.Millisecond
 
+// WhileIdle lets a short announcement submit to an idle speaker without racing a new run.
+func (e *Engine) WhileIdle(dev string, submit func() error) error {
+	d := e.device(dev)
+	d.control.Lock()
+	defer d.control.Unlock()
+	e.mu.Lock()
+	active := d.cancel != nil
+	e.mu.Unlock()
+	if active {
+		return errors.New("这台音箱正在处理音乐播放")
+	}
+	return submit()
+}
+
+// InterruptVoice silences a native voice reply. Some firmware reports idle while speaking.
+// Keep the stop and volume restore under the same lock as playback registration.
+func (e *Engine) InterruptVoice(ctx context.Context, dev string) (sent bool, result error) {
+	d := e.device(dev)
+	d.control.Lock()
+	defer d.control.Unlock()
+	e.mu.Lock()
+	playing := d.cancel != nil
+	e.mu.Unlock()
+	if playing {
+		return false, nil
+	}
+	p, err := e.sp.PlayStatus(ctx, dev)
+	if err != nil {
+		return false, err
+	}
+	if p.HasMedia() || ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if _, pending, err := e.st.PendingVolume(ctx, dev); err != nil || pending {
+		return false, err
+	}
+	letGo := e.hold(dev)
+	defer letGo()
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.halt(ctx, dev) }()
+	if p.Volume > e.floor(dev) {
+		mute := e.mute(ctx, dev)
+		if mute.muted && !mute.inherited {
+			defer func() {
+				if _, err := e.putBack(dev, mute.volume); err != nil {
+					result = errors.Join(result, errors.New("原音量未能恢复"))
+				}
+			}()
+		}
+	}
+	err = <-stopped
+	if e.sleep(ctx, e.timing.Settle) == nil {
+		if next, readErr := e.sp.PlayStatus(ctx, dev); readErr == nil && !next.HasMedia() {
+			err = e.halt(ctx, dev)
+		}
+	}
+	return true, err
+}
+
 // PauseRun pauses the source of a handoff while holding off replacement runs on that speaker.
 func (e *Engine) PauseRun(ctx context.Context, dev, hardware string, id int64) error {
 	d := e.device(dev)

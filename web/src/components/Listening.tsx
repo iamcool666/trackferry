@@ -81,7 +81,7 @@ export function Listening() {
         </div>
         {p.listen && <>
           <div className="kept">
-            <div><b>多久读一次</b><small>接管的音箱按这个间隔读，观察的音箱慢一倍。间隔越短，说完到出歌越快（平均多等半个间隔）；但每台音箱每次都是一次小米云端请求，音箱多、间隔短，容易被小米限流，表现为“读取失败”、点歌没反应。默认 2 秒；常被限流就调长，只有一两台又想更快可以调短</small></div>
+            <div><b>多久读一次</b><small>接管的音箱按这个间隔读，观察的音箱慢一倍。间隔越短，说完到出歌越快（平均多等半个间隔）。默认 1 秒，和同类项目一样；实测每秒读一次并不会被小米限流。小米偶尔会回一次“code 999”（约千分之一，与间隔无关），这是小米那边的临时故障，会马上重读，不用管。日志里接连出现“被拒”、点歌常没反应，再把间隔调长；音箱很多（五台以上）可以用 2 秒</small></div>
             <Pick label="多久读一次" value={p.interval_ms} onPick={(ms) => set({ interval_ms: ms, idle_ms: Math.max(p.idle_ms, ms) })} choices={options(busy, p.interval_ms)} />
           </div>
           <div className="kept">

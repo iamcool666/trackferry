@@ -708,7 +708,7 @@ func (d *Dispatcher) pushAt(ctx context.Context, dev store.Device, rt *routing.R
 	}
 	d.Halt(dev.DeviceID) // prepared successfully; it wins over the prior queue
 	d.Remember(dev.DeviceID, rt.Title, rt.Artist, rt.TrackID)
-	song := &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: rt.List, Online: onlineKey(rt)}
+	song := &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: rt.List, Online: onlineKey(rt), MP3: t.MP3}
 	run, err := d.Engine.Start(ctx, Request{DeviceID: dev.DeviceID, Hardware: dev.Hardware, Kind: "push", Track: t, StartAt: actual, Song: song, Trace: tr, Ended: ended(), Handoff: handoff})
 	if err != nil {
 		d.Drop(dev.DeviceID)
@@ -874,7 +874,7 @@ func (d *Dispatcher) play(ctx context.Context, q *queue, rt *routing.Route, over
 	}
 	d.mu.Unlock()
 	d.Remember(q.dev, rt.Title, rt.Artist, rt.TrackID)
-	song := &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: list, Online: onlineKey(rt)}
+	song := &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: list, Online: onlineKey(rt), MP3: t.MP3}
 	if _, err := d.Engine.Start(ctx, Request{DeviceID: q.dev, Hardware: q.hardware, Kind: "push", Track: t, Song: song, Trace: tr, Follows: over, Ended: ended}); err != nil {
 		d.mu.Lock()
 		if d.queues[q.dev] == q {

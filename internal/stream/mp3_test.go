@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,15 +15,17 @@ import (
 )
 
 // fakeFFmpeg copies its input ("-" = stdin) to its last argument, prefixed, or fails on "bad".
+// A rate other than 320k shows in the prefix.
 func fakeFFmpeg(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "ffmpeg")
 	script := `#!/bin/sh
-in=""; prev=""; for a in "$@"; do [ "$prev" = "-i" ] && in="$a"; prev="$a"; out="$a"; done
+in=""; br=""; prev=""; for a in "$@"; do [ "$prev" = "-i" ] && in="$a"; [ "$prev" = "-b:a" ] && br="$a"; prev="$a"; out="$a"; done
 sleep 0.1
 if [ "$in" = "-" ]; then data="$(cat)"; else data="$(cat "$in")"; fi
 case "$data" in *bad*) echo "Invalid data" >&2; exit 1;; esac
-printf 'MP3:%s' "$data" > "$out"
+tag="MP3"; [ "$br" != "320k" ] && tag="MP3@$br"
+printf '%s:%s' "$tag" "$data" > "$out"
 `
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -139,7 +142,7 @@ func TestFeiniuConvertsItsOwnSongs(t *testing.T) {
 			}, ".flac"
 		}
 		n := 0
-		s.Transcode = func(ctx context.Context, rel string, w io.Writer) error {
+		s.Transcode = func(ctx context.Context, rel string, kbps int, w io.Writer) error {
 			n++
 			if fails {
 				w.Write([]byte("half"))
@@ -180,5 +183,42 @@ func TestFeiniuConvertsItsOwnSongs(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(s.MP3.Dir); len(entries) != 0 {
 		t.Errorf("a failed conversion left %d files", len(entries))
+	}
+}
+
+// A browser on a slow connection gets a smaller copy of any song, kept apart from the
+// speakers' 320k one.
+func TestSongHereAtALowerRate(t *testing.T) {
+	music := t.TempDir()
+	os.WriteFile(filepath.Join(music, "a.mp3"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(music, "b.flac"), []byte("y"), 0o644)
+	s := New("http://nas:1", music)
+	s.MP3 = NewMP3(fakeFFmpeg(t), t.TempDir(), 1<<20)
+	get := func(rel string, kbps int) string {
+		w := httptest.NewRecorder()
+		if err := s.SongHereAt(w, httptest.NewRequest("GET", "/api/here/audio", nil), rel, "", kbps); err != nil {
+			return "error: " + err.Error()
+		}
+		if ct := w.Header().Get("Content-Type"); ct != "audio/mpeg" {
+			return "type " + ct
+		}
+		return w.Body.String()
+	}
+	if got := get("a.mp3", 128); got != "MP3@128k:x" {
+		t.Errorf("an MP3 at 128k: %s", got)
+	}
+	if !s.HasAt("a.mp3", 128) || s.HasAt("a.mp3", 192) || s.HasAt("a.mp3", 320) {
+		t.Error("kept copies are not told apart by rate")
+	}
+	if got := get("b.flac", 192); got != "MP3@192k:y" {
+		t.Errorf("a FLAC at 192k: %s", got)
+	}
+	if p, err := s.mp3Of(context.Background(), "b.flac"); err != nil {
+		t.Fatal(err)
+	} else if b, _ := os.ReadFile(p); string(b) != "MP3:y" {
+		t.Errorf("the speakers' copy: %s", b)
+	}
+	if got := get("b.flac", 100); !strings.HasPrefix(got, "error") {
+		t.Errorf("a rate that is not offered: %s", got)
 	}
 }

@@ -17,6 +17,9 @@ import { LinkAccount } from '../components/LinkAccount';
 import { explainSync, timeAgo } from '../copy';
 import fish from '../assets/brand/fish-mark.webp';
 import word from '../assets/brand/wordmark.svg';
+import crewArt from '../assets/brand/crew-art.webp';
+import qrQQ from '../assets/brand/qr-qq.webp';
+import qrWX from '../assets/brand/qr-wx.webp';
 import './settings.css';
 
 const parts = [['feiniu', '飞牛音乐'], ['folder', '音乐文件夹'], ['xiaomi', '小米账号'], ['listen', '听歌识别'], ['sources', '线上音源'], ['playing', '连续播放'], ['home', 'Home Assistant'], ['password', '管理密码'], ['about', '关于']] as const;
@@ -209,8 +212,31 @@ function About({ build, onLight }: { build: { version: string; commit: string };
             : <div><p>{up.installable && '也可以用命令更新：'}在 compose.yaml 所在目录执行下面的命令，数据不受影响。镜像写了固定版本号的，先改成 latest 或 <span className="num">{up.latest}</span>：</p><pre>docker compose pull &amp;&amp; docker compose up -d</pre></div>}
         </div>
       )}
+      <Crew />
       <div className="st-sig"><Signature /></div>
     </section>
+  );
+}
+
+/** The QQ group and the tip jar, drawn as part of the about card. */
+function Crew() {
+  return (
+    <div className="crew">
+      <div className="crew-stage">
+        <img className="crew-art" src={crewArt} alt="" width={1240} height={770} loading="lazy" decoding="async" />
+        <h3 className="crew-say">掌控喇叭<br />的神</h3>
+      </div>
+      <div className="crew-codes">
+        <figure className="crew-code crew-qq">
+          <img src={qrQQ} alt="QQ 交流群二维码" width={333} height={333} loading="lazy" />
+          <figcaption><b>QQ 交流群</b><small>群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span></small></figcaption>
+        </figure>
+        <figure className="crew-code crew-wx">
+          <img src={qrWX} alt="微信赞赏二维码" width={333} height={333} loading="lazy" />
+          <figcaption><b>WX 支持码</b><small>V50 随缘，<br />音量随你。</small></figcaption>
+        </figure>
+      </div>
+    </div>
   );
 }
 

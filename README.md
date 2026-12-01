@@ -240,11 +240,15 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 | 🏠 [接入 Home Assistant](docs/homeassistant.md) | 🤝 [参与贡献](CONTRIBUTING.md) |
 | ⚙️ [配置](docs/configuration.md) | 📝 [更新记录](CHANGELOG.md) |
 | 🩺 [问题排查](docs/troubleshooting.md) | 💛 [致谢](docs/credits.md) |
-| 🔐 [隐私与安全](docs/security.md) | |
+| 🔐 [隐私与安全](docs/security.md) | 🤖 [AI 问答（实验性）](docs/ai-mode.md) |
 
 ## 参与
 
 问题和建议请提 [Issue](https://github.com/madrays/trackferry/issues)，改代码前看一下[贡献说明](CONTRIBUTING.md)。
+
+<img src="docs/images/community.webp" alt="掌控喇叭的神：QQ 交流群 126231567，WX 支持码" width="100%">
+
+想聊用法、交流折腾心得，扫左边进 QQ 交流群（群号 126231567）；觉得好用想请作者喝一杯，扫右边微信支持码，V50 随缘，音量随你。设置页“关于”里也有这两个码。
 
 <div align="center">
 

@@ -19,12 +19,17 @@ type fakeSource struct {
 	err    error
 	calls  int
 	status xiaomi.AccountStatus
+	hiccup int // reads answered with Xiaomi's code 999 before err/recs
 }
 
 func (f *fakeSource) Conversations(context.Context, string, string, int) ([]xiaomi.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if f.hiccup > 0 {
+		f.hiccup--
+		return nil, &xiaomi.Error{Kind: xiaomi.KindUpstream, Detail: "conversation: code 999 ", Code: 999}
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -65,6 +70,24 @@ func tick(o *Observer, clock *time.Time, d time.Duration) {
 	*clock = clock.Add(d)
 	o.Tick(context.Background())
 	o.wg.Wait()
+}
+
+func TestDialogueUsesNormalCadenceWithoutBypassingBackoff(t *testing.T) {
+	o, src, _, clock := setup(t)
+	tick(o, clock, 0)
+	o.DialogueListening = func(id string) bool { return id == "d1" }
+	o.watches["d1"].next = clock.Add(10 * time.Second)
+	o.tick(t.Context(), true)
+	o.wg.Wait()
+	if src.calls != 2 {
+		t.Fatalf("live dialogue was skipped: %d calls", src.calls)
+	}
+	o.cool = clock.Add(time.Minute)
+	o.tick(t.Context(), false)
+	o.wg.Wait()
+	if src.calls != 2 {
+		t.Fatalf("dialogue bypassed account backoff: %d calls", src.calls)
+	}
 }
 
 func TestBaselineSkipsExistingThenRecordsNewMusicOnly(t *testing.T) {
@@ -173,7 +196,7 @@ func TestPrefsCheck(t *testing.T) {
 	}{
 		{func(*Prefs) {}, true},
 		{func(p *Prefs) { p.IntervalMS = 500 }, false},
-		{func(p *Prefs) { p.IdleMS = 1500 }, false},
+		{func(p *Prefs) { p.IdleMS = p.IntervalMS - 200 }, false},
 		{func(p *Prefs) { p.QuietMin = 0 }, false},
 		{func(p *Prefs) { p.QuietMin = 61 }, false},
 		{func(p *Prefs) { p.QuietMin = 3 }, true},
@@ -258,5 +281,33 @@ func TestOneRefusalIsNotALimit(t *testing.T) {
 	tick(o, clock, time.Second) // read again at the usual interval
 	if src.calls != calls+1 || o.refused != 0 {
 		t.Fatalf("not read again at once: %d → %d, refused %d", calls, src.calls, o.refused)
+	}
+}
+
+// Code 999 is Xiaomi's own fault, about once in a thousand reads at any rate: it is read again
+// at once, the account is not held back, and a speaker shows an error only when it goes on.
+func TestCode999IsReadAgainAtOnce(t *testing.T) {
+	o, src, _, clock := setup(t)
+	tick(o, clock, 0)
+	calls := src.calls
+	src.mu.Lock()
+	src.hiccup = 1
+	src.mu.Unlock()
+	tick(o, clock, time.Second)
+	if src.calls != calls+2 || o.refused != 0 || o.Status().Devices[0].State == StateError {
+		t.Fatalf("calls %d → %d, refused %d, %+v", calls, src.calls, o.refused, o.Status().Devices[0])
+	}
+	src.mu.Lock()
+	src.hiccup = 100
+	src.mu.Unlock()
+	for range 2 {
+		tick(o, clock, time.Second)
+	}
+	if s := o.Status().Devices[0]; s.State == StateError || o.refused != 0 || !o.cool.IsZero() {
+		t.Fatalf("two hiccups held it back: %+v refused %d", s, o.refused)
+	}
+	tick(o, clock, time.Second)
+	if s := o.Status().Devices[0]; s.State != StateError || s.Error == "" {
+		t.Fatalf("a third in a row says nothing: %+v", s)
 	}
 }

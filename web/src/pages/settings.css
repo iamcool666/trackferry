@@ -70,3 +70,39 @@
 .roots details { flex-basis: 100%; font-size: 14px; color: var(--ink3); } .roots details ul { margin: 6px 0 0; padding-left: 18px; } .roots details li { overflow-wrap: anywhere; }
 .howto pre { margin: 10px 0; padding: 10px 14px; border-radius: 6px; background: rgb(246 243 236 / .07); overflow-x: auto; }
 .device-now { margin: 0 0 14px; color: var(--ink2); } .device-now b { color: var(--ink); font-weight: 560; }
+
+/* ---- about: the crew card, the poster melted into the panel ---- */
+.crew { --crew-qq: #8fd3d6; --crew-wx: #f5a582; position: relative; margin-top: -8px; }
+.crew-stage { position: relative; height: 330px; overflow: hidden; }
+.crew-art { position: absolute; right: 0; top: 0; height: 100%; width: auto; max-width: none; object-fit: cover; pointer-events: none; user-select: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 34%), linear-gradient(180deg, transparent 0, #000 16%, #000 70%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 34%), linear-gradient(180deg, transparent 0, #000 16%, #000 70%, transparent 100%);
+  -webkit-mask-composite: source-in; mask-composite: intersect; opacity: .96; }
+.crew-say { position: absolute; left: 94px; top: 50%; transform: translateY(-58%); margin: 0; font: 700 clamp(38px, 4.4vw, 54px)/1.12 var(--sans); letter-spacing: .02em;
+  background: linear-gradient(172deg, #fbf3e4 30%, #ffc6a4 92%); -webkit-background-clip: text; background-clip: text; color: transparent; text-shadow: none; filter: drop-shadow(0 2px 14px rgb(6 10 12 / .55)); }
+.crew-say::after { content: ''; display: block; width: 44px; height: 2px; margin-top: 22px; border-radius: 1px; background: var(--crew-wx); opacity: .8; }
+.crew-codes { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: -54px; padding: 0 28px 30px 94px; }
+.crew-code { display: flex; align-items: center; gap: 22px; margin: 0; }
+.crew-wx { flex-direction: row-reverse; }
+.crew-code img { flex: none; width: 128px; height: 128px; padding: 9px; border-radius: 16px; image-rendering: auto;
+  box-shadow: 0 10px 30px rgb(3 7 12 / .45), inset 0 0 0 1px rgb(255 255 255 / .5); transition: transform .35s var(--out), box-shadow .35s var(--out); }
+.crew-qq img { background: #e8f4f2; } .crew-wx img { background: #ffefe3; }
+.crew-code img:hover { transform: translateY(-3px) rotate(-1deg); box-shadow: 0 16px 36px rgb(3 7 12 / .55), inset 0 0 0 1px rgb(255 255 255 / .5); }
+.crew-wx img:hover { transform: translateY(-3px) rotate(1deg); }
+.crew-code figcaption { display: grid; gap: 6px; }
+.crew-code figcaption::before { content: ''; width: 26px; height: 2px; margin-bottom: 8px; border-radius: 1px; background: var(--crew-qq); opacity: .85; }
+.crew-wx figcaption::before { background: var(--crew-wx); }
+.crew-code b { font-size: 19px; font-weight: 600; color: var(--ink); letter-spacing: .02em; }
+.crew-code small { font-size: 13.5px; line-height: 1.55; }
+.crew-qq small { color: var(--crew-qq); } .crew-wx small { color: var(--crew-wx); }
+@media (prefers-reduced-motion: reduce) { .crew-code img { transition: none; } .crew-code img:hover { transform: none; } }
+@media (max-width: 860px) {
+  .crew-stage { height: auto; aspect-ratio: 1240 / 770; }
+  .crew-art { inset: 0; width: 100%; height: 100%;
+    -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 14%, #000 62%, transparent 100%); mask-image: linear-gradient(180deg, transparent 0, #000 14%, #000 62%, transparent 100%); }
+  .crew-say { left: 18px; top: auto; bottom: 6%; transform: none; font-size: clamp(28px, 8.6vw, 40px); } .crew-say::after { margin-top: 12px; width: 34px; }
+  .crew-codes { margin-top: 10px; gap: 14px; padding: 0 18px 22px; }
+  .crew-code, .crew-wx { flex-direction: column; align-items: flex-start; gap: 14px; }
+  .crew-code img { width: 100%; max-width: 168px; height: auto; aspect-ratio: 1; padding: 8px; border-radius: 18px; }
+  .crew-code figcaption::before { margin-bottom: 4px; } .crew-code b { font-size: 16px; } .crew-code small { font-size: 13px; }
+}

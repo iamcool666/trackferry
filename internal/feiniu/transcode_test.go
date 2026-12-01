@@ -14,13 +14,13 @@ import (
 	"time"
 )
 
-// frame is one 128 kbps MPEG-1 layer III frame of silence-ish bytes at rate.
-func frame(rate int) []byte {
-	h := []byte{0xff, 0xfb, 0x90, 0x64}
+// frame is one MPEG-1 layer III frame of silence-ish bytes at rate and kbps.
+func frame(rate, kbps int) []byte {
+	h := []byte{0xff, 0xfb, byte(map[int]int{128: 9, 192: 11, 320: 14}[kbps] << 4), 0x64}
 	if rate == 48000 {
-		h[2] = 0x94
+		h[2] |= 0x04
 	}
-	b := make([]byte, 144*128000/rate)
+	b := make([]byte, 144*kbps*1000/rate)
 	copy(b, h)
 	return b
 }
@@ -38,6 +38,7 @@ type converter struct {
 	lost   map[int]bool // pieces it does not have
 	lie    float64      // added to every piece's stated length
 	junk   bool
+	kbps   int // the rate it converts to; 0: the one asked for
 
 	mu      sync.Mutex
 	asked   []string
@@ -92,9 +93,17 @@ func (f *converter) serve(t *testing.T) *Manager {
 			http.Error(w, "gone", http.StatusGatewayTimeout)
 			return
 		}
+		f.mu.Lock()
+		kbps := f.kbps
+		if kbps == 0 {
+			out, _ := f.started["output"].(map[string]any)
+			b, _ := out["bitrate"].(float64)
+			kbps = int(b)
+		}
+		f.mu.Unlock()
 		var audio []byte
 		for range f.pieces[i] {
-			audio = append(audio, frame(f.rate)...)
+			audio = append(audio, frame(f.rate, kbps)...)
 		}
 		if f.junk && i == 1 {
 			audio = append(audio, 1, 2, 3)
@@ -118,7 +127,7 @@ func TestTranscodedPiecesBecomeOneMP3(t *testing.T) {
 	if err != nil || short != 0 {
 		t.Fatalf("short %v err %v", short, err)
 	}
-	if !bytes.Equal(out.Bytes(), f.audio.Bytes()) || out.Len() != 173*len(frame(44100)) {
+	if !bytes.Equal(out.Bytes(), f.audio.Bytes()) || out.Len() != 173*len(frame(44100, 320)) {
 		t.Errorf("got %d bytes", out.Len())
 	}
 	output, _ := f.started["output"].(map[string]any)
@@ -145,12 +154,25 @@ func TestNoWaitForTheLastPieceAt48k(t *testing.T) {
 			t.Error("asked for the last piece")
 		}
 	}
-	if out.Len() != 168*len(frame(48000)) {
+	if out.Len() != 168*len(frame(48000, 320)) {
 		t.Errorf("got %d bytes", out.Len())
 	}
 }
 
 // Some other song whose last piece does not come: the rest is kept, a little short.
+// A smaller copy, for a slow connection: asked for at its rate, and that rate checked.
+func TestTranscodedAtALowerRate(t *testing.T) {
+	f := &converter{rate: 44100, pieces: []int{77, 20}}
+	var out bytes.Buffer
+	if _, err := f.serve(t).MP3(context.Background(), "g1", 128, 44100, &out); err != nil {
+		t.Fatal(err)
+	}
+	output, _ := f.started["output"].(map[string]any)
+	if output["bitrate"] != float64(128) || out.Len() != 97*len(frame(44100, 128)) {
+		t.Errorf("asked %v, got %d bytes", f.started, out.Len())
+	}
+}
+
 func TestLastPieceThatDoesNotCome(t *testing.T) {
 	old := lastWait
 	lastWait = 200 * time.Millisecond
@@ -167,8 +189,9 @@ func TestBrokenConversionsAreRefused(t *testing.T) {
 		"a piece in the middle is missing": {rate: 44100, pieces: []int{77, 77, 20}, lost: map[int]bool{1: true}},
 		"shorter than the list says":       {rate: 44100, pieces: []int{77, 77, 20}, lie: 0.2},
 		"not only MP3 frames":              {rate: 44100, pieces: []int{77, 77, 20}, junk: true},
+		"another bit rate than asked":      {rate: 44100, pieces: []int{77, 77, 20}, kbps: 320},
 	} {
-		if _, err := f.serve(t).MP3(context.Background(), "g1", 320, 44100, &bytes.Buffer{}); err == nil {
+		if _, err := f.serve(t).MP3(context.Background(), "g1", 128, 44100, &bytes.Buffer{}); err == nil {
 			t.Errorf("%s: accepted", name)
 		} else if !f.quit {
 			t.Errorf("%s: not quit", name)

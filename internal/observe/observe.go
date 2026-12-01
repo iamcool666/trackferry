@@ -98,6 +98,11 @@ type Observer struct {
 	// are used at once and never kept.
 	OnOther func(deviceID string, r xiaomi.Record)
 
+	// OnDialogue can consume a fresh utterance before music intent parsing.
+	OnDialogue func(context.Context, string, xiaomi.Record) bool
+	// DialogueListening keeps the normal poll rate during a live AI listening window.
+	DialogueListening func(string) bool
+
 	// Follows reports that a song was asked for a moment ago, so "换个版本" means something.
 	Follows func(deviceID string) bool
 
@@ -114,7 +119,7 @@ type Observer struct {
 
 // Listening prefs, kept server side as one JSON setting.
 const (
-	DefaultIntervalMS = 2000
+	DefaultIntervalMS = 1000
 	MinIntervalMS     = 1000
 	MaxIntervalMS     = 10000
 	DefaultIdleMS     = 6000
@@ -343,12 +348,15 @@ func (o *Observer) tick(ctx context.Context, between bool) {
 			w.status.State, w.baseline = StatePaused, false
 			continue
 		}
-		if w.inflight || now.Before(w.next) || now.Before(o.cool) || between && (w.mode != store.ModeTakeover || w.failures > 0) {
+		dialogue := o.DialogueListening != nil && o.DialogueListening(d.DeviceID)
+		waiting := now.Before(w.next) && (!dialogue || w.failures > 0)
+		fast := (w.mode == store.ModeTakeover || dialogue) && w.failures == 0
+		if w.inflight || waiting || now.Before(o.cool) || between && !fast {
 			continue
 		}
 		w.inflight = true
 		o.wg.Add(1)
-		go o.poll(ctx, d.DeviceID, w)
+		go o.poll(ctx, d.DeviceID, w, dialogue)
 	}
 	// Speakers switched off (or gone) lose their watch; re-enabling sets a new watermark.
 	for id := range o.watches {
@@ -358,7 +366,7 @@ func (o *Observer) tick(ctx context.Context, between bool) {
 	}
 }
 
-func (o *Observer) poll(ctx context.Context, id string, w *watch) {
+func (o *Observer) poll(ctx context.Context, id string, w *watch, dialogue bool) {
 	defer o.wg.Done()
 	defer logx.Recover(o.log, "听歌")
 	defer func() { // also after a fault: the speaker must be listened to again
@@ -368,13 +376,16 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 	}()
 	o.mu.Lock()
 	hardware, every := w.hardware, o.interval
-	if w.mode != store.ModeTakeover || w.failures > 0 {
+	if w.mode != store.ModeTakeover && !dialogue || w.failures > 0 {
 		every *= 2
 	}
 	o.mu.Unlock()
 	started := o.now()
 	rctx, cancel := context.WithTimeout(ctx, pollTimeout)
 	recs, err := o.src.Conversations(rctx, id, hardware, 5)
+	if xiaomi.Hiccup(err) && rctx.Err() == nil {
+		recs, err = o.src.Conversations(rctx, id, hardware, 5) // Xiaomi's own fault: once more, now
+	}
 	cancel()
 
 	o.mu.Lock()
@@ -395,6 +406,17 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 			return
 		}
 		w.failures++
+		if xiaomi.Hiccup(err) {
+			// Twice in a row is rare: no slowing down, and nothing said until it goes on.
+			w.next = started.Add(o.interval)
+			if w.failures >= 3 {
+				w.status.State, w.status.Error, w.status.ErrorKind = StateError, explain(err), xiaomi.KindOf(err)
+			}
+			if w.failures == 3 || w.failures%20 == 0 {
+				o.log.Warn("听歌　小米接连没答上来", "音箱", w.status.Name, "连续", w.failures, "原因", err)
+			}
+			return
+		}
 		backoff := o.interval << min(w.failures, 5)
 		if w.failures == 1 && refused(err) {
 			backoff = o.interval // Xiaomi turns a read down now and then: just read again
@@ -461,7 +483,7 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 	}
 	// Nothing heard for a while: read slower until someone talks to it again. A song asked for
 	// a moment ago keeps it quick, as "下一首" or "换个版本" may follow.
-	idle := o.prefs.Idle && started.Sub(w.heard) > o.prefs.quietFor() && (o.Follows == nil || !o.Follows(id))
+	idle := !dialogue && o.prefs.Idle && started.Sub(w.heard) > o.prefs.quietFor() && (o.Follows == nil || !o.Follows(id))
 	w.status.Idle = idle
 	if idle {
 		w.next = started.Add(time.Duration(o.prefs.IdleMS) * time.Millisecond)
@@ -471,6 +493,9 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 
 // handle records one new utterance. Called with o.mu held.
 func (o *Observer) handle(ctx context.Context, id string, w *watch, r xiaomi.Record, prevOK, seen time.Time) {
+	if o.OnDialogue != nil && o.OnDialogue(ctx, id, r) {
+		return
+	}
 	in := intent.Parse(r.Query)
 	if !in.Music() || in.Follow && (o.Follows == nil || !o.Follows(id)) {
 		w.status.Ignored++
@@ -516,6 +541,9 @@ func (o *Observer) handle(ctx context.Context, id string, w *watch, r xiaomi.Rec
 func explain(err error) string {
 	if errors.Is(err, xiaomi.ErrNotLinked) {
 		return "没有可用的小米登录"
+	}
+	if xiaomi.Hiccup(err) {
+		return "小米服务器接连没答上来（code 999），会一直重读"
 	}
 	switch xiaomi.KindOf(err) {
 	case xiaomi.KindNetwork:

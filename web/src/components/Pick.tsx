@@ -23,7 +23,8 @@ export function Pick<T extends string | number>({ value, choices, label, onPick 
   };
   const take = (i: number) => {
     setAt(null);
-    if (choices[i].value !== value) onPick(choices[i].value);
+    const choice = choices[i];
+    if (choice && choice.value !== value) onPick(choice.value);
   };
   const key = (e: KeyboardEvent) => {
     const last = choices.length - 1;
@@ -31,7 +32,10 @@ export function Pick<T extends string | number>({ value, choices, label, onPick 
     if (!open) {
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       show();
-    } else if (e.key in to) setAt(to[e.key]);
+    } else if (e.key in to) {
+      setAt(to[e.key]);
+      document.getElementById(`${id}-${to[e.key]}`)?.scrollIntoView({ block: 'nearest' });
+    }
     else if (e.key === 'Enter' || e.key === ' ') take(at);
     else if (e.key === 'Escape') setAt(null);
     else return;
@@ -45,7 +49,7 @@ export function Pick<T extends string | number>({ value, choices, label, onPick 
         <svg viewBox="0 0 12 8" width="12" height="8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1.5 1.5 6 6l4.5-4.5" /></svg>
       </button>
       {open && (
-        <span className={`menu pick-menu ${down ? 'menu-down' : ''}`} role="listbox" id={id} aria-label={label} onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()}>
+        <span className={`menu pick-menu ${down ? 'menu-down' : ''}`} role="listbox" id={id} aria-label={label} onMouseDown={(e) => e.preventDefault()}>
           {choices.map((c, i) => (
             <span key={c.value} id={`${id}-${i}`} role="option" aria-selected={c.value === value} className={i === at ? 'at' : ''} onPointerMove={() => { if (i !== at) setAt(i); }} onClick={() => take(i)}>
               {c.label}

@@ -105,3 +105,32 @@ func TestUnchangedSyncWritesNothingAndCutShortSyncHeals(t *testing.T) {
 		t.Fatalf("removed %d", n)
 	}
 }
+
+// A 飞牛 song left out says why; one without a title comes in under its file's name.
+func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
+	ctx := context.Background()
+	l, _ := newLib(t, nil)
+	cue := song(1, "第一轨", "甲", "/vol1/1000/音乐/专辑.flac")
+	cue.Cue = true
+	f := &fakeRemote{linked: true, songs: []feiniu.Song{
+		cue,
+		song(2, "", "甲", "/vol1/1000/音乐/乙 - 没标签.flac"),
+		song(3, "不支持", "甲", "/vol1/1000/音乐/x.dsf"),
+		song(4, "", "甲", ""),
+	}}
+	f.total = len(f.songs)
+	l.Remote = f
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatal(err, l.Size())
+	}
+	st := l.Status().Last
+	if st.Skipped != 3 || st.SkippedBy["cue"] != 1 || st.SkippedBy["format"] != 1 || st.SkippedBy["broken"] != 1 {
+		t.Errorf("%+v", st.SkippedBy)
+	}
+	if got := st.SkippedSome["cue"]; len(got) != 1 || got[0] != "专辑.flac" {
+		t.Errorf("named %v", got)
+	}
+	if r, why := remoteRow(f.songs[1]); why != "" || r.Title != "乙 - 没标签" || r.Tagged {
+		t.Errorf("untitled: %q %+v", why, r)
+	}
+}

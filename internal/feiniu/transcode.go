@@ -90,7 +90,7 @@ func (m *Manager) MP3(ctx context.Context, guid string, kbps, rate int, w io.Wri
 		return 0, err
 	}
 	dir = dir[:strings.LastIndex(dir, "/")+1]
-	var got frames
+	got := frames{kbps: kbps}
 	for i, p := range list {
 		last := i == len(list)-1
 		if last && rate == 48000 {
@@ -214,6 +214,7 @@ type frames struct {
 	seconds float64
 	rate    int
 	n       int
+	kbps    int // what every frame must be: what was asked for
 }
 
 var (
@@ -246,6 +247,9 @@ func (f *frames) add(b []byte) error {
 		}
 		if kbps <= 0 {
 			return errors.New("MP3 码率看不懂")
+		}
+		if f.kbps != 0 && kbps != f.kbps {
+			return fmt.Errorf("要的是 %dk，转出来是 %dk", f.kbps, kbps)
 		}
 		if f.rate != 0 && rate != f.rate {
 			return errors.New("MP3 采样率中途变了")

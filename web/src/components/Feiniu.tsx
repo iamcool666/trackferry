@@ -107,6 +107,7 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
             {(last?.roots.length ?? 0) > 1 && <div className="shares" aria-label="目录">{last!.roots.map((x) => <span key={x.name} style={{ flexGrow: x.tracks }}><b>{x.name || '根目录'}</b><small className="num">{n(x.tracks)}</small></span>)}</div>}
             <div className="kept"><div><b>自动同步</b><small>飞牛里新加的歌、收藏和歌单隔多久读一次，没变化时几乎不费资源</small></div>
               <Pick label="自动同步" value={lib.every_minutes ?? 360} choices={[5, 15, 30, 60, 180, 360, 720, 1440].map((m) => ({ value: m, label: m < 60 ? `每 ${m} 分钟` : `每 ${m / 60} 小时` })).concat({ value: 0, label: '关' })} onPick={every} /></div>
+            {!running && last?.skipped_by && <Skipped by={last.skipped_by} some={last.skipped_some} />}
             {last?.error && <p className="field-error">{last.error}</p>}
             <dl className="kv">
               <div><dt>地址</dt><dd className="mono">{f.base}</dd></div>
@@ -145,5 +146,23 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
         )}
         {error && <p className="field-error" role="alert">{error}</p>}
     </Setting>
+  );
+}
+
+const skipWhy: Record<string, string> = {
+  cue: 'CUE 分轨：整轨文件配 cue 切出来的歌，音箱只能从头放整个文件。拆成一首一个文件后再同步',
+  format: '格式不支持：只收 mp3、flac、m4a、aac、ogg、wav',
+  dts: 'DTS 编码：音箱放不出声',
+  broken: '飞牛没给出这首歌的文件和歌名，在飞牛里重新扫描一次再同步',
+};
+
+/** Why songs of 飞牛 were left out, with a few of each. */
+function Skipped({ by, some }: { by: Record<string, number>; some?: Record<string, string[]> }) {
+  return (
+    <ul className="skipped">
+      {Object.entries(by).map(([why, count]) => (
+        <li key={why}><b className="num">{count} 首</b>{skipWhy[why] ?? why}{some?.[why]?.length ? <small>例如 {some[why].join('、')}</small> : null}</li>
+      ))}
+    </ul>
   );
 }

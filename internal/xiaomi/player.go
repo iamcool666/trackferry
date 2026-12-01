@@ -59,6 +59,11 @@ type PlayStatus struct {
 // Playing reports whether the speaker says it is playing.
 func (p PlayStatus) Playing() bool { return p.Status == PlayPlaying }
 
+// HasMedia distinguishes track playback from anonymous native speech on the player.
+func (p PlayStatus) HasMedia() bool {
+	return p.AudioID != "" || (p.Playing() || p.Status == PlayPaused) && (p.Duration > 0 || p.Position > 0)
+}
+
 // DeviceError means the cloud relayed the call but the speaker refused it.
 type DeviceError struct{ Code int }
 
@@ -189,6 +194,10 @@ func (c *Client) Speak(ctx context.Context, s Session, deviceID, text string) er
 // PlayURL pushes an audio URL, choosing the API the model needs. Music API models replace
 // the whole play queue (REPLACE_ALL), so Xiao AI's own playlist does not continue after it.
 func (c *Client) PlayURL(ctx context.Context, s Session, deviceID, hardware, audioURL string) error {
+	return c.playURL(ctx, s, deviceID, hardware, audioURL, OurAudioID)
+}
+
+func (c *Client) playURL(ctx context.Context, s Session, deviceID, hardware, audioURL, audioID string) error {
 	if !UsesMusicAPI(hardware) {
 		_, err := c.ubus(ctx, s, deviceID, "mediaplayer", "player_play_url", map[string]any{"url": audioURL, "type": 2, "media": "app_ios"})
 		return err
@@ -198,7 +207,7 @@ func (c *Client) PlayURL(ctx context.Context, s Session, deviceID, hardware, aud
 			"audio_type": "",
 			"audio_items": []any{map[string]any{
 				"item_id": map[string]any{
-					"audio_id": OurAudioID,
+					"audio_id": audioID,
 					"cp":       map[string]any{"album_id": "-1", "episode_index": 0, "id": musicCPID, "name": "xiaowei"},
 				},
 				"stream": map[string]any{"url": audioURL},
@@ -211,7 +220,7 @@ func (c *Client) PlayURL(ctx context.Context, s Session, deviceID, hardware, aud
 	if err != nil {
 		return err
 	}
-	_, err = c.ubus(ctx, s, deviceID, "mediaplayer", "player_play_music", map[string]any{"startaudioid": OurAudioID, "music": string(raw)})
+	_, err = c.ubus(ctx, s, deviceID, "mediaplayer", "player_play_music", map[string]any{"startaudioid": audioID, "music": string(raw)})
 	return err
 }
 
@@ -287,4 +296,9 @@ func (m *Manager) Speak(ctx context.Context, deviceID, text string) error {
 // PlayURL pushes an audio URL to a speaker.
 func (m *Manager) PlayURL(ctx context.Context, deviceID, hardware, audioURL string) error {
 	return m.withSession(ctx, func(s Session) error { return m.client.PlayURL(ctx, s, deviceID, hardware, audioURL) })
+}
+
+// PlaySpeechURL gives a synthesized reply an identity distinct from library playback.
+func (m *Manager) PlaySpeechURL(ctx context.Context, deviceID, hardware, audioURL, speechID string) error {
+	return m.withSession(ctx, func(s Session) error { return m.client.playURL(ctx, s, deviceID, hardware, audioURL, speechID) })
 }

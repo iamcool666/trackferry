@@ -58,12 +58,12 @@ type Dispatcher struct {
 	// Online gets an online song ready by its key; optional.
 	Online func(ctx context.Context, key string) (*routing.Route, error)
 	// Keep stores an online song that is being heard; optional.
-	Keep    func(*routing.Route)
+	Keep func(*routing.Route)
 	// SilentWhenMissing: nothing found, so stop the speaker instead of leaving the song to Xiao AI.
 	SilentWhenMissing bool
-	Allowed func(deviceID string) bool // the speaker is released for takeover
-	Log     *slog.Logger
-	Live    *live.Hub // optional
+	Allowed           func(deviceID string) bool // the speaker is released for takeover
+	Log               *slog.Logger
+	Live              *live.Hub // optional
 	// Name of a speaker, for the web UI; optional.
 	Name func(deviceID string) string
 	// MP3 is whether lossless songs reach this speaker converted to MP3; optional.
@@ -204,6 +204,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	} else {
 		length = time.Duration(rt.DurationMS) * time.Millisecond
 	}
+	converted := false
 	switch {
 	case rt.Match() != nil:
 		if d.MP3 != nil && d.MP3(dev) {
@@ -213,6 +214,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 			cancel()
 			switch {
 			case err == nil:
+				converted = true
 				took := time.Since(start)
 				if took > time.Second {
 					d.Log.Info("转码　无损转成 MP3", "歌", rt.Label(), "用时ms", took.Milliseconds())
@@ -257,7 +259,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	// No Duration: a song the user paused must not be cut off by the clock. Its end is the
 	// speaker asking for the first byte again.
 	return Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(),
-		Length: length, Lost: h.Lost, Resume: Resumer(h, tr), Seekable: h.Seekable()}, true, nil
+		Length: length, Lost: h.Lost, Resume: Resumer(h, tr), Seekable: h.Seekable(), MP3: converted}, true, nil
 }
 
 // mp3Wait is the longest a speaker waits for a conversion before it gets the original file.

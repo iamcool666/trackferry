@@ -45,15 +45,18 @@ type RootReport struct {
 
 // Report describes a scan.
 type Report struct {
-	StartedMS  int64        `json:"started_ms"`
-	FinishedMS int64        `json:"finished_ms,omitempty"`
-	Error      string       `json:"error,omitempty"`
-	Added      int          `json:"added"` // new or changed files read
-	Removed    int64        `json:"removed"`
-	Source     string       `json:"source,omitempty"`  // feiniu | files
-	Total      int          `json:"total,omitempty"`   // songs 飞牛音乐 reports
-	Skipped    int          `json:"skipped,omitempty"` // formats or CUE parts speakers cannot play
-	Roots      []RootReport `json:"roots"`
+	StartedMS  int64  `json:"started_ms"`
+	FinishedMS int64  `json:"finished_ms,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Added      int    `json:"added"` // new or changed files read
+	Removed    int64  `json:"removed"`
+	Source     string `json:"source,omitempty"`  // feiniu | files
+	Total      int    `json:"total,omitempty"`   // songs 飞牛音乐 reports
+	Skipped    int    `json:"skipped,omitempty"` // formats or CUE parts speakers cannot play
+	// SkippedBy counts them by why: cue, format, dts, broken; SkippedSome names a few of each.
+	SkippedBy   map[string]int      `json:"skipped_by,omitempty"`
+	SkippedSome map[string][]string `json:"skipped_some,omitempty"`
+	Roots       []RootReport        `json:"roots"`
 }
 
 // Status is the library as a whole.

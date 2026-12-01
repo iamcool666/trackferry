@@ -55,6 +55,8 @@ type Track struct {
 	Resume func(ctx context.Context, at time.Duration) (Track, time.Duration, error)
 	// Seekable: its format can be started in the middle.
 	Seekable bool
+	// MP3: a lossless song that reaches the speaker converted to 320k MP3.
+	MP3 bool
 }
 
 // Request is one takeover.
@@ -146,6 +148,8 @@ type Engine struct {
 	Style func(deviceID string) string
 	// Floor is the least volume of a speaker, which 0 leads to; optional.
 	Floor func(deviceID string) int
+	// BeforeStart cancels pending announcements when music claims the speaker.
+	BeforeStart func(deviceID string)
 
 	mu      sync.Mutex
 	devs    map[string]*device
@@ -196,6 +200,9 @@ func (e *Engine) Start(ctx context.Context, req Request) (store.TakeoverRun, err
 		StartedMS: e.now().UnixMilli(), UpstreamMS: req.UpstreamMS, Steps: []store.Step{}, Song: req.Song}
 	if err := e.st.StartRun(ctx, &run); err != nil {
 		return run, err
+	}
+	if e.BeforeStart != nil {
+		e.BeforeStart(req.DeviceID)
 	}
 	e.mu.Lock()
 	if d.cancel != nil {

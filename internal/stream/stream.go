@@ -21,12 +21,16 @@ import (
 	"math/rand/v2"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"trackferry/internal/audio"
 )
 
 // ttl is how long a stream URL stays valid after it was handed out.
@@ -51,11 +55,14 @@ type Handle struct {
 	fetched   chan struct{}
 	restarted chan struct{}
 
-	mu     sync.Mutex
-	first  Fetch
-	count  int
-	served Served
-	watch  func(Served)
+	mu              sync.Mutex
+	first           Fetch
+	count           int
+	served          Served
+	watch           func(Served)
+	speechDelivered bool
+	speechCovered   int64
+	speechEnding    bool
 }
 
 // Served is how much of a stream the speaker took so far.
@@ -76,8 +83,9 @@ func (h *Handle) Watch(f func(Served)) {
 // counter reports what passes through a response.
 type counter struct {
 	http.ResponseWriter
-	h    *Handle
-	last time.Time
+	h                                    *Handle
+	last                                 time.Time
+	speechStart, speechSize, speechBytes int64
 }
 
 func (c *counter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
@@ -88,8 +96,10 @@ func (c *counter) WriteHeader(code int) {
 	var from, to, total int64
 	if _, err := fmt.Sscanf(c.Header().Get("Content-Range"), "bytes %d-%d/%d", &from, &to, &total); err == nil {
 		h.served.Bytes, h.served.Total = from, total
+		c.speechStart, c.speechSize = from, total
 	} else if n, err := strconv.ParseInt(c.Header().Get("Content-Length"), 10, 64); err == nil && code == http.StatusOK {
 		h.served.Bytes, h.served.Total = 0, n
+		c.speechSize = n
 	}
 	h.mu.Unlock()
 	c.ResponseWriter.WriteHeader(code)
@@ -105,6 +115,16 @@ func (c *counter) add(n int64, done bool) {
 	h := c.h
 	h.mu.Lock()
 	h.served.Bytes += n
+	c.speechBytes += n
+	if h.it != nil && h.it.speech && c.speechSize > 0 && c.speechStart <= h.speechCovered {
+		h.speechCovered = max(h.speechCovered, c.speechStart+c.speechBytes)
+		if h.speechCovered >= c.speechSize {
+			h.speechDelivered = true
+			if h.speechEnding {
+				h.it.data = nil
+			}
+		}
+	}
 	h.served.Requests, h.served.Open = h.count, !done
 	s, f := h.served, h.watch
 	h.mu.Unlock()
@@ -151,8 +171,10 @@ type item struct {
 	expires    time.Time
 	here       bool // heard in a browser, not on a speaker
 
-	mu       sync.Mutex // over data and filling, which the serving itself sets
-	filling  bool       // a first whole pull is draining the song into memory
+	mu         sync.Mutex // over data and filling, which the serving itself sets
+	filling    bool       // a first whole pull is draining the song into memory
+	speech     bool       // short-lived AI reply
+	speechSize int64
 }
 
 // whole is the song held in memory, when it is all there.
@@ -197,8 +219,9 @@ type Server struct {
 	// MP3 converts lossless songs for speakers that ask for it, and keeps what it converted.
 	// Without ffmpeg (MP3.FFmpeg ""), only 飞牛音乐's songs convert, by Transcode.
 	MP3 *MP3
-	// Transcode has 飞牛音乐 convert one of its songs (a RemotePrefix name) to MP3, written to w.
-	Transcode func(ctx context.Context, rel string, w io.Writer) error
+	// Transcode has 飞牛音乐 convert one of its songs (a RemotePrefix name) to MP3 at kbps,
+	// written to w.
+	Transcode func(ctx context.Context, rel string, kbps int, w io.Writer) error
 
 	mu      sync.Mutex
 	items   map[string]*item
@@ -259,6 +282,49 @@ const ToneLength = 20 * time.Second
 func (s *Server) Tone() (*Handle, error) {
 	s.toneOnce.Do(func() { s.tone = chime() })
 	return s.register(&item{h: &Handle{Label: "提示音", Duration: ToneLength}, data: s.tone, ctype: "audio/wav", name: "trackferry-tone.wav"}, ".wav")
+}
+
+// Speech registers a short reply using the same range-capable transport as a test tone.
+func (s *Server) Speech(data []byte, format string) (*Handle, error) {
+	if len(data) == 0 || len(data) > 8<<20 || format != "mp3" && format != "wav" {
+		return nil, errors.New("语音音频不受支持")
+	}
+	ext := "." + format
+	meta, _ := audio.ReadMeta(bytes.NewReader(data), ext, int64(len(data)))
+	h, err := s.register(&item{h: &Handle{Label: "AI 语音", Duration: meta.Duration}, speech: true, speechSize: int64(len(data)), data: data, ctype: audioTypes[ext], name: "speech" + ext}, ext)
+	if err == nil {
+		time.AfterFunc(max(2*time.Minute, meta.Duration+30*time.Second), h.SilenceSpeech)
+	}
+	return h, err
+}
+
+// CompleteSpeech retires the clip after a complete transfer, allowing an interrupted
+// first download to continue with the original data.
+func (h *Handle) CompleteSpeech() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.it.speech {
+		h.speechEnding = true
+		if h.speechDelivered {
+			h.it.data = nil
+		}
+	}
+}
+
+// SilenceSpeech leaves a playable response for firmware that follows or repeats the URL
+// after the announcement. Any in-flight download keeps its original bytes.
+func (h *Handle) SilenceSpeech() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.it.speech {
+		h.it.data = nil
+	}
+}
+
+func (h *Handle) SpeechDelivered() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.speechDelivered
 }
 
 // Opener opens remote audio; rng is the speaker's Range header ("" = everything).
@@ -476,6 +542,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if it.speech {
+		s.serveSpeech(w, r, it)
+		return
+	}
 	s.serve(w, r, it)
 }
 
@@ -487,7 +557,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 	if h.count == 0 {
 		h.first = Fetch{At: now, Remote: remoteIP(r), Range: rng}
 		close(h.fetched)
-	} else if fromStart(rng) && now.Sub(h.first.At) >= h.restartGap() {
+	} else if fromStart(rng) && now.Sub(h.first.At) >= h.restartGap() && (!it.speech || h.speechDelivered) {
 		select {
 		case <-h.restarted:
 		default:
@@ -539,6 +609,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 // wholeCap is the largest song a first whole pull keeps in memory for the pulls that follow.
 const wholeCap = 64 << 20
 
+// addressLike is a URL or a host:port, which may carry a token or the home address.
+var addressLike = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"']+|\b[\w.-]+:\d{2,5}\b`)
+
+// withoutAddress says why a source failed with every address in it blanked out.
+func withoutAddress(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return addressLike.ReplaceAllString(err.Error(), "…")
+}
+
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
 	// A first whole request may outlive the speaker that made it: speakers sniff a file with
 	// several short pulls at different offsets before they play it, and every one of those is
@@ -560,7 +642,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
 			it.releaseFill()
 		}
 		if s.Log != nil && r.Context().Err() == nil {
-			s.Log.Warn("音频　来源中断", "音频", it.h.Label) // the error may carry the address
+			s.Log.Warn("音频　来源中断", "音频", it.h.Label, "原因", withoutAddress(err))
 		}
 		http.Error(w, "source unavailable", http.StatusBadGateway)
 		return

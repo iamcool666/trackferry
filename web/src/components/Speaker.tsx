@@ -130,7 +130,7 @@ function rowStatus(device: Device, watch: WatchStatus | undefined, song: string 
 }
 
 /** One speaker as one row of the list; its settings open over the page. */
-export function SpeakerRow({ device, watch, onChange, tests }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean }) {
+export function SpeakerRow({ device, watch, onChange, tests, onAI }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean; onAI?: () => void }) {
   const [open, setOpen] = useState(false);
   const f = onDeck(useLive().flows, device.device_id);
   const song = f?.player?.phase === 'playing' ? songOf(f)?.title : undefined;
@@ -148,13 +148,13 @@ export function SpeakerRow({ device, watch, onChange, tests }: { device: Device;
         <span className={`spk-mode spk-mode-${mode}`}>{device.in_account ? modeLabel[device.mode] : '设置'}</span>
         <svg className="spk-go" viewBox="0 0 8 12" width="8" height="12" aria-hidden="true"><path d="M1.5 1l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
-      {open && <SpeakerSettings device={device} watch={watch} onChange={onChange} tests={tests} onClose={() => setOpen(false)} />}
+      {open && <SpeakerSettings device={device} watch={watch} onChange={onChange} tests={tests} onAI={onAI && (() => { setOpen(false); onAI(); })} onClose={() => setOpen(false)} />}
     </li>
   );
 }
 
 /** Everything that is set on one speaker. */
-function SpeakerSettings({ device, watch, onChange, tests, onClose }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean; onClose: () => void }) {
+function SpeakerSettings({ device, watch, onChange, tests, onClose, onAI }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean; onClose: () => void; onAI?: () => void }) {
   const on = device.in_account && device.mode !== 'off';
   const noFLAC = device.notes?.some((n) => n.kind === 'flac') ?? false; // converted unless switched off
   return (
@@ -167,6 +167,7 @@ function SpeakerSettings({ device, watch, onChange, tests, onClose }: { device: 
       {on && device.mode === 'takeover' && <section className="spk-part"><HushPick device={device} onChange={onChange} /></section>}
       {on && (device.can_mp3 || device.feiniu_mp3 || device.mp3 || noFLAC) && <section className="spk-part"><MP3Switch device={device} noFLAC={noFLAC} onChange={onChange} /></section>}
       {on && device.notes?.length > 0 && <ul className="spk-notes">{device.notes.map((n) => <li key={n.kind}>{n.text}{n.kind === 'flac' && (!device.mp3 ? '“无损转 MP3”已关，无损歌照原文件放。' : device.can_mp3 ? '无损歌会自动转成 MP3 再放。' : '飞牛音乐里的无损歌会自动请飞牛转成 MP3 再放；音乐文件夹里的无损歌，换“换个版本”里的在线 MP3，或用带 ffmpeg 的镜像自动转码。')}</li>)}</ul>}
+      {onAI && <section className="spk-part"><button className="btn btn-small" type="button" onClick={onAI}>配置这台音箱的 AI 问答</button></section>}
       {on && tests && <Takeover devices={[device]} one />}
     </Sheet>
   );

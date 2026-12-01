@@ -12,7 +12,7 @@ import { EQ_BANDS, eqPreamp, eqPreset, eqWidth, type EQName } from './eq';
 
 export interface HereSong extends Slot { title: string; artist: string; album?: string; cover?: string; duration_ms: number; track_id?: number; online?: string; source?: OnlineSong['source']; automatic?: boolean }
 type New = Omit<HereSong, 'n'>;
-export interface Here { songs: HereSong[]; i: number; list: string; mode: PlayMode; on: boolean; waiting: boolean; at: number; since: number; total: number; drift: boolean; seeking: number | null; seekable: MediaRange[]; buffered: MediaRange[]; volume: number; canVolume: boolean; canEQ: boolean; eq: EQName; said: { text: string; n: number } | null }
+export interface Here { songs: HereSong[]; i: number; list: string; mode: PlayMode; on: boolean; waiting: boolean; at: number; since: number; total: number; drift: boolean; seeking: number | null; seekable: MediaRange[]; buffered: MediaRange[]; volume: number; canVolume: boolean; canEQ: boolean; eq: EQName; kbps: number; said: { text: string; n: number } | null }
 
 const coarse = matchMedia('(pointer: coarse)').matches;
 export const hereName = '本机';
@@ -23,7 +23,7 @@ const QUEUE_KEY = `${KEY}.queue`;
 const KEPT = 300; // fallback if the whole list won't fit in browser storage
 let savedSongs: HereSong[] | undefined;
 let savedRevision: string | undefined;
-let s: Here = { songs: [], i: 0, list: '', mode: 'loop', on: false, waiting: false, at: 0, since: 0, total: 0, drift: false, seeking: null, seekable: [], buffered: [], volume: 100, canVolume: false, canEQ: false, eq: 'flat', said: null };
+let s: Here = { songs: [], i: 0, list: '', mode: 'loop', on: false, waiting: false, at: 0, since: 0, total: 0, drift: false, seeking: null, seekable: [], buffered: [], volume: 100, canVolume: false, canEQ: false, eq: 'flat', kbps: 0, said: null };
 try {
   const k = JSON.parse(localStorage.getItem(KEY) ?? 'null');
   const queue = k?.revision && JSON.parse(localStorage.getItem(QUEUE_KEY) ?? 'null');
@@ -33,6 +33,12 @@ try {
     if (songs === queue?.songs) { savedSongs = songs; savedRevision = queue.revision; }
   }
 } catch { /* starts empty */ }
+
+// 音质: 0 plays the file as it is; 320/192/128 ask the server for an MP3 that size, for a slow
+// or far connection. Each browser keeps its own choice. Online songs are already small.
+export const hereRates = [0, 320, 192, 128] as const;
+const KBPS_KEY = 'trackferry.kbps';
+try { const k = Number(localStorage.getItem(KBPS_KEY)); if ((hereRates as readonly number[]).includes(k)) s = { ...s, kbps: k }; } catch { /* 原文件 */ }
 
 const subs = new Set<() => void>();
 const set = (x: Partial<Here>) => { s = { ...s, ...x }; subs.forEach((f) => f()); };
@@ -142,14 +148,15 @@ let cancelReceive: (() => void) | undefined;
 
 // WebKit goes by bytes to a point of a FLAC and ends up half a minute off; it gets an index.
 const webkit = 'GestureEvent' in window;
-const url = (x: HereSong) => `/api/here/audio?${x.online ? new URLSearchParams({ online: x.online, title: x.title, artist: x.artist }).toString() : `track=${x.track_id}${webkit ? '&index=1' : ''}`}`;
+const url = (x: HereSong) => `/api/here/audio?${x.online ? new URLSearchParams({ online: x.online, title: x.title, artist: x.artist }).toString() : `track=${x.track_id}${s.kbps ? `&kbps=${s.kbps}` : webkit ? '&index=1' : ''}`}`;
 let warm = ''; // the next song, made ready on the server
 /** Has the next song made ready while this one ends. */
 function ahead() {
-  if (!webkit || !s.total || s.total - where() > 40_000 || s.mode === 'one') return;
+  // A smaller copy is made on the first ask: that is done for the next song while this one plays.
+  if (!(webkit || s.kbps) || !s.total || s.total - where() > (s.kbps ? 90_000 : 40_000) || s.mode === 'one') return;
   const x = s.songs[step(s.songs.length, s.i, 1, s.mode, false) ?? -1];
-  if (!x || x.online || warm === x.key) return;
-  warm = x.key;
+  if (!x || x.online || warm === `${x.key}@${s.kbps}`) return;
+  warm = `${x.key}@${s.kbps}`;
   fetch(url(x), { headers: { Range: 'bytes=0-1' }, credentials: 'same-origin' }).then((r) => r.body?.cancel()).catch(() => {});
 }
 const nativePosition = (a: HTMLAudioElement) => Number.isFinite(a.currentTime) ? a.currentTime * 1000 : s.at;
@@ -444,6 +451,16 @@ export const here = {
     if (!applyEQ(element())) { set({ eq: was }); return false; }
     try { localStorage.setItem(EQ_KEY, s.eq); } catch { /* for this visit only */ }
     return true;
+  },
+  /** Chooses the 音质 of this browser; a song of the library playing goes on in it from where it is. */
+  quality(kbps: number) {
+    if (!(hereRates as readonly number[]).includes(kbps) || kbps === s.kbps) return;
+    try { localStorage.setItem(KBPS_KEY, String(kbps)); } catch { /* for this visit only */ }
+    set({ kbps });
+    const cur = hereSong(s);
+    if (!cur || cur.online || loaded !== cur.key) return;
+    newIntent();
+    start(s.i, Math.round(where()), s.on);
   },
   /** Plays another copy of the song on screen from where it is: same place in the list, same moment. */
   swap(x: New) {

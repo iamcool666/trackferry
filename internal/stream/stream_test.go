@@ -1,9 +1,12 @@
 package stream
 
 import (
+	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,5 +100,106 @@ func TestFileStaysInsideMusicDir(t *testing.T) {
 func TestNoBaseURL(t *testing.T) {
 	if _, err := New("", t.TempDir()).Tone(); err != ErrNoBaseURL {
 		t.Fatal(err)
+	}
+}
+
+func TestSpeechReplacesReplayWithPlayableSilence(t *testing.T) {
+	s := New("http://nas:18561", t.TempDir())
+	voice := chime()
+	h, err := s.Speech(voice, "wav")
+	if err != nil || h.Duration != ToneLength {
+		t.Fatalf("duration %v error %v", h, err)
+	}
+	path := strings.TrimPrefix(h.URL, "http://nas:18561")
+	head := httptest.NewRecorder()
+	s.ServeHTTP(head, httptest.NewRequest(http.MethodHead, path, nil))
+	select {
+	case <-h.Fetched():
+		t.Fatal("a metadata probe counted as an audio fetch")
+	default:
+	}
+	first := httptest.NewRecorder()
+	s.ServeHTTP(first, httptest.NewRequest(http.MethodGet, path, nil))
+	if first.Code != http.StatusOK || !bytes.Equal(first.Body.Bytes(), voice) {
+		t.Fatal(first.Code)
+	}
+	h.mu.Lock()
+	h.first.At = h.first.At.Add(-h.Duration)
+	h.mu.Unlock()
+	replay := httptest.NewRecorder()
+	s.ServeHTTP(replay, httptest.NewRequest(http.MethodGet, path, nil))
+	if replay.Code != http.StatusOK || replay.Body.Len() != len(voice) || string(replay.Body.Bytes()[:4]) != "RIFF" || bytes.Count(replay.Body.Bytes()[44:], []byte{0}) != len(voice)-44 {
+		t.Fatalf("replay returned %d", replay.Code)
+	}
+	rangeReq := httptest.NewRequest(http.MethodGet, path, nil)
+	rangeReq.Header.Set("Range", "bytes=221800-")
+	tail := httptest.NewRecorder()
+	s.ServeHTTP(tail, rangeReq)
+	if tail.Code != http.StatusPartialContent || tail.Body.Len() != len(voice)-221800 || bytes.Count(tail.Body.Bytes(), []byte{0}) != tail.Body.Len() {
+		t.Fatalf("tail range returned %d with %d bytes", tail.Code, tail.Body.Len())
+	}
+	select {
+	case <-h.Restarted():
+	default:
+		t.Fatal("replay went unreported")
+	}
+}
+
+func TestSpeechSilencePreservesMP3Ranges(t *testing.T) {
+	s := New("http://nas:18561", t.TempDir())
+	// Uneven final size exercises Range clients retaining the original content length.
+	voice := append(bytes.Repeat(mp3Silence[:], 8), 0)
+	h, err := s.Speech(voice, "mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SilenceSpeech()
+	req := httptest.NewRequest(http.MethodGet, strings.TrimPrefix(h.URL, "http://nas:18561"), nil)
+	req.Header.Set("Range", "bytes=191-384")
+	res := httptest.NewRecorder()
+	s.ServeHTTP(res, req)
+	if res.Code != http.StatusPartialContent || res.Header().Get("Content-Type") != "audio/mpeg" || !bytes.Equal(res.Body.Bytes(), voice[191:385]) {
+		t.Fatalf("silent range status=%d length=%d", res.Code, res.Body.Len())
+	}
+}
+
+func TestSpeechRetirementAllowsAnIncompleteFetchToResume(t *testing.T) {
+	s := New("http://nas", t.TempDir())
+	voice := chime()
+	h, err := s.Speech(voice, "wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := strings.TrimPrefix(h.URL, "http://nas")
+	pull := func(rng string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Range", rng)
+		res := httptest.NewRecorder()
+		s.ServeHTTP(res, req)
+		return res
+	}
+	if got := pull("bytes=0-221799"); got.Code != http.StatusPartialContent || !bytes.Equal(got.Body.Bytes(), voice[:221800]) {
+		t.Fatal("wrong first segment")
+	}
+	h.CompleteSpeech()
+	if h.SpeechDelivered() {
+		t.Fatal("partial fetch counted as complete")
+	}
+	if got := pull("bytes=221800-"); got.Code != http.StatusPartialContent || !bytes.Equal(got.Body.Bytes(), voice[221800:]) {
+		t.Fatal("range resume was replaced prematurely")
+	}
+	if got := pull("bytes=0-"); !h.SpeechDelivered() || got.Code != http.StatusPartialContent || bytes.Equal(got.Body.Bytes(), voice) {
+		t.Fatal("complete speech still repeats")
+	}
+}
+
+// A source that failed is logged with its reason, never with its address.
+func TestFailedSourceSaysWhyWithoutTheAddress(t *testing.T) {
+	err := &url.Error{Op: "Get", URL: "http://10.0.0.2:5666/a?token=x", Err: errors.New("dial tcp 10.0.0.2:5666: connect: connection refused")}
+	if got := withoutAddress(err); strings.Contains(got, "10.0.0.2") || strings.Contains(got, "token") || !strings.Contains(got, "connection refused") {
+		t.Fatal(got)
+	}
+	if got := withoutAddress(errors.New("飞牛音乐返回 HTTP 404 from https://nas.example.com/x")); got != "飞牛音乐返回 HTTP 404 from …" {
+		t.Fatal(got)
 	}
 }

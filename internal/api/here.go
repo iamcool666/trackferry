@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
+	"trackferry/internal/store"
 	"trackferry/internal/stream"
 )
 
@@ -119,9 +121,39 @@ func (s *Server) hereAudio(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no_track", "曲库里没有这首歌了")
 		return
 	}
-	if err := s.Stream.SongHere(w, r, t.Path, strings.Trim(t.Artist+" - "+t.Title, " -"), r.URL.Query().Get("index") == "1"); err != nil {
+	label := strings.Trim(t.Artist+" - "+t.Title, " -")
+	if kbps, _ := strconv.Atoi(r.URL.Query().Get("kbps")); kbps > 0 && s.smaller(t, kbps) {
+		// A smaller copy, for a slow connection. Not made: the original, rather than nothing.
+		made := s.Stream.HasAt(t.Path, kbps)
+		start := time.Now()
+		err := s.Stream.SongHereAt(w, r, t.Path, label, kbps)
+		switch {
+		case err == nil:
+			if !made {
+				s.Log.Info("转码　网页要小一点的", "歌", label, "码率", kbps, "用时ms", time.Since(start).Milliseconds())
+			}
+			return
+		case r.Context().Err() != nil: // the browser moved on
+			return
+		}
+		s.Log.Warn("转码　网页要的码率没转成，放原文件", "歌", label, "码率", kbps, "原因", err)
+	}
+	if err := s.Stream.SongHere(w, r, t.Path, label, r.URL.Query().Get("index") == "1"); err != nil {
 		writeError(w, http.StatusNotFound, "no_audio", "这首歌暂时读不到")
 	}
+}
+
+// smaller reports whether a song at kbps is a real saving over its original: always for a
+// lossless one, else when the original is clearly larger (or its rate is unknown).
+func (s *Server) smaller(t store.TrackRow, kbps int) bool {
+	if !stream.Rate(kbps) {
+		return false
+	}
+	if lossless[t.Format] || stream.Lossless(filepath.Ext(t.Path)) {
+		return true
+	}
+	v := s.trackTech(t)
+	return v.Kbps == 0 || v.Kbps > kbps*11/10
 }
 
 // hereList lists the songs of something to play through in the browser.

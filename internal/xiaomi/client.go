@@ -95,6 +95,7 @@ type Session struct {
 type Error struct {
 	Kind   string // network, expired, auth, upstream, protocol
 	Detail string
+	Code   int // Xiaomi's own code, when it gave one
 }
 
 func (e *Error) Error() string { return e.Kind + ": " + e.Detail }
@@ -119,6 +120,15 @@ func KindOf(err error) string {
 		return e.Kind
 	}
 	return KindNetwork
+}
+
+// Hiccup reports Xiaomi's code 999 on a conversation read: {"code":999,"message":"","data":null},
+// after about a second. Measured on 2026-12-01: about 1 read in 1000 at any rate from one every
+// 2 s to four a second, never two in a row, the next read fine. It is a fault on Xiaomi's side,
+// not a limit: read again, do not slow down. xiaomusic and xiaogpt read past it in silence.
+func Hiccup(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Kind == KindUpstream && e.Code == 999
 }
 
 // NewDeviceID returns a random client device id, kept for the life of a linked account.
@@ -445,7 +455,7 @@ func (c *Client) Conversations(ctx context.Context, s Session, deviceID, hardwar
 		return nil, errf(KindProtocol, "conversation: %.80q", body)
 	}
 	if outer.Code != 0 {
-		return nil, errf(KindUpstream, "conversation: code %d %s", outer.Code, outer.Message)
+		return nil, &Error{Kind: KindUpstream, Detail: fmt.Sprintf("conversation: code %d %s", outer.Code, outer.Message), Code: outer.Code}
 	}
 	if outer.Data == "" {
 		return []Record{}, nil
