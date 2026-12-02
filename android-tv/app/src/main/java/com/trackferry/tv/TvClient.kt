@@ -262,6 +262,9 @@ internal class NasConnection(val link: TvLink) {
         val response = get("lyrics/$id")
         return TrackLyrics(readLyrics(response.optString("lyrics")), response.optLong("offset_ms"))
     }
+    /** 歌曲热评的一页，按点赞排；online 是在线歌的 key，曲库的歌只给歌名和歌手。 */
+    fun comments(title: String, artist: String, online: String?, offset: Int = 0) = TvComments.of(get("comments",
+        *listOfNotNull("title" to title, "artist" to artist, online?.let { "online" to it }, "tab" to "hot", "offset" to offset.toString()).toTypedArray()))
     /** Lyrics a platform has for an online song; its offset is kept on this screen only. */
     fun onlineLyrics(key: String) = TrackLyrics(readLyrics(get("online-lyrics", "key" to key).optString("lyrics")), 0)
     fun artwork(id: String, large: Boolean): Bitmap? {
@@ -296,7 +299,7 @@ internal class NasConnection(val link: TvLink) {
 }
 
 private fun JSONObject.tech() = TvTech(optString("label"), optString("tier"), optBoolean("known"))
-private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else List(length(), ::getJSONObject)
+internal fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else List(length(), ::getJSONObject)
 private fun JSONArray?.tracks() = objects().map {
     NasTrack(it.getLong("id"), it.getString("title"), it.optString("artist"), it.optString("album"), it.optString("album_id"), it.optLong("duration_ms"), it.optString("cover"), it.optString("online"))
 }

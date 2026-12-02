@@ -81,6 +81,7 @@ internal fun TvMineScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutt
                 }
             }
             SoundPanel(short)
+            ScreenPanel()
             UpdatePanel(nas, version, short)
         }
         Column(Modifier.weight(.9f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).padding(top = 4.dp, bottom = 36.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -106,6 +107,25 @@ internal fun TvMineScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutt
                     Text("github.com/madrays/trackferry", color = Teal, fontSize = 14.sp)
                     Text("把曲库（飞牛音乐或音乐文件夹）和在线音源送到电视、手机和小爱音箱上。", color = Muted, fontSize = 13.sp)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenPanel() {
+    val context = LocalContext.current
+    val awake by ScreenSettings.awake.collectAsState()
+    StagePanel(Modifier.fillMaxWidth(), padding = 14.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                StageIcon(TvGlyph.Lyrics, Modifier.size(18.dp), Teal)
+                Text("屏保", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text("暂停后照系统的时间进屏保", color = Muted, fontSize = 12.sp)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PresetChip("播放时不进屏保", awake, Modifier.weight(1f)) { ScreenSettings.choose(context, true) }
+                PresetChip("按系统设置", !awake, Modifier.weight(1f)) { ScreenSettings.choose(context, false) }
             }
         }
     }

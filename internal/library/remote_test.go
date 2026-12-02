@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"trackferry/internal/feiniu"
@@ -132,5 +133,49 @@ func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
 	}
 	if r, why := remoteRow(f.songs[1]); why != "" || r.Title != "乙 - 没标签" || r.Tagged {
 		t.Errorf("untitled: %q %+v", why, r)
+	}
+}
+
+// Switching 飞牛音乐 off with the account still linked hides its songs; switching it on again
+// brings back the same rows, IDs and all. Only logging out drops them, and the folder scan in
+// between never touches them.
+func TestFeiniuOffKeepsItsSongs(t *testing.T) {
+	ctx := context.Background()
+	l, _ := newLib(t, map[string][]byte{"a/甲 - 本地.mp3": id3("本地", "甲")})
+	f := &fakeRemote{linked: true, songs: []feiniu.Song{song(1, "一", "乙", "/vol1/1000/音乐/x.flac"), song(2, "二", "乙", "/vol1/1000/音乐/x.flac")}, total: 2}
+	l.Remote = f
+	if err := l.Scan(ctx); err != nil || l.Size() != 2 {
+		t.Fatal(err, l.Size())
+	}
+	ids := func() []int64 {
+		var out []int64
+		for _, r := range l.index().rows {
+			out = append(out, r.ID)
+		}
+		slices.Sort(out)
+		return out
+	}
+	before := ids()
+	if err := l.SetFeiniu(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetFolder(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatalf("飞牛 off, folder on: %v %d", err, l.Size())
+	}
+	if err := l.SetFeiniu(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil || !slices.Equal(ids(), before) || l.Status().Last.Added != 0 {
+		t.Fatalf("switched on again: %v %v→%v added %d", err, before, ids(), l.Status().Last.Added)
+	}
+	f.linked = false
+	if err := l.SetFolder(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatalf("after logging out: %v %d", err, l.Size())
 	}
 }

@@ -85,6 +85,8 @@ type Library struct {
 	log *slog.Logger
 	// Remote, when linked, is the library; the music directory is then not scanned.
 	Remote Remote
+	// FolderBlock says why the music folder cannot serve ("" when it can); nil: it always can.
+	FolderBlock func() string
 
 	mu      sync.RWMutex
 	idx     *index
@@ -114,6 +116,18 @@ func (l *Library) Load(ctx context.Context) error {
 	rows, err := l.st.Tracks(ctx)
 	if err != nil {
 		return err
+	}
+	src := l.Sources(ctx)
+	if !src.Folder {
+		// The folder is switched off: its tracks stay in the database (favourites and what
+		// was read survive), but nothing plays from it.
+		rows = slices.DeleteFunc(rows, func(t store.TrackRow) bool { return t.GUID == "" })
+	}
+	if src.Linked && !src.Feiniu {
+		// 飞牛音乐 switched off with the account still linked: the same. Its songs keep their
+		// IDs (queues, history and the speakers' lists point at them) and need no full sync
+		// when it is switched on again. Logging out drops them at the next scan.
+		rows = slices.DeleteFunc(rows, func(t store.TrackRow) bool { return t.GUID != "" })
 	}
 	idx := newIndex(rows)
 	var empty time.Time
@@ -247,9 +261,10 @@ func (l *Library) Rescan() bool {
 
 // Restart drops the running scan and starts over (the library's source changed).
 func (l *Library) Restart() {
-	l.mu.RLock()
+	l.mu.Lock()
 	cancel := l.cancel
-	l.mu.RUnlock()
+	l.loaded = false // the next scan reads the index again under the new switches
+	l.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
@@ -328,11 +343,20 @@ func (l *Library) Scan(ctx context.Context) (err error) {
 		l.log.Info("曲库　同步结束", "状态", state, "用时ms", time.Since(started).Milliseconds(), "新增", rep.Added, "移除", rep.Removed, "共", l.Size())
 	}()
 
-	if l.Remote != nil && l.Remote.Linked() {
+	src := l.Sources(ctx)
+	if src.Feiniu {
 		return l.sync(ctx, id, rep, known)
 	}
-	if err := l.st.DropRemote(ctx); err != nil {
-		return err
+	if !src.Linked { // logged out: its tracks go; only switched off, they stay hidden
+		if err := l.st.DropRemote(ctx); err != nil {
+			return err
+		}
+	}
+	if !src.Folder {
+		l.mu.Lock()
+		rep.Source = "off" // neither source is on: the library is empty, the folder is not read
+		l.mu.Unlock()
+		return l.Load(ctx)
 	}
 	entries, err := os.ReadDir(l.dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) { // the folder is optional

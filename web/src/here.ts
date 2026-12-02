@@ -557,25 +557,48 @@ export function cancelPendingList() { pendingList++; }
 // ---- the lock screen and the keys of a keyboard
 const ms = 'mediaSession' in navigator ? navigator.mediaSession : null;
 let bound = false;
+// The Android app is a WebView, which hands nothing of mediaSession to the phone: its lock screen
+// and notification come from the app, told through this bridge, and send their taps back here.
+type AppBridge = { media(json: string): void };
+const app = (window as { TrackFerryApp?: AppBridge }).TrackFerryApp ?? null;
+function toApp(x: HereSong | null) {
+  if (!app) return;
+  const art = x && coverURL(x.cover, 600);
+  try {
+    app.media(JSON.stringify(x ? { title: x.title, artist: x.artist, album: x.album ?? '', cover: art ? new URL(art, location.href).href : '', playing: s.on, waiting: s.on && (s.waiting || s.seeking !== null), position: Math.round(Math.max(0, Math.min(where(), s.total || Infinity))), duration: Math.round(s.total) } : {}));
+  } catch { /* the app is gone */ }
+}
+if (app) {
+  (window as { __trackferryMedia?: (cmd: string, arg?: number) => void }).__trackferryMedia = (cmd, arg) => {
+    if (cmd === 'play') { if (!s.on) here.toggle(); } else if (cmd === 'pause') { if (s.on) here.toggle(); } else if (cmd === 'toggle') here.toggle();
+    else if (cmd === 'next') here.next(); else if (cmd === 'previous') here.previous();
+    else if (cmd === 'seek' && arg !== undefined) here.seek(arg); else if (cmd === 'stop') { if (s.on) here.toggle(); }
+  };
+}
 function tell(x: HereSong | null) {
+  toApp(x);
   if (!ms) return;
   if (!x) { ms.metadata = null; ms.playbackState = 'none'; return; }
   const art = coverURL(x.cover, 600);
   ms.metadata = new MediaMetadata({ title: x.title, artist: x.artist, album: x.album ?? '', artwork: art ? [{ src: new URL(art, location.href).href, sizes: '600x600' }] : [{ src: new URL('/icons/512.png', location.href).href, sizes: '512x512', type: 'image/png' }] });
   if (bound) return;
   bound = true;
-  const on = (a: MediaSessionAction, f: MediaSessionActionHandler) => { try { ms.setActionHandler(a, f); } catch { /* not known here */ } };
+  const on = (a: MediaSessionAction, f: MediaSessionActionHandler | null) => { try { ms.setActionHandler(a, f); } catch { /* not known here */ } };
   on('play', () => { if (!s.on) here.toggle(); });
   on('pause', () => { if (s.on) here.toggle(); });
   on('nexttrack', here.next);
   on('previoustrack', here.previous);
   on('seekto', (d) => { if (d.seekTime !== undefined) here.seek(d.seekTime * 1000); });
-  on('seekbackward', (d) => here.seek(where() - (d.seekOffset ?? 10) * 1000));
-  on('seekforward', (d) => here.seek(where() + (d.seekOffset ?? 10) * 1000));
+  // No seekbackward / seekforward: iOS puts ±10 s buttons in place of 上一首 / 下一首 once a page
+  // offers them, on the lock screen and in Control Center. Dragging the bar (seekto) stays.
+  on('seekbackward', null);
+  on('seekforward', null);
   on('stop', here.stop);
 }
 function position() {
-  if (!ms || !hereSong(s)) return;
+  if (!hereSong(s)) return;
+  toApp(hereSong(s));
+  if (!ms) return;
   ms.playbackState = s.on && !s.waiting && s.seeking === null ? 'playing' : 'paused';
   if (!s.total) return;
   try { ms.setPositionState({ duration: s.total / 1000, position: Math.max(0, Math.min(where(), s.total)) / 1000, playbackRate: audio?.playbackRate || 1 }); } catch { /* older browsers */ }

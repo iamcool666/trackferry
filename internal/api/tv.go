@@ -47,6 +47,7 @@ func (s *Server) TVHandler() http.Handler {
 	read("/tech", s.tech)
 	read("/versions", s.versions)
 	read("/online-lyrics", s.onlineLyrics)
+	read("/comments", s.songComments) // 歌曲热评，与网页同一份开关和缓存
 	read("/audio", s.tvAudio)
 	return securityHeaders(mux)
 }

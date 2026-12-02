@@ -1,25 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, type FeiniuInfo, type LibraryStatus, type MusicFolder } from '../api';
+import { api, ApiError, type LibrarySources, type LibraryStatus, type MusicFolder } from '../api';
+import { SOURCES_CHANGED, sourcesChanged } from './Feiniu';
 import { Notice } from './Notice';
 import { Pick } from './Pick';
 import { Setting, type Light } from './Setting';
 import { SourceIcon } from './SourceIcon';
 import { clock, day } from '../copy';
 
-/** The mounted music folder: the library when 飞牛音乐 is not connected. */
+/** The mounted music folder: the other source of the library, never together with 飞牛音乐. */
 export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
   const [lib, setLib] = useState<LibraryStatus | null>(null);
   const [folder, setFolder] = useState<MusicFolder | null>(null);
-  const [fn, setFn] = useState<FeiniuInfo | null>(null);
+  const [use, setUse] = useState<LibrarySources | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [flip, setFlip] = useState<boolean | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [l, f] = await Promise.all([api.library(), api.feiniu()]);
+      const l = await api.library();
       setLib({ ...l.library, every_minutes: l.every_minutes });
       setFolder(l.folder ?? null);
-      setFn(f);
+      setUse(l.use ?? null);
       setError(null);
     } catch (e) {
       setError((e as ApiError).message);
@@ -31,20 +33,27 @@ export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
     const t = setInterval(() => { if (!document.hidden) load(); }, running ? 1500 : 20000);
     return () => clearInterval(t);
   }, [load, running]);
+  useEffect(() => {
+    addEventListener(SOURCES_CHANGED, load);
+    return () => removeEventListener(SOURCES_CHANGED, load);
+  }, [load]);
 
-  const linked = !!fn?.feiniu.linked;
-  const missing = !folder || folder.error === 'missing';
+  const packaged = use?.folder_why === 'packaged';
+  const notDocker = use?.folder_why === 'not_docker';
+  const feiniu = !!use?.feiniu;
+  const serving = !!use?.folder;
+  const missing = !folder || folder.error === 'missing' || use?.folder_why === 'missing';
   const empty = !missing && folder!.readable && folder!.top_level_entries === 0;
   const last = lib?.last?.source === 'files' ? lib.last : null;
   const report = running && lib?.progress?.source === 'files' ? lib.progress : last;
   const problems = (report?.roots ?? []).reduce((a, r) => a + r.unreadable + (r.error ? 1 : 0), 0);
-  const light: Light | null = !lib || !fn ? null
-    : linked || missing || empty ? 'off'
+  const light: Light | null = !lib || !use ? null
+    : !serving || missing || empty ? 'off'
     : !folder!.readable ? 'bad'
     : problems > 0 || !folder!.read_only ? 'warn' : 'ok';
   useEffect(() => { if (light) onLight(light); }, [light, onLight]);
 
-  if (!lib || !fn) return <Setting id="folder" icon={<SourceIcon name="folder" />} title="音乐文件夹">{error ? <Notice tone="error" title={error} /> : <span className="spinner" />}</Setting>;
+  if (!lib || !use) return <Setting id="folder" icon={<SourceIcon name="folder" />} title="音乐文件夹">{error ? <Notice tone="error" title={error} /> : <span className="spinner" />}</Setting>;
   const n = (v: number) => v.toLocaleString('zh-CN');
   const scan = async () => {
     setBusy(true);
@@ -59,28 +68,66 @@ export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
     setLib((x) => x && { ...x, every_minutes: m });
     try { await api.setEvery(m); } catch (e) { setError((e as ApiError).message); }
   };
-  const state = linked ? '不使用' : missing ? '没有挂载' : empty ? '是空的' : !folder!.readable ? '读不了' : running ? '正在扫描' : `${n(lib.tracks)} 首`;
-  const says = linked ? '已连接飞牛音乐，曲库以飞牛为准，这个文件夹不读'
-    : missing || empty ? '不用飞牛音乐时，把音乐文件夹只读挂载进来就是曲库'
-    : '标签、内嵌封面、同目录的 cover.jpg 和 .lrc 歌词都会读';
+  const toggle = async (next: boolean) => {
+    setError(null);
+    setFlip(next);
+    setBusy(true);
+    try {
+      await api.setLibrarySource('folder', next);
+      await load();
+      sourcesChanged();
+    } catch (e) {
+      setError((e as ApiError).message);
+    } finally {
+      setFlip(null);
+      setBusy(false);
+    }
+  };
+  const on = flip ?? serving;
+  // 开不了的三种情况，各说各的原因；开关灰掉，原因就写在标题下面。
+  const locked = packaged || notDocker || missing || feiniu;
+  const state = packaged ? '应用包里用不了'
+    : notDocker ? '仅限 Docker'
+    : missing ? '没有挂载'
+    : feiniu ? '飞牛音乐在用'
+    : !serving ? '已关'
+    : !folder!.readable ? '读不了'
+    : empty ? '目录是空的'
+    : running ? '正在扫描'
+    : `${n(lib.tracks)} 首`;
+  const says = packaged ? '飞牛应用包读不到 NAS 上的文件夹，曲库请用上面的飞牛音乐'
+    : notDocker ? '音乐文件夹只在 Docker 部署里能用：在 compose.yaml 里挂上音乐目录后打开'
+    : missing ? '只有 Docker 部署、在 compose.yaml 里挂上音乐目录后才能打开'
+    : feiniu ? '和飞牛音乐二选一：要用文件夹，先关掉上面的飞牛音乐'
+    : !serving ? '打开后扫描挂进来的音乐目录，读标签、封面和歌词'
+    : !folder!.readable ? '目录在，但程序没有读取权限'
+    : empty ? '已经挂上，放歌进去就会扫到'
+    : '读标签、内嵌封面、同目录的 cover.jpg 和 .lrc 歌词';
+  const none = !use.feiniu && !use.folder;
 
   return (
     <Setting id="folder" icon={<SourceIcon name="folder" />} title="音乐文件夹" light={light ?? 'off'} state={state} says={says}
-      actions={!linked && !missing && !empty ? <button className="btn" disabled={running || busy} onClick={scan}>{running ? <><span className="spinner spinner-tiny" />正在扫描</> : '立即扫描'}</button> : undefined}>
-      {!linked && (missing || empty) && (
-        <div className="howto">
-          <p>{missing ? `容器里还没有 ${folder?.path || '/music'}。` : `${folder!.path} 里什么都没有，多半是挂载路径写错了。`}在 compose.yaml 的 volumes 里加一行（改成你的路径，保留末尾的 :ro），再执行 docker compose up -d：</p>
-          <pre>{'- /vol1/1000/Music:/music:ro'}</pre>
-          <p className="hint">有几个文件夹，就分别挂到 /music 下的不同名字，比如 /vol2/1000/Live:/music/现场:ro。每个会单独统计。</p>
-        </div>
-      )}
-      {!linked && (missing || empty) && lib.tracks > 0 && lib.empty_since ? (
+      toggle={{ on, onToggle: toggle, disabled: locked && !on, busy: busy && flip !== null, label: on ? '关掉音乐文件夹' : '用音乐文件夹当曲库' }}
+      actions={serving && !empty && folder?.readable ? <button className="btn" disabled={running || busy} onClick={scan}>{running ? <><span className="spinner spinner-tiny" />正在扫描</> : '立即扫描'}</button> : undefined}
+      aside={<>
+        {missing && !packaged && !notDocker && (
+          <details className="howto howto-fold">
+            <summary>怎么挂载音乐目录</summary>
+            <p>在 compose.yaml 的 volumes 里加一行（改成你的路径，末尾的 <code>:ro</code> 别删），再执行 <code>docker compose up -d</code>：</p>
+            <pre>{'- /vol1/1000/Music:/music:ro'}</pre>
+            <p className="hint">有几个文件夹就分别挂到 /music 下的不同名字，比如 /vol2/1000/Live:/music/现场:ro，每个会单独统计。</p>
+          </details>
+        )}
+        {none && <p className="st-note">飞牛音乐和音乐文件夹都关着：曲库现在是空的，点歌只会去线上找。</p>}
+        {error && <p className="field-error" role="alert">{error}</p>}
+      </>}>
+      {serving && empty && lib.tracks > 0 && lib.empty_since ? (
         <Notice tone="warn" title={`曲库里还留着 ${n(lib.tracks)} 首歌`}>
           <p>{day(lib.empty_since)} {clock(lib.empty_since).slice(0, 5)} 起这个文件夹就读不到歌了。可能是网络共享掉线，所以先不删；连续 24 小时都是空的才自动清掉。确实不要了可以现在清。</p>
           <div className="notice-actions"><button className="btn btn-small" disabled={busy || running} onClick={forget}>现在清掉</button></div>
         </Notice>
       ) : null}
-      {!linked && folder && !missing && !empty && (
+      {serving && folder && !missing && !empty && (
         <>
           {!folder.readable && <Notice tone="error" title="程序读不了这个文件夹"><p>{folder.error}。确认挂载的目录对容器的运行身份（PUID/PGID）可读。</p></Notice>}
           {folder.readable && !folder.read_only && <Notice tone="warn" title="挂载成了可写"><p>TrackFerry 不会改动你的音乐，但建议在挂载路径末尾加上 :ro。</p></Notice>}
@@ -115,7 +162,6 @@ export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
           </dl>
         </>
       )}
-      {error && <p className="field-error" role="alert">{error}</p>}
     </Setting>
   );
 }

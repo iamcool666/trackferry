@@ -173,6 +173,14 @@ func TestSetupLoginAndDeviceModes(t *testing.T) {
 	if body["setup_required"] != true || body["authenticated"] != false {
 		t.Fatalf("session = %v", body)
 	}
+	if _, ok := body["setup_code"]; ok {
+		t.Fatal("only the 飞牛 app package may put the setup code on the page")
+	}
+	s.Packaged = true
+	if _, body := b.call("GET", "/api/session", "", false); body["setup_code"] == nil {
+		t.Fatalf("packaged: session = %v", body)
+	}
+	s.Packaged = false
 	if rec, _ := b.call("POST", "/api/setup", `{"setup_code":"ABCD2345","password":"longenough"}`, false); rec.Code != http.StatusForbidden {
 		t.Fatalf("setup without csrf header: %d", rec.Code)
 	}

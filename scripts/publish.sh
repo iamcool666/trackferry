@@ -7,6 +7,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 v="$(tr -d '[:space:]' < VERSION)"; tag="v$v"; image=madrays/trackferry; repo=madrays/trackferry
+# Gradle wants JDK 17. A shell started outside a login profile often has no Java: look for it.
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+  for j in /opt/homebrew/opt/openjdk@17 /usr/local/opt/openjdk@17 "$(/usr/libexec/java_home -v 17 2>/dev/null || true)"; do
+    [ -n "$j" ] && [ -x "$j/bin/java" ] && { export JAVA_HOME="$j"; break; }
+  done
+fi
+# The Android SDK where Android Studio puts it, when neither ANDROID_HOME nor local.properties says.
+[ -n "${ANDROID_HOME:-}" ] || { [ -d "$HOME/Library/Android/sdk" ] && export ANDROID_HOME="$HOME/Library/Android/sdk"; } || true
 step() { printf '\n▸ %s\n' "$*"; }
 
 step "核对 $tag"
@@ -57,8 +65,40 @@ tv() {
     cp "$f" "dist/trackferry-tv-$v-android-$abi.apk"
   done
 }
+# The phone app, one ABI (arm64 covers essentially every phone in use), signed with its own key.
+app() {
+  [ -f .private/trackferry-app.properties ] || { echo "缺少 .private/trackferry-app.properties，安卓应用无法签名" >&2; exit 1; }
+  [ -f android-app/local.properties ] || [ -n "${ANDROID_HOME:-}" ] || { echo "找不到 Android SDK：设置 ANDROID_HOME 或 android-app/local.properties" >&2; exit 1; }
+  (cd android-app && ./gradlew --no-daemon -q clean assembleRelease)
+  sdk="${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' android-app/local.properties)}"
+  signer="$(ls -d "$sdk"/build-tools/*/ | sort -V | tail -1)apksigner"
+  f="android-app/app/build/outputs/apk/release/app-release.apk"
+  "$signer" verify "$f" >/dev/null || { echo "$f 没有签名" >&2; exit 1; }
+  "$signer" verify --print-certs "$f" | grep -q "CN=TrackFerry" || { echo "$f 不是用应用密钥签的" >&2; exit 1; }
+  cp "$f" "dist/trackferry-app-$v-arm64.apk"
+}
+
+# The fnOS packages, one per architecture. Signed when this machine has the fnOS developer
+# certificate (.private/, .private/fnos/ or fnpack cert import); sideloading works either way,
+# the app center only accepts signed uploads.
+fpk() {
+  local sign=() fp
+  fp="$(command -v fnpack || echo "$HOME/bin/fnpack")"
+  if [ -f .private/fnos/developer.key ] || [ -f .private/developer.key ] ||
+     { [ -x "$fp" ] && ! "$fp" cert status 2>&1 | grep -qi 'not configured\|missing'; }; then
+    sign=(--sign)
+  else
+    echo "  没有飞牛开发者证书：fpk 不签名（侧载能装，上架应用中心要签名）"
+  fi
+  fnos-app/build.sh ${sign[@]+"${sign[@]}"}
+}
+
 step 电视应用
 tv
+step 安卓应用
+app
+step 飞牛应用包
+fpk
 if [ "${1:-}" = --build ]; then bx -t "$image:$v"; DOCKERFILE=build/Dockerfile.ffmpeg bx -t "$image:$v-ffmpeg"; exit; fi
 
 step 镜像
@@ -100,6 +140,16 @@ for arch in amd64 arm64 arm; do
   go run ./scripts/sign "$v" "$arch" "$f" > "$f.sig"
   assets+=("$f" "$f.sig")
 done
+# The fnOS packages: plain downloads too.
+for a in x86 arm; do
+  f="dist/trackferry-$v-fnos-$a.fpk"
+  go run ./scripts/sign "$v" "fnos/$a" "$f" > "$f.sig"
+  assets+=("$f" "$f.sig")
+done
+# The phone app: a plain download, nothing fetches it automatically.
+f="dist/trackferry-app-$v-arm64.apk"
+go run ./scripts/sign "$v" "android/arm64" "$f" > "$f.sig"
+assets+=("$f" "$f.sig")
 # The television apps: the server fetches these and checks the signature (internal/update/tv.go).
 for abi in armeabi-v7a arm64-v8a; do
   f="dist/trackferry-tv-$v-android-$abi.apk"
@@ -110,6 +160,7 @@ if have="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name'
   missing=0
   for f in "${assets[@]}"; do grep -qx "$(basename "$f")" <<< "$have" || missing=1; done
   if [ $missing = 1 ]; then gh release upload "$tag" -R "$repo" --clobber "${assets[@]}"; else echo "Release 已存在"; fi
+  scripts/release-body.sh "$v" | gh release edit "$tag" -R "$repo" --notes-file - >/dev/null # the guide follows the script
 else
-  scripts/release-notes.sh "$v" | gh release create "$tag" -R "$repo" --verify-tag --title "TrackFerry $v" --notes-file - "${assets[@]}"
+  scripts/release-body.sh "$v" | gh release create "$tag" -R "$repo" --verify-tag --title "TrackFerry $v" --notes-file - "${assets[@]}"
 fi

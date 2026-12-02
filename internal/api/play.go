@@ -439,12 +439,22 @@ func (s *Server) libraryPlaylist(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "tracks": ts, "total": len(ids)})
 }
 
+// searchPage is how many songs each platform gives the search page at a time.
+const searchPage = 30
+
 func (s *Server) librarySearchOnline(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" || len([]rune(q)) > 100 {
 		writeError(w, http.StatusBadRequest, "bad_text", "搜索词要在 1 到 100 字之间")
 		return
 	}
-	songs, outs := s.Router.Online.Search(r.Context(), q)
-	writeJSON(w, http.StatusOK, map[string]any{"songs": songs, "sources": outs})
+	// 搜索页每家一页 30 首，往下翻要下一页；口令点歌照旧只看每家前 15 首。
+	pn, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	pn = min(max(pn, 1), 10)
+	songs, outs := s.Router.Online.Search(online.WithPage(r.Context(), pn, searchPage), q)
+	more := false
+	for _, o := range outs {
+		more = more || o.Found >= searchPage
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"songs": songs, "sources": outs, "page": pn, "more": more && pn < 10})
 }

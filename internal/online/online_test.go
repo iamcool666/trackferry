@@ -128,3 +128,15 @@ func TestBreakerAndGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestPageOf(t *testing.T) {
+	if n, size := pageOf(context.Background()); n != 1 || size != 15 {
+		t.Fatalf("spoken requests keep the first 15: %d %d", n, size)
+	}
+	if n, size := pageOf(WithPage(context.Background(), 3, 30)); n != 3 || size != 30 {
+		t.Fatalf("page 3: %d %d", n, size)
+	}
+	if n, size := pageOf(WithPage(context.Background(), 0, 999)); n != 1 || size != 50 {
+		t.Fatalf("bounded: %d %d", n, size)
+	}
+}

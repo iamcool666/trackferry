@@ -4,16 +4,19 @@ import { Notice } from '../components/Notice';
 import { FeiniuCard } from '../components/Feiniu';
 import { FolderCard } from '../components/Folder';
 import { HomeAssistant } from '../components/HomeAssistant';
-import { LockIcon, Setting, type Light } from '../components/Setting';
+import { LockIcon, openSetting, Setting, SettingGroup, type Light } from '../components/Setting';
 import { SourceIcon } from '../components/SourceIcon';
 import { useInstall } from '../pwa';
 import { Signature } from '../components/Signature';
 import { Playing } from '../components/Playing';
 import { Listening } from '../components/Listening';
+import { AddressCard } from '../components/AddressCard';
 import { ThisDevice } from '../components/ThisDevice';
 import { Sources } from '../components/Sources';
+import { CommentsCard } from '../components/Comments';
 import { useBackdrop } from '../stage/Stage';
 import { LinkAccount } from '../components/LinkAccount';
+import { AppsDownload } from '../components/AppsDownload';
 import { explainSync, timeAgo } from '../copy';
 import fish from '../assets/brand/fish-mark.webp';
 import word from '../assets/brand/wordmark.svg';
@@ -22,7 +25,15 @@ import qrQQ from '../assets/brand/qr-qq.webp';
 import qrWX from '../assets/brand/qr-wx.webp';
 import './settings.css';
 
-const parts = [['feiniu', '飞牛音乐'], ['folder', '音乐文件夹'], ['xiaomi', '小米账号'], ['listen', '听歌识别'], ['sources', '线上音源'], ['playing', '连续播放'], ['home', 'Home Assistant'], ['password', '管理密码'], ['about', '关于']] as const;
+// 设置分成几组，侧栏和正文一一对应。卡片默认收起，只露一行要点。
+const groups = [
+  ['曲库', [['feiniu', '飞牛音乐'], ['folder', '音乐文件夹']]],
+  ['小爱音箱', [['xiaomi', '小米账号'], ['address', '取歌地址'], ['listen', '听歌识别'], ['playing', '连续播放']]],
+  ['找歌', [['sources', '线上音源'], ['comments', '歌曲热评']]],
+  ['设备与安全', [['me', '这台设备'], ['home', 'Home Assistant'], ['password', '管理密码']]],
+  ['', [['about', '关于']]],
+] as const;
+const parts = groups.flatMap(([, ps]) => [...ps] as (readonly [string, string])[]) as unknown as readonly (typeof groups[number][1][number])[];
 type Part = (typeof parts)[number][0];
 
 export function Account({ account, build, startScanning, onChanged, onLogout }: {
@@ -64,6 +75,7 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
   const feiniuLight = useCallback((l: Light) => setLights((x) => ({ ...x, feiniu: l })), []);
   const folderLight = useCallback((l: Light) => setLights((x) => ({ ...x, folder: l === 'off' ? undefined : l })), []);
   const sourceLight = useCallback((l: Light) => setLights((x) => ({ ...x, sources: l })), []);
+  const addressLight = useCallback((l: Light) => setLights((x) => ({ ...x, address: l === 'ok' ? undefined : l })), []);
   const homeLight = useCallback((l: Light) => setLights((x) => ({ ...x, home: l })), []);
   const aboutLight = useCallback((l: Light | null) => setLights((x) => ({ ...x, about: l ?? undefined })), []);
   const mine: Light = !account.linked ? 'warn' : account.relink_required ? 'bad' : 'ok';
@@ -78,7 +90,7 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
     addEventListener('scroll', f, { passive: true });
     return () => removeEventListener('scroll', f);
   }, []);
-  const go = (p: Part) => document.getElementById(`set-${p}`)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+  const go = (p: Part) => { openSetting(p); requestAnimationFrame(() => document.getElementById(`set-${p}`)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })); };
 
   const explanation = linkedNow?.sync ? explainSync(linkedNow.sync) : null;
 
@@ -87,13 +99,22 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
       <header className="page-head"><h1>设置</h1></header>
       <div className="st-cols">
       <nav className="st-nav" aria-label="设置分类">
-        {parts.map(([p, name]) => { const l = p === 'xiaomi' ? mine : lights[p]; return <button key={p} type="button" aria-current={at === p || undefined} onClick={() => go(p)}>{name}{l && <i className={l} />}</button>; })}
+        {groups.map(([g, ps]) => (
+          <div key={g || 'end'} className="st-nav-group">
+            {g && <small>{g}</small>}
+            {ps.map(([p, name]) => { const l = p === 'xiaomi' ? mine : lights[p as Part]; return <button key={p} type="button" aria-current={at === p || undefined} onClick={() => go(p)}>{name}{l && <i className={l} />}</button>; })}
+          </div>
+        ))}
       </nav>
       <div className="st-list">
       {explanation && <Notice tone={explanation.tone} title={`已关联新的登录，${explanation.title}`}>{explanation.body && <p>{explanation.body}</p>}</Notice>}
 
+      <SettingGroup title="曲库">
       <FeiniuCard onLight={feiniuLight} />
       <FolderCard onLight={folderLight} />
+      </SettingGroup>
+
+      <SettingGroup title="小爱音箱">
 
       <Setting id="xiaomi" force={scanning} icon={<SourceIcon name="xiaomi" />} title="小米账号" light={mine} state={account.linked ? (account.relink_required ? '登录已失效' : '已关联') : '未关联'}
         says={account.last_sync && account.linked ? explainSync(account.last_sync).title : '用来读取音箱听到的话和控制播放'}
@@ -122,12 +143,22 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
           )}
       </Setting>
 
+      <AddressCard onLight={addressLight} />
       <Listening />
-      <Sources onLight={sourceLight} />
-      <ThisDevice />
       <Playing />
+      </SettingGroup>
+
+      <SettingGroup title="找歌">
+      <Sources onLight={sourceLight} />
+      <CommentsCard />
+      </SettingGroup>
+
+      <SettingGroup title="设备与安全">
+      <ThisDevice />
       <HomeAssistant onLight={homeLight} />
       <PasswordCard onLogout={onLogout} />
+      </SettingGroup>
+
       <About build={build} onLight={aboutLight} />
       </div>
       </div>
@@ -212,6 +243,7 @@ function About({ build, onLight }: { build: { version: string; commit: string };
             : <div><p>{up.installable && '也可以用命令更新：'}在 compose.yaml 所在目录执行下面的命令，数据不受影响。镜像写了固定版本号的，先改成 latest 或 <span className="num">{up.latest}</span>：</p><pre>docker compose pull &amp;&amp; docker compose up -d</pre></div>}
         </div>
       )}
+      <AppsDownload className="st-body apps-dl-in" />
       <Crew />
       <div className="st-sig"><Signature /></div>
     </section>
@@ -271,6 +303,17 @@ function Install({ up, running, onStatus }: { up: UpdateStatus; running: string;
     return () => { gone = true; clearTimeout(timer); };
   }, [active]);
 
+  // 由系统包分发的版本（飞牛 fpk 之类）只报"有新版本"，换版本要走应用中心。
+  if (!up.installable && up.packaged) {
+    const newer = up.newer && up.latest && up.latest !== up.current;
+    if (!newer) return <p className="muted">已经是最新的。</p>;
+    return (
+      <div>
+        <p role="status">有新版本 <span className="num">{up.latest}</span>，当前是 <span className="num">{up.current}</span>。</p>
+        <p className="muted">这个版本由应用中心安装，升级也走应用中心：在应用中心找到 TrackFerry 点「更新」。数据不会动。</p>
+      </div>
+    );
+  }
   if (!up.installable) return null;
   const start = async () => {
     setAsking(false);

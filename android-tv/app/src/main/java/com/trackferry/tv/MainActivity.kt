@@ -43,9 +43,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         intro = savedInstanceState == null
+        ScreenSettings.load(this)
         setContent {
             TrackFerryScreen {
                 val player = controller
+                KeepAwakeWhilePlaying(player)
                 BackHandler(page == Page.Library || page == Page.Setup) {
                     if (page == Page.Setup && nas != null) page = Page.Library
                     else leave()

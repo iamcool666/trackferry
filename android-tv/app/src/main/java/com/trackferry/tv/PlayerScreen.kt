@@ -140,12 +140,11 @@ internal fun TrackFerryScreen(content: @Composable () -> Unit) {
     }
 }
 
-private enum class PlayerPanel { Main, Lyrics, Queue, Playlists, Sound, Versions }
+private enum class PlayerPanel { Main, Lyrics, Queue, Playlists, Sound, Versions, Comments }
 
 @Composable
 internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChanged: () -> Unit) {
     val context = LocalContext.current
-    val view = LocalView.current
     var playback by remember(player) { mutableStateOf(player.snapshot()) }
     val position = remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0)) }
     var panel by remember { mutableStateOf(PlayerPanel.Main) }
@@ -157,6 +156,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     val seekFocus = remember { FocusRequester() }
     val soundFocus = remember { FocusRequester() }
     val versionFocus = remember { FocusRequester() }
+    val talkFocus = remember { FocusRequester() }
     val dismiss = remember { FocusRequester() }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -170,7 +170,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         position.longValue = player.currentPosition.coerceAtLeast(0)
         onDispose { player.removeListener(listener) }
     }
-    KeepScreenWhilePlaying(view, playback.playing)
+    // 常亮交给整个应用（KeepAwakeWhilePlaying），按「我的 → 屏幕」的设置来
     LaunchedEffect(player, playback.playing) {
         while (playback.playing) {
             position.longValue = player.currentPosition.coerceAtLeast(0)
@@ -184,6 +184,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 PlayerPanel.Queue -> queueFocus.requestFocus()
                 PlayerPanel.Lyrics -> lyricsFocus.requestFocus()
                 PlayerPanel.Sound -> soundFocus.requestFocus()
+                PlayerPanel.Comments -> runCatching { talkFocus.requestFocus() }.getOrElse { playFocus.requestFocus() }
                 PlayerPanel.Versions -> runCatching { versionFocus.requestFocus() }.getOrElse { playFocus.requestFocus() }
                 PlayerPanel.Playlists -> if (playback.mediaId?.startsWith("nas/") == true) playlistFocus.requestFocus() else playFocus.requestFocus()
                 else -> playFocus.requestFocus()
@@ -282,6 +283,9 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         notice = "歌词偏移暂时没存上，网络好了再按一下"
     }
     fun adjust(by: Long) { offset = (offset + by).coerceIn(-60_000L, 60_000L) }
+    // 热评：曲库的歌按歌名和歌手找，在线歌再带上它的 key
+    val talkOnline = nasKey?.takeIf { it.toLongOrNull() == null }
+    val talk = rememberComments(nas, playback.title, playback.artist, talkOnline)
     val bitmap = rememberArtwork(nas, playback.cover, large = true)
     val seed = playback.album.ifBlank { playback.title }
     val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
@@ -321,6 +325,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         }
                         tech?.let { t -> if (t.label.isNotBlank()) StageNav("版本 · ${t.shown}", TvGlyph.Queue, Modifier.focusRequester(versionFocus)) { panel = PlayerPanel.Versions } }
                         StageNav("音效 · ${eqPreset(preset).label}", TvGlyph.Volume, Modifier.focusRequester(soundFocus)) { panel = PlayerPanel.Sound }
+                        if (talk.items.isNotEmpty()) StageNav("热评", TvGlyph.Talk, Modifier.focusRequester(talkFocus)) { panel = PlayerPanel.Comments }
                         StageNav("全屏歌词", TvGlyph.Lyrics, Modifier.focusRequester(lyricsFocus)) { panel = PlayerPanel.Lyrics }
                     } else if (panel == PlayerPanel.Lyrics && lyrics.isNotEmpty()) {
                         Text(when {
@@ -349,6 +354,9 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 PlayerPanel.Sound -> Box(Modifier.weight(1f).fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
                     SoundPanel(short, Modifier.widthIn(max = 720.dp))
                 }
+                PlayerPanel.Comments -> Box(Modifier.weight(1f).fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
+                    if (nas != null) CommentsPanel(nas, playback.title, playback.artist, talkOnline, talk, Modifier.widthIn(max = 980.dp))
+                }
                 PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth())
                 else -> Row(
                     Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp),
@@ -356,9 +364,13 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val breath = rememberBreath(playback.playing)
-                    GlowCover(seed, bitmap, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
-                        val b = breath.floatValue; scaleX = b; scaleY = b
-                    }, radius = 20, glow = if (short) 22.dp else 40.dp)
+                    Box(contentAlignment = Alignment.Center) {
+                        GlowCover(seed, bitmap, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
+                            val b = breath.floatValue; scaleX = b; scaleY = b
+                        }, radius = 20, glow = if (short) 22.dp else 40.dp)
+                        // 气泡从封面下沿浮起，到封面上方淡掉；看排队时不冒，免得压住列表
+                        if (panel == PlayerPanel.Main && !short) CommentBubbles(talk.items, Modifier.matchParentSize())
+                    }
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Top) {
                         if (panel == PlayerPanel.Queue) {
                             Text("播放队列", color = Ink, fontFamily = FontFamily.SansSerif, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
@@ -482,14 +494,6 @@ private fun QueuePanel(playback: Playback, choose: (Int) -> Unit) {
     }
 }
 
-@Composable
-private fun KeepScreenWhilePlaying(view: View, playing: Boolean) {
-    DisposableEffect(view, playing) {
-        val previously = view.keepScreenOn
-        if (playing) view.keepScreenOn = true
-        onDispose { view.keepScreenOn = previously }
-    }
-}
 
 private fun loadLyrics(context: Context, track: DemoTrack): List<LyricLine> =
     context.resources.openRawResource(track.lyrics).bufferedReader().use { parseLyrics(it.readText()) }

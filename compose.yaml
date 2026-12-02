@@ -1,8 +1,12 @@
-# TrackFerry 部署文件。改好标着【改】的地方，然后执行：
+# TrackFerry 部署文件。可能要改的只有三处：
+#   1. 端口（默认 18561，电视端自动用 18562）
+#   2. 要不要挂音乐文件夹当曲库（不用飞牛音乐时）
+#   3. 在线歌的缓存放哪块盘（默认塞在 data/cache，会一直长）
 #
 #   docker compose up -d
-#   docker compose logs trackferry                    # 最后一段是首次登录用的初始化码
-#   docker exec trackferry /trackferry setup-code     # 只看初始化码
+#   然后打开 http://<这台 NAS 的地址>:18561 —— 初始化码会直接显示在页面上
+#
+# 音箱的取歌地址不用在这里写：首次打开时页面会拿你此刻的访问地址填好，之后随时能改。
 #
 # 逐步说明和常见问题：docs/deployment.md　全部配置项：docs/configuration.md
 name: trackferry
@@ -21,9 +25,8 @@ services:
 
     environment:
       TZ: Asia/Shanghai
-      # 【改】这台 NAS 的局域网地址。音箱从这里取歌，不能写 127.0.0.1 或 localhost
-      TRACKFERRY_URL: "http://192.168.1.10:18561"
-      # 监听端口。被占用时换一个，上面地址里的端口要一起改
+      # 网页端口。电视端固定用「这个端口 + 1」。
+      # 音箱的取歌地址在网页里配（设置 → 音箱取歌地址），登录后会自动填好，不用在这里写。
       TRACKFERRY_LISTEN: ":18561"
       # 电视端连接端口（加密，和上面不是同一个）。被占用时换一个；不用电视就改成 "off"，
       # 同时关掉局域网广播。从 1.6.0 及更早升级时，把这一行补进自己的 compose 文件
@@ -48,7 +51,8 @@ services:
       # 比如 /vol2/1000/Live:/music/现场:ro。读标签、内嵌封面、同目录的 cover.jpg 和 .lrc 歌词，
       # 挂好后在“设置 → 音乐文件夹”看扫描结果
       # - /vol1/1000/Music:/music:ro
-      # 可选：听过的线上歌放到别的盘（比如机械盘），不写就放在 data/cache。
+      # 可选：听过的线上歌放到别的盘（比如机械盘）。不写就放在 data/cache，跟数据库挤在一起，
+      # 默认上限 1 GB（「设置 → 听过的歌留一份」里能调，也能清空）。
       # 只用它里面的 trackferry 文件夹，别的内容不动
       # - /vol2/1000/Cache:/cache
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"trackferry/internal/names"
@@ -24,7 +25,8 @@ func (k *Kugou) Search(ctx context.Context, q string) ([]Candidate, error) {
 	if base == "" {
 		base = "http://mobilecdn.kugou.com/api/v3/search/song"
 	}
-	v := url.Values{"format": {"json"}, "page": {"1"}, "pagesize": {"15"}, "showtype": {"1"}, "keyword": {q}}
+	pn, size := pageOf(ctx)
+	v := url.Values{"format": {"json"}, "page": {strconv.Itoa(pn)}, "pagesize": {strconv.Itoa(size)}, "showtype": {"1"}, "keyword": {q}}
 	var r struct {
 		Data struct {
 			Info []struct {

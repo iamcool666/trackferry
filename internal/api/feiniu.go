@@ -17,16 +17,18 @@ import (
 	"trackferry/internal/store"
 )
 
-func (s *Server) feiniuStatus(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"feiniu": s.Feiniu.Status(), "suggested": s.suggestedFeiniu()})
+func (s *Server) feiniuStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"feiniu": s.Feiniu.Status(), "suggested": s.suggestedFeiniu(r.Context()),
+		"use": s.Library.Sources(r.Context())})
 }
 
 // suggestedFeiniu guesses the NAS address: TrackFerry runs on it.
-func (s *Server) suggestedFeiniu() string {
-	if s.Config.PublicBaseURL == "" {
+func (s *Server) suggestedFeiniu(ctx context.Context) string {
+	pub := s.publicURL(ctx) // what the page saved counts at once, no restart
+	if pub == "" {
 		return ""
 	}
-	b, err := feiniu.Base(strings.Replace(s.Config.PublicBaseURL, "http://", "https://", 1))
+	b, err := feiniu.Base(strings.Replace(pub, "http://", "https://", 1))
 	if err != nil {
 		return ""
 	}
@@ -39,7 +41,7 @@ func (s *Server) suggestedFeiniu() string {
 // feiniuDiscover looks for 飞牛音乐 around this machine.
 func (s *Server) feiniuDiscover(w http.ResponseWriter, r *http.Request) {
 	var hosts []string
-	if u, err := url.Parse(s.Config.PublicBaseURL); err == nil && u.Hostname() != "" {
+	if u, err := url.Parse(s.publicURL(r.Context())); err == nil && u.Hostname() != "" {
 		hosts = append(hosts, u.Hostname())
 	}
 	writeJSON(w, http.StatusOK, feiniu.Discover(r.Context(), hosts))
@@ -89,7 +91,11 @@ func (s *Server) feiniuLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.fnLimiter.Reset(key)
 	s.Log.Info("飞牛音乐　已连接")
-	s.Library.Restart()
+	// 连上就由飞牛音乐提供曲库，音乐文件夹让位（开关记在库里，刷新、重启都不丢）。
+	if err := s.Library.Linked(r.Context()); err != nil {
+		s.Log.Warn("曲库　来源开关没有存上", "原因", err)
+		s.Library.Restart()
+	}
 	s.feiniuStatus(w, r)
 }
 
@@ -98,7 +104,11 @@ func (s *Server) feiniuLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	s.Library.Restart()
+	// 断开就把开关记成关：页面上看到的和实际一致，下次连上时再打开。
+	if err := s.Library.SetFeiniu(r.Context(), false); err != nil {
+		s.Log.Warn("曲库　来源开关没有存上", "原因", err)
+		s.Library.Restart()
+	}
 	s.feiniuStatus(w, r)
 }
 

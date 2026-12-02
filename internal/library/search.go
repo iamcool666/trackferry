@@ -417,3 +417,46 @@ func credited(t store.TrackRow, singers map[string]bool) (artist, title string, 
 	}
 	return "", "", false
 }
+
+// FindNamed lists the artists and albums whose names hold every word of q, so the search
+// page can show all of them rather than those that happen to sit among the first songs.
+// Artists with more songs come first; albums keep the newest first.
+func (l *Library) FindNamed(q string, limit int) (artists []Artist, albums []Album) {
+	x := l.index()
+	var terms []string
+	for _, f := range strings.Fields(q) {
+		if n := names.Norm(f); n != "" {
+			terms = append(terms, n)
+		}
+	}
+	artists, albums = []Artist{}, []Album{}
+	if len(terms) == 0 {
+		return
+	}
+	holds := func(name string) bool {
+		n := names.Norm(name)
+		for _, t := range terms {
+			if !strings.Contains(n, t) {
+				return false
+			}
+		}
+		return n != ""
+	}
+	for _, a := range x.artists {
+		if len(artists) < limit && holds(a.Name) {
+			artists = append(artists, a)
+		}
+	}
+	// 专辑名对上的排前面；只是歌手对上的（搜歌手名时列出他的专辑）排后面。
+	var byArtist []Album
+	for _, a := range x.albums {
+		switch {
+		case holds(a.Name):
+			albums = append(albums, a)
+		case holds(a.Name + " " + a.Artist):
+			byArtist = append(byArtist, a)
+		}
+	}
+	albums = append(albums, byArtist...)
+	return artists, albums[:min(limit, len(albums))]
+}

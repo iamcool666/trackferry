@@ -2,7 +2,7 @@
 // CSRF header the server requires for cookie sessions.
 
 export interface UpdateStatus { enabled: boolean; current: string; latest?: string; newer: boolean; url?: string; notes?: string; published?: string; checked_ms?: number; error?: string;
-  proxy?: string; installable?: boolean; image?: string; failed?: string; install?: { phase: 'download' | 'check' | 'restart'; done?: number; total?: number; error?: string } }
+  proxy?: string; installable?: boolean; packaged?: boolean; image?: string; failed?: string; install?: { phase: 'download' | 'check' | 'restart'; done?: number; total?: number; error?: string } }
 
 export interface TVDevice { id: string; name: string; paired_at: string }
 
@@ -24,6 +24,11 @@ export type Hush = 'normal' | 'strong' | 'wait';
 export interface Listening { listen: boolean; interval_ms: number; idle: boolean; idle_ms: number; quiet_min: number; sleep: boolean; sleep_from: string; sleep_to: string; together: boolean; clock?: NasClock }
 /** The NAS's clock, which the sleep window is read by. */
 export interface NasClock { zone: string; offset_min: number; now_ms: number }
+/** One comment from 网易云. */
+export interface SongComment { id: number; user: string; text: string; likes: number; at: number }
+/** A page of a song's comments; matched is empty when the song was not found. */
+export interface CommentsPage { on: boolean; matched?: 'id' | 'original' | 'cover'; by?: string; song?: string; total: number; items: SongComment[]; more: boolean; next?: number }
+export interface CommentsPrefs { on: boolean; covers: boolean }
 export interface OnlineSong { key: string; source: 'lx' | 'kuwo' | 'kugou' | 'migu' | 'netease'; title: string; artist: string; album?: string; cover?: string; duration_ms: number; restricted: boolean; note?: string }
 /** Covers found online for the library: how far it is. */
 export interface FillStatus { on: boolean; running: boolean; left: number; asked: number; found: number; last_ms?: number; missing: number }
@@ -240,7 +245,11 @@ export interface Feiniu {
   expired?: boolean;
   error?: string;
 }
-export interface FeiniuInfo { feiniu: Feiniu; suggested: string }
+/** 曲库的两个来源各自的开关，存在服务器上。 */
+export interface LibrarySources { feiniu: boolean; folder: boolean; linked: boolean; folder_allowed: boolean; folder_why?: 'packaged' | 'not_docker' | 'missing' }
+export interface FeiniuInfo { feiniu: Feiniu; suggested: string; use?: LibrarySources }
+export interface PublicURL { url: string; ok: boolean; from: '' | 'page' | 'config'; config: string }
+export interface PublicURLCheck { url: string; ok: boolean; why?: 'unreachable' | 'other' | 'status'; status?: number; detail?: string; ms: number }
 
 export interface RootReport {
   name: string;
@@ -367,6 +376,10 @@ export interface TakeoverRun {
 
 export interface Session {
   setup_required: boolean;
+  /** 飞牛应用包的安装。 */
+  packaged?: boolean;
+  /** 还没设密码时服务端直接给的初始化码；只有飞牛应用包会给，设好就没了。 */
+  setup_code?: string;
   authenticated: boolean;
   build: { version: string; commit: string };
 }
@@ -443,6 +456,10 @@ export const api = {
   installUpdate: () => request<UpdateStatus>('POST', '/api/update/install'),
   session: () => request<Session>('GET', '/api/session'),
   setup: (setup_code: string, password: string) => request('POST', '/api/setup', { setup_code, password }),
+  publicURL: () => request<PublicURL>('GET', '/api/public-url'),
+  setPublicURL: (url: string) => request<PublicURL>('PUT', '/api/public-url', { url }),
+  clearPublicURL: () => request<PublicURL>('PUT', '/api/public-url', { empty: true }),
+  checkPublicURL: (url: string) => request<PublicURLCheck>('POST', '/api/public-url/check', { url }),
   login: (password: string, remember: boolean) => request('POST', '/api/login', { password, remember }),
   logout: () => request('POST', '/api/logout'),
   changePassword: (current: string, next: string) => request('POST', '/api/password', { current, new: next }),
@@ -466,11 +483,19 @@ export const api = {
   setNativeNote: (id: number, native_note: NativeNote) => request<Command>('PATCH', `/api/commands/${id}`, { native_note }),
   takeoverRuns: (limit = 10) => request<{ runs: TakeoverRun[]; stream_ready: boolean }>('GET', `/api/takeover/runs?limit=${limit}`),
   takeoverTest: (id: string, source: 'tone' | 'library') => request<TakeoverRun>('POST', `/api/devices/${encodeURIComponent(id)}/takeover-test`, { source }),
-  library: () => request<{ library: LibraryStatus; every_minutes: number; sources: SourceHealth[]; quality?: Quality; folder?: MusicFolder; fill?: FillStatus }>('GET', '/api/library'),
+  library: () => request<{ library: LibraryStatus; every_minutes: number; sources: SourceHealth[]; quality?: Quality; folder?: MusicFolder; use?: LibrarySources; fill?: FillStatus }>('GET', '/api/library'),
+  setLibrarySource: (which: 'feiniu' | 'folder', on: boolean) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { [which]: on }),
   shelf: () => request<Shelf>('GET', '/api/library/shelf'),
   album: (id: string) => request<{ album: Album; tracks: Track[] }>('GET', `/api/library/albums/${encodeURIComponent(id)}`),
   artist: (name: string) => request<{ artist?: Artist; tracks: Track[] | null }>('GET', `/api/library/artist?name=${encodeURIComponent(name)}`),
   lyrics: (id: number) => request<{ track: Track; lyrics: string; offset_ms?: number; from?: string }>('GET', `/api/library/tracks/${id}/lyrics`),
+  comments: (q: { title: string; artist: string; online?: string; tab?: 'hot' | 'new'; offset?: number }, signal?: AbortSignal) => {
+    const u = new URLSearchParams({ title: q.title, artist: q.artist, tab: q.tab ?? 'hot', offset: String(q.offset ?? 0) });
+    if (q.online) u.set('online', q.online);
+    return request<CommentsPage>('GET', `/api/comments?${u}`, undefined, signal);
+  },
+  commentsSettings: () => request<CommentsPrefs>('GET', '/api/comments/settings'),
+  setCommentsSettings: (p: Partial<CommentsPrefs>) => request<CommentsPrefs>('PUT', '/api/comments/settings', p),
   onlineLyrics: (key: string) => request<{ lyrics: string; offset_ms?: number; from?: string }>('GET', `/api/online/lyrics?key=${encodeURIComponent(key)}`),
   setFill: (on: boolean) => request<{ fill: FillStatus }>('PUT', '/api/library/fill', { on }),
   setLyricsOffset: (id: number, offset_ms: number) => request<unknown>('PUT', `/api/library/tracks/${id}/lyrics`, { offset_ms }),
@@ -480,7 +505,7 @@ export const api = {
   linkFeiniu: (base: string, user: string, password: string, code: string) => request<FeiniuInfo>('POST', '/api/feiniu', { base, user, password, code }),
   discoverFeiniu: () => request<{ servers: FeiniuServer[]; blocked: string[]; relay: boolean }>('GET', '/api/feiniu/discover'),
   unlinkFeiniu: () => request<FeiniuInfo>('DELETE', '/api/feiniu'),
-  searchLibrary: (q: string) => request<{ tracks: Track[] | null }>('GET', `/api/library/search?q=${encodeURIComponent(q)}`),
+  searchLibrary: (q: string) => request<{ tracks: Track[] | null; artists?: Artist[] | null; albums?: Album[] | null }>('GET', `/api/library/search?q=${encodeURIComponent(q)}`),
   missing: () => request<{ songs: Missing[] }>('GET', '/api/library/missing'),
   dismissMissing: (title: string, artist: string, back = false) => request<{ songs: Missing[] }>('POST', '/api/library/missing/dismiss', { title, artist, back }),
   addToPlaylist: (guid: string, track_id: number) => request<{ changed: boolean }>('POST', `/api/library/playlists/${encodeURIComponent(guid)}/tracks`, { track_id }),
@@ -529,7 +554,7 @@ export const api = {
   favorites: (from = 0) => request<{ tracks: Track[] | null; total: number }>('GET', `/api/library/favorites?from=${from}`),
   playlists: () => request<{ playlists: Playlist[]; linked?: boolean }>('GET', '/api/library/playlists'),
   playlist: (guid: string) => request<{ name: string; tracks: Track[]; total: number }>('GET', `/api/library/playlists/${encodeURIComponent(guid)}`),
-  searchOnline: (q: string) => request<{ songs: OnlineSong[]; sources: OnlineOutcome[] }>('GET', `/api/library/online?q=${encodeURIComponent(q)}`),
+  searchOnline: (q: string, page = 1) => request<{ songs: OnlineSong[]; sources: OnlineOutcome[]; page?: number; more?: boolean }>('GET', `/api/library/online?q=${encodeURIComponent(q)}&page=${page}`),
   setMode: (id: string, mode: Mode) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { mode }),
 };
 

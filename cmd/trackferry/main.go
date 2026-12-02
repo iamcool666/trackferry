@@ -21,6 +21,7 @@ import (
 	"time"
 	_ "time/tzdata" // the runtime image has no zoneinfo
 	"trackferry/internal/cast"
+	"trackferry/internal/comments"
 	"trackferry/internal/fill"
 	"trackferry/internal/netcover"
 	"trackferry/internal/tv"
@@ -253,6 +254,12 @@ func serve() error {
 	}
 	go xm.Run(ctx)
 	hub := live.New()
+	// 页面里改过的地址存在设置里，优先于配置文件；这样装完能自己修，不用改文件重启。
+	// 部署时写的那个另外记着：页面上「恢复成部署配置」要回到它，而不是回到刚存的值。
+	deployURL := cfg.PublicBaseURL
+	if v, err := st.Setting(ctx, api.SettingPublicURL); err == nil && strings.TrimSpace(v) != "" {
+		cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
+	}
 	streams := stream.New(cfg.PublicBaseURL, cfg.MusicDir)
 	streams.Log = log
 	mb := cfg.MP3CacheMB
@@ -325,6 +332,8 @@ func serve() error {
 		return err
 	}
 	lib.Remote = fn
+	// 飞牛应用包没有音乐文件夹；容器里只有真挂进来的 /music 才算。
+	lib.FolderBlock = library.FolderCheck(cfg.MusicDir, os.Getenv("TRACKFERRY_PACKAGED") != "")
 	streams.RemotePrefix = library.RemotePrefix
 	streams.Remote = func(rel string) (stream.Opener, string) {
 		t, ok := lib.ByPath(rel)
@@ -491,7 +500,9 @@ func serve() error {
 	restart := make(chan struct{})
 	// The image with ffmpeg is updated by pulling it: its binary is not among the Release files.
 	checker.Image = os.Getenv("TRACKFERRY_IMAGE")
-	if runtime.GOOS == "linux" && checker.Image != "ffmpeg" {
+	// 由系统包分发时（飞牛的 fpk、以后的 deb），升级归包管理器：这里只负责发现新版本并说出来。
+	checker.Packaged = os.Getenv("TRACKFERRY_PACKAGED") != ""
+	if runtime.GOOS == "linux" && checker.Image != "ffmpeg" && !checker.Packaged {
 		checker.Installer = &update.Installer{Data: cfg.DataDir, Backup: st.Backup, Restart: func() { close(restart) }}
 	}
 	checker.SetTVDir(filepath.Join(update.Dir(cfg.DataDir), "tv"))
@@ -512,9 +523,9 @@ func serve() error {
 	go atHome.Run(ctx)
 	tvEndpoint := listenTV(cfg.TVListen, private, st, log)
 	options := api.Options{
-		Config: cfg, Store: st, Token: token, SetupCodePath: setupCodePath, LxFile: filepath.Join(private, "lx.json"), AI: voiceAI,
+		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, LxFile: filepath.Join(private, "lx.json"), Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
-		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Router: router, Feiniu: fn, Netease: netease, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, SetupLog: showCode,
+		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Router: router, Feiniu: fn, Netease: netease, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, SetupLog: showCode,
 	}
 	if tvEndpoint != nil {
 		defer tvEndpoint.Close()

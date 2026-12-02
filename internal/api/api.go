@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 	"trackferry/internal/cast"
+	"trackferry/internal/comments"
 	"trackferry/internal/fill"
 	"trackferry/internal/netcover"
 
@@ -52,10 +53,12 @@ type Options struct {
 	Remote        *tv.Remote    // the outputs driven as TVs: paired TVs and cast devices; defaults to TV's
 	Cast          *cast.Manager // DLNA and Chromecast devices; nil: none
 	Config        config.Config
+	DeployURL     string // TRACKFERRY_URL as deployed; Config.PublicBaseURL may hold the page's value
 	Store         *store.Store
 	Token         string // bearer token for scripts
 	SetupCodePath string // file holding the one-time code that authorises the first admin password
 	LxFile        string // where a 洛雪 server set in the page is kept
+	Packaged      bool   // the 飞牛 app package: no shell to read the code with, so the setup page shows it
 	Build         Build
 	Boot          store.Boot
 	Xiaomi        *xiaomi.Manager
@@ -71,6 +74,7 @@ type Options struct {
 	Router        *routing.Router
 	Feiniu        *feiniu.Manager   // nil: no 飞牛音乐 in this server
 	Netease       *online.Netease   // nil: no 网易云 login
+	Comments      *comments.Service // 网易云 hot comments; nil: none
 	Live          *live.Hub         // nil: no live view
 	Home          *home.Tracker     // nil: no endpoint for home automation
 	Update        *update.Checker   // nil: never looks for a newer release
@@ -129,6 +133,10 @@ func (s *Server) Handler() http.Handler {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	authed("POST /api/password", s.changePassword)
 	authed("GET /api/status", s.status)
+	// 音箱从哪里取歌：这个地址只有"正在访问的这个人"能给出最准的值。
+	authed("GET /api/public-url", s.publicURLState)
+	authed("PUT /api/public-url", s.publicURLSave)
+	authed("POST /api/public-url/check", s.publicURLCheck)
 	if s.AI != nil {
 		authed("GET /api/ai-mode", s.aiState)
 		authed("GET /api/ai-mode/history", s.aiHistory)
@@ -249,6 +257,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.Library != nil && s.Router != nil {
 		authed("GET /api/library", s.libraryStatus)
+		authed("PUT /api/library/sources", s.librarySources)
 		authed("GET /api/library/search", s.librarySearch)
 		authed("POST /api/library/scan", s.libraryScan)
 		authed("POST /api/library/forget-empty", s.libraryForgetEmpty)
@@ -276,6 +285,11 @@ func (s *Server) Handler() http.Handler {
 		authed("GET /api/library/tracks/{id}/favorite", s.isFavorite)
 		authed("PUT /api/library/tracks/{id}/favorite", s.favorite)
 		authed("PATCH /api/sources/{name}", s.sourceUpdate)
+		if s.Comments != nil {
+			authed("GET /api/comments", s.songComments)
+			authed("GET /api/comments/settings", s.commentsSettings)
+			authed("PUT /api/comments/settings", s.commentsSave)
+		}
 		authed("PUT /api/sources/quality", s.qualityUpdate)
 		authed("PUT /api/library/fill", s.fillUpdate)
 		authed("GET /api/online/lyrics", s.onlineLyrics)
@@ -308,6 +322,7 @@ func (s *Server) Handler() http.Handler {
 	if s.Stream != nil {
 		// Speakers fetch audio without a login; the unguessable token is the access control.
 		mux.Handle("GET /stream/", s.Stream)
+		mux.HandleFunc("GET /stream/_probe/{nonce}", s.probeServe) // 「试一下」走和音箱一样的路径
 	}
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -421,14 +436,23 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if need {
-		s.showSetupCode()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"setup_required": need,
 		"authenticated":  !need && (s.cookieSession(r) || s.bearer(r)),
 		"build":          s.Build,
-	})
+	}
+	if need {
+		s.showSetupCode()
+		body["packaged"] = s.Packaged
+		// 只有飞牛应用包把初始化码直接给页面：装完点图标就进来，用户手里没有命令行可看。
+		// Docker 和直接运行的部署照旧要从日志或 setup-code 命令里拿，码不出现在网上。
+		if s.Packaged {
+			if code, err := auth.LoadOrCreateSetupCode(s.SetupCodePath); err == nil && code != "" {
+				body["setup_code"] = code
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // showSetupCode puts the code at the end of the log when somebody opens the setup page, at

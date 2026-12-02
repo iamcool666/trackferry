@@ -209,6 +209,7 @@ func (it *item) claimFill() bool {
 
 // Server registers and serves streams.
 type Server struct {
+	baseMu   sync.RWMutex
 	base     string // public base URL the speakers can reach, e.g. http://10.0.0.2:18561
 	musicDir string
 	Log      *slog.Logger // optional: one line per speaker request (never the token)
@@ -236,6 +237,21 @@ func New(base, musicDir string) *Server {
 	return &Server{base: strings.TrimRight(base, "/"), musicDir: musicDir, items: map[string]*item{}}
 }
 
+// SetBase changes the address speakers are told to fetch from. Links already handed out keep
+// working: they carry their own token, only the prefix changes for the next song.
+func (s *Server) SetBase(v string) {
+	s.baseMu.Lock()
+	s.base = strings.TrimRight(strings.TrimSpace(v), "/")
+	s.baseMu.Unlock()
+}
+
+// Base reports the address currently handed to speakers.
+func (s *Server) Base() string {
+	s.baseMu.RLock()
+	defer s.baseMu.RUnlock()
+	return s.base
+}
+
 // ErrNoBaseURL means public_base_url is not configured, so speakers cannot reach us.
 var ErrNoBaseURL = errors.New("public_base_url is not set")
 
@@ -244,7 +260,7 @@ func (s *Server) FFmpeg() bool { return s.MP3 != nil && s.MP3.FFmpeg != "" }
 
 // Ready reports whether streams can be handed out.
 func (s *Server) Ready() error {
-	if s.base == "" {
+	if s.Base() == "" {
 		return ErrNoBaseURL
 	}
 	return nil
@@ -258,7 +274,7 @@ func (s *Server) register(it *item, ext string) (*Handle, error) {
 	crand.Read(b)
 	tok := hex.EncodeToString(b)
 	// Some firmware picks the decoder from the URL's extension.
-	it.h.URL = s.base + "/stream/" + tok + ext
+	it.h.URL = s.Base() + "/stream/" + tok + ext
 	it.h.it, it.h.srv = it, s
 	it.h.fetched = make(chan struct{})
 	it.h.restarted = make(chan struct{})

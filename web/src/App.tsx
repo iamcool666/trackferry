@@ -12,6 +12,7 @@ import { Signature } from './components/Signature';
 import { lookAt } from './ear';
 import { TVPresence } from './components/TVPresence';
 import { monitorTV, tvTarget } from './tv';
+import { seedPublicURL } from './publicurl';
 
 // Pages arrive on their own, right after the first one is up.
 const load = {
@@ -117,6 +118,7 @@ function Inner() {
   const refresh = useCallback(async () => { await loadData(); }, [loadData]);
 
   useEffect(() => { if (session?.authenticated) return monitorTV(); }, [session?.authenticated]);
+  useEffect(() => { if (session?.authenticated) seedPublicURL(); }, [session?.authenticated]);
 
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {

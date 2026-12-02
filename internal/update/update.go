@@ -33,6 +33,7 @@ type Status struct {
 	Proxy string `json:"proxy,omitempty"` // password hidden
 
 	Installable bool      `json:"installable"`       // the page may offer to install it
+	Packaged    bool      `json:"packaged"`          // shipped by a package manager: can check, cannot install
 	Install     *Progress `json:"install,omitempty"` // the installation going on
 	FailedLast  string    `json:"failed,omitempty"`  // a version that was installed but did not run
 	Image       string    `json:"image,omitempty"`   // "ffmpeg": the image with ffmpeg, updated only by pulling
@@ -47,7 +48,10 @@ type Checker struct {
 	Log     *slog.Logger
 	// Installer is nil where updates cannot be installed.
 	Installer *Installer
-	Image     string // TRACKFERRY_IMAGE of the image that runs us
+	// Packaged marks a build distributed as a system package (an .fpk, a .deb). It still checks
+	// for new versions and says so, but the install has to go through that package manager.
+	Packaged bool
+	Image    string // TRACKFERRY_IMAGE of the image that runs us
 
 	mu     sync.Mutex
 	st     Status
@@ -75,6 +79,7 @@ func (c *Checker) Status() Status {
 	defer c.mu.Unlock()
 	st := c.st
 	st.Image = c.Image
+	st.Packaged = c.Packaged
 	if _, ok := parse(st.Current); ok && c.Installer != nil {
 		st.Installable = true
 		if r, ok := readRecord(Dir(c.Installer.Data)); ok {

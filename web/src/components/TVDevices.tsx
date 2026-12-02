@@ -4,8 +4,10 @@ import { refreshTVOutputs, useTVOutputs } from '../tv';
 import { tvIcon } from './SpeakerChip';
 import { Sheet } from './Sheet';
 import { CastDevices } from './CastDevices';
+import { useBackdrop } from '../stage/Stage';
 
 export function TVDevices({ onPair }: { onPair: () => void }) {
+  useBackdrop();
   const states = useTVOutputs();
   const [saved, setSaved] = useState<TVDevice[] | null>(null);
   const [available, setAvailable] = useState(true);

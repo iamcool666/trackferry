@@ -30,7 +30,8 @@ COPY --from=build /out/trackferry /trackferry
 # The shared volume takes this directory's owner.
 COPY --from=build --chown=10001:10001 /out/run /run/trackferry
 # Starts as root only to hand /data over, then becomes PUID:PGID (10001 unless set).
-ENV TRACKFERRY_CONFIG=/data/config.yaml TZ=Asia/Shanghai
+# TRACKFERRY_DOCKER 让程序确知自己在镜像里：音乐文件夹只在 Docker 部署、且真挂进来时才能打开。
+ENV TRACKFERRY_CONFIG=/data/config.yaml TZ=Asia/Shanghai TRACKFERRY_DOCKER=1
 EXPOSE 18561
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/trackferry", "healthcheck"]
 ENTRYPOINT ["/trackferry"]

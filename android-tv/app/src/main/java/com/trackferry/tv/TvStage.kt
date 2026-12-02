@@ -43,7 +43,7 @@ import kotlin.math.sin
 
 internal val StageGlass = Brush.linearGradient(listOf(Color(0xFFBDEDF4), Color(0x66A2C1CA), Color(0xFFE8A994)))
 
-internal enum class TvGlyph { Back, Play, Pause, Previous, Next, Shuffle, Repeat, RepeatOne, Volume, Queue, Favorite, Home, Discover, Search, Profile, Add, Lyrics, Lock, Settings, About, Close }
+internal enum class TvGlyph { Back, Play, Pause, Previous, Next, Shuffle, Repeat, RepeatOne, Volume, Queue, Favorite, Home, Discover, Search, Profile, Add, Lyrics, Lock, Settings, About, Close, Talk }
 
 @Composable
 internal fun GlyphButton(label: String, glyph: TvGlyph, modifier: Modifier = Modifier, size: Dp = 38.dp,
@@ -105,6 +105,7 @@ internal fun StageIcon(glyph: TvGlyph, modifier: Modifier = Modifier, color: Col
             TvGlyph.Settings -> { line(3f, 6f, 21f, 6f); line(3f, 12f, 21f, 12f); line(3f, 18f, 21f, 18f); circle(9f, 6f, 2f, true); circle(15f, 12f, 2f, true); circle(9f, 18f, 2f, true) }
             TvGlyph.About -> { circle(12f, 12f, 9f); circle(12f, 8f, 1f, true); line(12f, 12f, 12f, 17f) }
             TvGlyph.Close -> { line(6f, 6f, 18f, 18f); line(6f, 18f, 18f, 6f) }
+            TvGlyph.Talk -> { path(4f, 5f, 20f, 5f, 20f, 16f, 12f, 16f, 7.5f, 20f, 7.5f, 16f, 4f, 16f, close = true); line(8f, 10.5f, 16f, 10.5f) }
         }
     }
 }

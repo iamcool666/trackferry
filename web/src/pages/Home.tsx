@@ -9,6 +9,7 @@ import { SwitchOutput } from '../components/SwitchOutput';
 import { activeTV, commandTV, tvPosition, tvTarget } from '../tv';
 import { Heart } from '../components/Heart';
 import { LyricSheet, Progress, useSeek, useWords } from '../components/Lyrics';
+import { Bubbles, BUBBLES, bubblesOn, TalkSheet, useTalk } from '../components/Comments';
 import { Notice } from '../components/Notice';
 import { Play, PlaybackTarget } from '../components/Play';
 import { useToast } from '../components/Toast';
@@ -210,8 +211,16 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const ready = !!tv || !!obs && !!cmds;
   useEffect(() => { if (ready) water?.show(pic); }, [water, pic.src, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const words = useWords(native ? undefined : scene?.route?.track_id || undefined,
-    native ? undefined : isHere ? hereSong(h)?.online : tv ? tvTrack?.online || playback?.current.online : scene?.run?.song?.online);
+  const onlineKey = native ? undefined : isHere ? hereSong(h)?.online : tv ? tvTrack?.online || playback?.current.online : scene?.run?.song?.online;
+  const words = useWords(native ? undefined : scene?.route?.track_id || undefined, onlineKey);
+  const sung = native ? null : scene?.route;
+  const talkSong = useMemo(() => (sung?.title ? { title: sung.title, artist: singer(sung.artist) ?? '', online: onlineKey || undefined } : null), [sung?.title, sung?.artist, onlineKey]);
+  const talk = useTalk(talkSong);
+  const [bubbles, setBubbles_] = useState(bubblesOn);
+  const setBubbles = (on: boolean) => { setBubbles_(on); try { localStorage.setItem(BUBBLES, on ? '1' : '0'); } catch { /* for this visit only */ } };
+  // The sheet of comments: closed, open, or open at one of them.
+  const [reading, setReading] = useState<{ at?: number } | null>(null);
+  useEffect(() => { setReading(null); }, [talkSong?.title, talkSong?.artist]);
   const wide = big && !!words;
   useEffect(() => {
     if (!wide) return;
@@ -350,6 +359,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const tail = <>
     {tv ? <SwitchOutput key={ear} source={tvTarget(tv.id)} devices={devices} /> : isHere ? <SwitchOutput key={ear} source={HERE} devices={devices} /> : deck ? <SwitchOutput key={ear} source={deck.device_id} devices={devices} /> : null}
     {scene && !tv && !isHere && <button type="button" className="foot-btn foot-flow" onClick={() => navigate(flowOf)} aria-label="看它怎么走" title="流转">{sign('M4 7h7c3 0 3 10 6 10h3M4 17h5M16 7h4M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5')}</button>}
+    {talk && <button type="button" className={`foot-btn foot-talk ${bubbles ? 'on' : ''}`} aria-pressed={bubbles} onClick={() => setBubbles(!bubbles)} aria-label={bubbles ? '收起热评气泡' : '飘出热评气泡'} title={bubbles ? '收起热评' : '热评'}>{sign('M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-7.5L7 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5ZM8 10h8M8 13h5')}</button>}
     {phone && !tv && <button type="button" className="foot-btn" onClick={() => { setPage(0); setHistory(true); }} aria-haspopup="dialog" aria-label="点歌记录" title="点歌记录">{sign('M12 7.5V12l3 2M4.6 9.5A8 8 0 1 1 4 12M4 5.5v4.2h4.2')}</button>}
   </>;
   const chip = <>
@@ -430,6 +440,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
           {tv ? <TVButtons key={tv.id} device={tv} items={tvItems} queueError={television?.error} onQueue={() => { if (!tvItems) setQueueRead((n) => n + 1); }} foot={chip} tail={tail} />
             : local ? <HereButtons foot={chip} tail={tail} /> : deck ? <Buttons key={deck.device_id} device={deck} foot={chip} tail={tail} /> : <div className="deck-foot"><span className="foot-who">{chip}</span><span className="foot-acts">{tail}</span></div>}
         </div>
+        {talk && bubbles && <Bubbles key={`b${talkSong?.title}/${talkSong?.artist}`} page={talk} paused={!!reading} onOpen={(id) => setReading({ at: id })} />}
         {!tv && <Crossing scene={scene} trying={trying} />}
         {!tv && <div className="below">
           <div className="verdict" key={scene?.key}>
@@ -462,6 +473,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
       {/* One sheet at a time: a record takes the place of the log and gives it back when closed. */}
       {!tv && phone && history && !card && <Sheet title="点歌记录" onClose={() => setHistory(false)}><div className="log">{record}</div></Sheet>}
       {card && <RecordCard key={card.key} scene={card} devices={devices} navigate={navigate} onClose={() => setCard(null)} onPlayed={played} />}
+      {reading && talk && talkSong && <TalkSheet song={talkSong} page={talk} start={reading.at} onClose={() => setReading(null)} />}
       {said}
       {far.toast}
     </div>

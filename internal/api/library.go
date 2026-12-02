@@ -20,7 +20,8 @@ import (
 
 func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"library": s.Library.Status(), "sources": s.Router.Online.Health(),
-		"every_minutes": s.Library.Every(r.Context()), "quality": s.Router.Quality(), "folder": s.folder(), "fill": s.fillStatus(r.Context())})
+		"every_minutes": s.Library.Every(r.Context()), "quality": s.Router.Quality(), "folder": s.folder(),
+		"use": s.Library.Sources(r.Context()), "fill": s.fillStatus(r.Context())})
 }
 
 // libraryEvery sets how often the library is read again.
@@ -57,7 +58,8 @@ func (s *Server) librarySearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "too_long", "搜索词太长了")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tracks": s.Library.Find(q, 50)})
+	artists, albums := s.Library.FindNamed(q, 60)
+	writeJSON(w, http.StatusOK, map[string]any{"tracks": s.Library.Find(q, 200), "artists": artists, "albums": albums})
 }
 
 // routeTry answers "who would play this" without touching a speaker.
@@ -178,6 +180,9 @@ func (s *Server) folder() fscheck.Music {
 	m := fscheck.CheckMusic(s.Config.MusicDir)
 	if _, err := os.Stat(s.Config.MusicDir); errors.Is(err, os.ErrNotExist) {
 		m.Error = "missing"
+	} else if s.Library.FolderBlock != nil && s.Library.FolderBlock() != "" {
+		// 目录在，但没有被真正挂进来（镜像自带的空 /music），或是飞牛应用包：都当没有。
+		m.Error = "missing"
 	}
 	folderLast, folderAt = m, time.Now()
 	return m
@@ -203,4 +208,36 @@ func (s *Server) sourceOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": s.Router.Online.Health()})
+}
+
+// librarySources switches one source on or off. The rules live in the library; a switch
+// they refuse comes back as 409 with words for the page.
+func (s *Server) librarySources(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Feiniu *bool `json:"feiniu"`
+		Folder *bool `json:"folder"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	var err error
+	switch {
+	case req.Feiniu != nil:
+		err = s.Library.SetFeiniu(r.Context(), *req.Feiniu)
+	case req.Folder != nil:
+		err = s.Library.SetFolder(r.Context(), *req.Folder)
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "要说开哪一个")
+		return
+	}
+	var rule library.ErrSourceRule
+	switch {
+	case errors.As(err, &rule):
+		writeError(w, http.StatusConflict, "source_rule", rule.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sources": s.Library.Sources(r.Context())})
 }

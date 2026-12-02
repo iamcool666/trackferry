@@ -79,7 +79,8 @@ func (k *Kuwo) Search(ctx context.Context, q string) ([]Candidate, error) {
 	if base == "" {
 		base = "http://search.kuwo.cn/r.s"
 	}
-	v := url.Values{"client": {"kt"}, "all": {q}, "pn": {"0"}, "rn": {"15"}, "ver": {"kwplayer_ar_9.2.2.1"}, "vipver": {"1"},
+	pn, size := pageOf(ctx)
+	v := url.Values{"client": {"kt"}, "all": {q}, "pn": {strconv.Itoa(pn - 1)}, "rn": {strconv.Itoa(size)}, "ver": {"kwplayer_ar_9.2.2.1"}, "vipver": {"1"},
 		"show_copyright_off": {"1"}, "newver": {"1"}, "ft": {"music"}, "cluster": {"0"}, "strategy": {"2012"}, "encoding": {"utf8"},
 		"rformat": {"json"}, "vermerge": {"1"}, "mobi": {"1"}, "issubtitle": {"1"}}
 	var r struct {
@@ -179,7 +180,8 @@ func (m *Migu) Search(ctx context.Context, q string) ([]Candidate, error) {
 	if base == "" {
 		base = "https://app.u.nf.migu.cn/pc/resource/song/item/search/v1.0"
 	}
-	v := url.Values{"text": {q}, "pageNo": {"1"}, "pageSize": {"15"}}
+	pn, size := pageOf(ctx)
+	v := url.Values{"text": {q}, "pageNo": {strconv.Itoa(pn)}, "pageSize": {strconv.Itoa(size)}}
 	var r []struct {
 		Content   text     `json:"contentId"`
 		Copyright text     `json:"copyrightId"`

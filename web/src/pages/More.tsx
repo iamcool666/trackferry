@@ -1,4 +1,5 @@
 import type { Place } from '../nav';
+import { useBackdrop } from '../stage/Stage';
 
 const rows: { page: 'speakers' | 'tv' | 'say' | 'flow' | 'account'; label: string; note: string; icon: string }[] = [
   { page: 'speakers', label: '音箱', note: '接管、音量、压住小爱的方式', icon: 'M7 3.5h10a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2zM12 10.5a3.4 3.4 0 1 1 0 6.8 3.4 3.4 0 0 1 0-6.8zM12 7h.01' },
@@ -10,6 +11,7 @@ const rows: { page: 'speakers' | 'tv' | 'say' | 'flow' | 'account'; label: strin
 
 /** What is wanted less often on a phone. */
 export function More({ navigate, dot }: { navigate: (p: Place) => void; dot: boolean }) {
+  useBackdrop();
   return (
     <div className="more-page">
       <h1>更多</h1>

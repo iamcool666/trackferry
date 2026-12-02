@@ -189,7 +189,8 @@ func (n *Netease) Search(ctx context.Context, q string) ([]Candidate, error) {
 			} `json:"songs"`
 		} `json:"result"`
 	}
-	form := url.Values{"s": {q}, "type": {"1"}, "limit": {"15"}, "offset": {"0"}}
+	pn, size := pageOf(ctx)
+	form := url.Values{"s": {q}, "type": {"1"}, "limit": {strconv.Itoa(size)}, "offset": {strconv.Itoa((pn - 1) * size)}}
 	if _, err := n.post(ctx, "/api/cloudsearch/pc", form, n.cookie(), &r); err != nil {
 		return nil, err
 	}

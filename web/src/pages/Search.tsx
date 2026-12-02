@@ -33,6 +33,11 @@ const write = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.st
 /** Rows of the library shown before the rest is asked for. */
 const FEW = 8;
 let keptQ = '', keptAsked = '', keptSide: 'here' | 'online' = 'here';
+type Kind = 'all' | 'song' | 'artist' | 'album';
+let keptKind: Kind = 'all';
+const KINDS: [Kind, string][] = [['all', '全部'], ['song', '歌曲'], ['artist', '歌手'], ['album', '专辑']];
+/** Every word of the search is in the text. */
+const holds = (text: string | undefined, key: string) => { const t = low(text ?? ''); return !!t && key.split(/\s+/).every((w) => t.includes(low(w))); };
 
 /** What the search page opens with: the given side looked up already, online unless it says otherwise. */
 export function lookFor(w: string, online = true) { keptQ = w; keptAsked = online ? w : ''; keptSide = online ? 'online' : 'here'; }
@@ -53,7 +58,9 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
   const mine = hereSong(useHere());
   const [q, setQ] = useState(keptQ);
   const key = q.trim();
-  const [found, setFound] = useState<{ q: string; tracks: Track[] } | null>(null);
+  const [found, setFound] = useState<{ q: string; tracks: Track[]; artists: Artist[]; albums: Album[] } | null>(null);
+  const [kind, setKind_] = useState<Kind>(keptKind);
+  const setKind = (k: Kind) => { keptKind = k; setKind_(k); };
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState({ q: keptAsked, turn: 0 });
   const [side, setSide_] = useState(keptSide);
@@ -77,7 +84,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
     setError(null);
     if (!key) { setFound(null); return; }
     let on = true;
-    const t = setTimeout(() => api.searchLibrary(key).then((r) => on && setFound({ q: key, tracks: r.tracks ?? [] }), (e) => on && setError((e as ApiError).message)), 160);
+    const t = setTimeout(() => api.searchLibrary(key).then((r) => on && setFound({ q: key, tracks: r.tracks ?? [], artists: r.artists ?? [], albums: r.albums ?? [] }), (e) => on && setError((e as ApiError).message)), 160);
     return () => { on = false; clearTimeout(t); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -128,11 +135,25 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
 
   const tracks = found?.tracks ?? [];
   const near = tracks.some((t) => t.near); // nothing matched as typed: these differ by one character
-  const albums: Album[] = [], singers: { name: string; cover?: string }[] = [];
-  for (const t of tracks) {
-    if (t.album_id && t.album && low(t.album).includes(low(key)) && albums.length < 4 && !albums.some((a) => a.id === t.album_id)) albums.push({ id: t.album_id, name: t.album, artist: t.artist, cover: t.cover ?? '', tracks: 0, added_ms: 0 });
-    for (const a of singer(t.artist).split(/[、/;,&]/).map((x) => x.trim())) if (a && (near || low(a).includes(low(key))) && singers.length < 3 && !singers.some((x) => low(x.name) === low(a))) singers.push({ name: a, cover: t.cover });
+  // 歌手和专辑按名字在整个曲库里找，不再只从前几首歌里拼；差一个字的结果才退回从歌里拼。
+  let singers: { name: string; cover?: string; tracks?: number }[] = found?.artists ?? [];
+  let albums: Album[] = found?.albums ?? [];
+  if (near || (!singers.length && !albums.length)) {
+    const s2: typeof singers = [], a2: Album[] = [];
+    for (const t of tracks) {
+      if (t.album_id && t.album && low(t.album).includes(low(key)) && !a2.some((a) => a.id === t.album_id)) a2.push({ id: t.album_id, name: t.album, artist: t.artist, cover: t.cover ?? '', tracks: 0, added_ms: 0 });
+      for (const a of singer(t.artist).split(/[、/;,&]/).map((x) => x.trim())) if (a && (near || low(a).includes(low(key))) && !s2.some((x) => low(x.name) === low(a))) s2.push({ name: a, cover: t.cover });
+    }
+    if (!singers.length) singers = s2;
+    if (!albums.length) albums = a2;
   }
+  const songsOnline = online.res?.songs ?? [];
+  const pickOnline = kind === 'song' ? songsOnline.filter((x) => holds(x.title, key))
+    : kind === 'artist' ? songsOnline.filter((x) => holds(x.artist, key))
+    : kind === 'album' ? songsOnline.filter((x) => holds(x.album, key)) : songsOnline;
+  const count = side === 'here'
+    ? { all: undefined, song: tracks.length, artist: singers.length, album: albums.length }
+    : { all: undefined, song: songsOnline.filter((x) => holds(x.title, key)).length, artist: songsOnline.filter((x) => holds(x.artist, key)).length, album: songsOnline.filter((x) => holds(x.album, key)).length };
 
   const row = (s: Song) => {
     const locked = s.online?.restricted;
@@ -148,8 +169,9 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
     );
   };
 
-  const rows = all ? tracks : tracks.slice(0, FEW);
-  const songsOnline = online.res?.songs ?? [];
+  const rows = all || kind === 'song' ? tracks : tracks.slice(0, FEW);
+  const showSingers = kind === 'all' ? singers.slice(0, 3) : kind === 'artist' ? singers : [];
+  const showAlbums = kind === 'all' ? albums.slice(0, 4) : kind === 'album' ? albums : [];
   const fresh = found?.q === key;
   return (
     <div className="search">
@@ -175,25 +197,37 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
       {key && (
         <>
           <Segments label="搜哪里" value={side} onChange={(v) => { setSide(v); if (v === 'online' && !online.res && !online.busy) ask(); }} items={[
-            { value: 'here', label: <>曲库{fresh && <small className="num">{tracks.length === 50 ? '50+' : tracks.length}</small>}</> },
+            { value: 'here', label: <>曲库{fresh && <small className="num">{tracks.length === 200 ? '200+' : tracks.length}</small>}</> },
             { value: 'online', label: <>在线源{online.busy ? <span className="spinner spinner-tiny" /> : online.res && <small className="num">{songsOnline.length}</small>}</> },
           ]} />
-          {side === 'here' && fresh && (singers.length > 0 || albums.length > 0) && (
+          <div className="kind-chips" role="group" aria-label="只看">
+            {KINDS.map(([k, label]) => {
+              const n = count[k];
+              return <button key={k} type="button" aria-pressed={kind === k} disabled={kind !== k && n === 0 && (side === 'online' ? !!online.res : fresh)} onClick={() => setKind(k)}>{label}{n !== undefined && (side === 'online' ? online.res : fresh) && <small className="num">{n}{k === 'song' && side === 'here' && tracks.length === 200 ? '+' : ''}</small>}</button>;
+            })}
+          </div>
+          {side === 'here' && fresh && (showSingers.length > 0 || showAlbums.length > 0) && (
             <ul className="groups">
-              {singers.map((a) => <li key={`a${a.name}`}><a href={`#/library/artist/${encodeURIComponent(a.name)}`} onClick={(e) => { e.preventDefault(); navigate({ page: 'library', kind: 'artist', id: a.name }); }}><Cover className="round" cover={a.cover} title={a.name} /><span><b>{a.name}</b><small>歌手</small></span></a><button type="button" disabled={!!busy} onClick={() => send({ source: 'artist', name: a.name }, `${a.name}的歌`)} aria-label={`播放${a.name}的歌`}><svg viewBox="0 0 12 14" width="11" height="13" aria-hidden="true"><path d="M1 1l10 6-10 6z" fill="currentColor" /></svg></button></li>)}
-              {albums.map((a) => <li key={a.id}><a href={`#/library/album/${a.id}`} onClick={(e) => { e.preventDefault(); navigate({ page: 'library', kind: 'album', id: a.id }); }}><Cover cover={a.cover} title={a.name} artist={a.artist} /><span><b>{a.name}</b><small>专辑　{a.artist}</small></span></a><button type="button" disabled={!!busy} onClick={() => send({ source: 'album', id: a.id }, `专辑“${a.name}”`)} aria-label={`播放专辑${a.name}`}><svg viewBox="0 0 12 14" width="11" height="13" aria-hidden="true"><path d="M1 1l10 6-10 6z" fill="currentColor" /></svg></button></li>)}
+              {showSingers.map((a) => <li key={`a${a.name}`}><a href={`#/library/artist/${encodeURIComponent(a.name)}`} onClick={(e) => { e.preventDefault(); navigate({ page: 'library', kind: 'artist', id: a.name }); }}><Cover className="round" cover={a.cover} title={a.name} /><span><b>{a.name}</b><small>{a.tracks ? `歌手　${a.tracks} 首` : '歌手'}</small></span></a><button type="button" disabled={!!busy} onClick={() => send({ source: 'artist', name: a.name }, `${a.name}的歌`)} aria-label={`播放${a.name}的歌`}><svg viewBox="0 0 12 14" width="11" height="13" aria-hidden="true"><path d="M1 1l10 6-10 6z" fill="currentColor" /></svg></button></li>)}
+              {showAlbums.map((a) => <li key={a.id}><a href={`#/library/album/${a.id}`} onClick={(e) => { e.preventDefault(); navigate({ page: 'library', kind: 'album', id: a.id }); }}><Cover cover={a.cover} title={a.name} artist={a.artist} /><span><b>{a.name}</b><small>专辑　{a.artist}</small></span></a><button type="button" disabled={!!busy} onClick={() => send({ source: 'album', id: a.id }, `专辑“${a.name}”`)} aria-label={`播放专辑${a.name}`}><svg viewBox="0 0 12 14" width="11" height="13" aria-hidden="true"><path d="M1 1l10 6-10 6z" fill="currentColor" /></svg></button></li>)}
             </ul>
           )}
-          {side === 'here' ? <section>
-            <header className="search-head">{tracks.length > FEW && <button type="button" className="shelf-more" onClick={() => setAll(!all)}>{all ? '收起' : `看全部 ${tracks.length}${tracks.length === 50 ? '+' : ''}`}</button>}</header>
+          {side === 'here' && fresh && kind === 'all' && (singers.length > showSingers.length || albums.length > showAlbums.length) && (
+            <p className="kind-more">{singers.length > showSingers.length && <button type="button" className="shelf-more" onClick={() => setKind('artist')}>全部 {singers.length} 位歌手</button>}{albums.length > showAlbums.length && <button type="button" className="shelf-more" onClick={() => setKind('album')}>全部 {albums.length} 张专辑</button>}</p>
+          )}
+          {side === 'here' && fresh && (kind === 'artist' || kind === 'album') && !(kind === 'artist' ? singers : albums).length && <p className="muted">曲库里没有名字带“{key}”的{kind === 'artist' ? '歌手' : '专辑'}。</p>}
+          {side === 'here' ? (kind === 'all' || kind === 'song') && <section>
+            <header className="search-head">{kind === 'all' && tracks.length > FEW && <button type="button" className="shelf-more" onClick={() => setAll(!all)}>{all ? '收起' : `看全部 ${tracks.length}${tracks.length === 200 ? '+' : ''}`}</button>}</header>
             {fresh && near && <p className="search-near muted">曲库里没有“{key}”，下面是差一个字的，看看是不是要找的</p>}
             {!found && !error ? <span className="spinner" /> : rows.length ? <ol className={`hits ${fresh ? '' : 'stale'}`}>{rows.map((t) => row(ofTrack(t)))}</ol> : fresh && <div className="search-none"><p className="muted">曲库里没有“{key}”</p><button type="button" className="btn ask-online" onClick={() => { setSide('online'); if (!online.res && !online.busy) ask(); }}>在线找</button></div>}
           </section> : <section>
             {online.busy && <p className="center"><span className="spinner" /></p>}
             {!online.res && !online.busy && <button type="button" className="btn ask-online" onClick={() => { ask(); input.current?.blur(); }}>{online.error ? '再搜一次' : `在线搜“${key}”`}</button>}
             {online.error && <p className="field-error" role="alert">{online.error}</p>}
-            {songsOnline.length > 0 && <ol className="hits">{songsOnline.map((s) => row(ofOnline(s)))}</ol>}
+            {pickOnline.length > 0 && <ol className="hits">{pickOnline.map((s) => row(ofOnline(s)))}</ol>}
             {online.res && !online.busy && songsOnline.length === 0 && <p className="muted">在线源也没有找到。</p>}
+            {online.res && !online.busy && songsOnline.length > 0 && pickOnline.length === 0 && <p className="muted">这些结果里没有{kind === 'artist' ? '歌手' : kind === 'album' ? '专辑' : '歌名'}带“{key}”的。</p>}
+            {online.res && !online.busy && online.res.more && <p className="center"><button type="button" className="btn btn-quiet load-more" disabled={online.paging} onClick={() => online.more()}>{online.paging ? <><span className="spinner spinner-tiny" />正在加载</> : '加载更多'}</button></p>}
             {!online.busy && online.down.length > 0 && <p className="muted">{online.down.map((s) => stopLabel[s.source as OnlineSong['source']]).join('、')}这次没有回应。<button type="button" className="btn btn-quiet btn-small" onClick={() => ask()}>再搜一次</button></p>}
           </section>}
         </>

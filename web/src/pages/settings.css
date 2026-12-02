@@ -40,16 +40,38 @@
 
 .ha-token { display: grid; gap: 12px; justify-items: start; } .ha-token code { max-width: 100%; padding: 12px 16px; border-radius: 6px; background: var(--well); overflow-wrap: anywhere; user-select: all; }
 
-/* ---- in the hand: one line a subject, opened by a tap ---- */
-.st-toggle { display: none; }
+/* ---- folded by default: one line a subject (title, state, the gist), opened by a tap ---- */
+.st-list { gap: 36px; }
+.st-group { display: grid; gap: 10px; }
+.st-group-title { display: flex; align-items: center; gap: 14px; margin: 0 0 4px; padding-left: 2px; font: 500 12.5px/1 var(--sans); letter-spacing: .12em; color: var(--ink3); }
+.st-group-title::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, var(--line), transparent); }
+.st-nav { gap: 18px; } .st-nav-group { display: grid; } .st-nav-group small { padding: 0 0 8px 16px; font-size: 11.5px; letter-spacing: .12em; color: var(--ink3); }
+.settings .st { border-radius: 14px; background: linear-gradient(180deg, rgb(246 243 236 / .035), rgb(246 243 236 / 0) 70%), var(--panel); box-shadow: inset 0 0 0 1px rgb(246 243 236 / .06), 0 1px 0 rgb(0 0 0 / .2); transition: box-shadow .25s, background-color .25s; }
+.settings .st.open { box-shadow: inset 0 0 0 1px rgb(246 243 236 / .11), 0 12px 32px -18px rgb(0 0 0 / .6); }
+.settings .st:not(.open):not(.st-nofold):hover { box-shadow: inset 0 0 0 1px rgb(246 243 236 / .14); }
+.st-head { position: relative; padding-right: 68px; transition: padding .25s var(--out); }
+.st-nofold .st-head { padding-right: 28px; }
+.st:not(.open) .st-head { padding-top: 18px; padding-bottom: 18px; }
+.st-head .st-sum { min-width: 0; }
+.st:not(.open) .st-head p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+/* 开关卡片那句说明就是“为什么开不了”，收起也要看全。 */
+.st-switched:not(.open) .st-head p { white-space: normal; }
+.st-toggle { display: flex; justify-content: flex-end; align-items: center; position: absolute; z-index: 1; inset: 0; padding: 0 28px; border: 0; border-radius: inherit; background: none; color: var(--ink3); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.st-toggle svg { transition: transform .3s var(--out), color .2s; } .st-toggle:hover { color: var(--ink); } .st.open .st-toggle svg { transform: rotate(180deg); }
+.st-toggle:focus-visible { outline-offset: -3px; border-radius: 14px; }
+.st-head .switch, .st-head .st-actions { position: relative; z-index: 2; }
+.st.open > .st-body, .st.open > .st-aside { animation: st-in .3s var(--out); }
+@keyframes st-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .st.open > .st-body, .st.open > .st-aside { animation: none; } }
 @media (max-width: 860px) {
   .settings .page-head { margin-bottom: 16px; } .settings .page-head h1 { font-size: 34px; font-weight: 600; }
   .st-cols { gap: 0; } .st-list { gap: 10px; }
   .settings .st { scroll-margin-top: 80px; border-radius: 26px; background: rgb(14 22 26 / .5); box-shadow: inset 0 0 0 .5px rgb(255 255 255 / .12), inset 0 1px 0 rgb(255 255 255 / .08); overflow: clip; }
   .settings .st-head { position: relative; grid-template-columns: 42px minmax(0, 1fr) 14px; gap: 0 14px; min-height: 74px; padding: 14px 18px; } .st-icon { width: 42px; height: 42px; border-radius: 13px; }
-  .st-head > div:not(.st-actions) { min-width: 0; } .st-head h2 { justify-content: space-between; flex-wrap: nowrap; gap: 10px; font-size: 17px; font-weight: 560; } .st-state { font-size: 14px; } .st-head p { display: none; } .st.open .st-head p { display: block; font-size: 13.5px; line-height: 1.5; margin-top: 2px; }
-  .st-toggle { display: flex; justify-content: flex-end; align-items: center; position: absolute; z-index: 1; inset: 0 0 auto; height: 74px; padding: 0 18px; border: 0; background: none; color: var(--ink3); cursor: pointer; -webkit-tap-highlight-color: transparent; } .st-toggle svg { transition: transform .3s var(--out); } .st.open .st-toggle svg { transform: rotate(180deg); } .st-toggle:focus-visible { outline-offset: -3px; border-radius: 26px; }
-  .settings .st:not(.open) .st-actions, .settings .st:not(.open) > .st-body:not(.st-proxy, .st-update) { display: none; } #set-about .st-body { display: grid !important; }
+  .st-head > div:not(.st-actions) { min-width: 0; } .st-head h2 { justify-content: space-between; flex-wrap: nowrap; gap: 10px; font-size: 17px; font-weight: 560; } .st-state { font-size: 14px; } .st-head p { font-size: 13.5px; line-height: 1.5; margin-top: 2px; }
+  .st-toggle { padding: 0 18px; } .st-toggle:focus-visible { border-radius: 26px; }
+  .settings .st-head, .settings .st:not(.open) .st-head { padding: 14px 40px 14px 18px; } .settings .st-nofold .st-head { padding-right: 18px; }
+  .st-list { gap: 26px; } .st-group { gap: 8px; }
   .st-head .st-actions { position: relative; z-index: 2; grid-column: 1 / -1; display: flex; flex-wrap: nowrap; gap: 10px; margin-top: 16px; } .st-actions:has(> .switch) { justify-content: flex-end; }
   .settings .st-actions .btn, .settings .card-actions .btn { flex: 1 1 0; min-height: 46px; padding: 0 14px; border-radius: 23px; justify-content: center; white-space: nowrap; } .settings .btn { border-radius: 23px; } .st-actions .btn-quiet, .settings .card-actions .btn-quiet { background: rgb(255 255 255 / .06); }
   .settings .card-actions { display: flex; gap: 10px; } .settings .form { max-width: none; } .settings .form input { min-height: 50px; border-radius: 16px; font-size: 16px; } .settings .form-inline { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
@@ -105,4 +127,26 @@
   .crew-code, .crew-wx { flex-direction: column; align-items: flex-start; gap: 14px; }
   .crew-code img { width: 100%; max-width: 168px; height: auto; aspect-ratio: 1; padding: 8px; border-radius: 18px; }
   .crew-code figcaption::before { margin-bottom: 4px; } .crew-code b { font-size: 16px; } .crew-code small { font-size: 13px; }
+}
+
+/* 开关卡片：右侧一枚开关代替折叠箭头。开着才展开正文；开不了时开关灰掉，原因就写在标题下。 */
+.st-switched .st-head { grid-template-columns: 48px minmax(0, 1fr) auto; }
+.st-switch { justify-self: end; align-self: center; }
+.st-switch.busy span { opacity: .6; }
+.settings .st-switched.st-nofold { background: rgb(13 19 22 / .62); }
+.st-locked .st-icon { filter: grayscale(.7); opacity: .7; }
+.st-actions-row { display: flex; gap: 8px; flex-wrap: wrap; padding-bottom: 0; }
+.st-aside { display: grid; gap: 12px; padding: 0 28px 22px 94px; }
+.st-aside:empty { display: none; }
+.st-note { color: var(--ink2); font-size: 13.5px; line-height: 1.7; }
+.howto-fold summary { cursor: pointer; color: var(--stone); font-size: 14px; width: fit-content; }
+.howto-fold[open] summary { margin-bottom: 10px; }
+.howto-fold p { color: var(--ink2); font-size: 13.5px; line-height: 1.7; }
+.howto-fold pre { margin: 10px 0; }
+@media (max-width: 860px) {
+  .settings .st-switched .st-head { grid-template-columns: 42px minmax(0, 1fr) auto; }
+  /* 手机上折叠卡片只露一行，但开关卡片的那句说明就是“为什么开不了”，要一直看得到。 */
+  .settings .st-switched .st-head h2 { justify-content: flex-start; flex-wrap: wrap; gap: 2px 10px; }
+  .st-aside { padding: 0 18px 18px; }
+  .st-actions-row .btn { flex: 1 1 0; }
 }

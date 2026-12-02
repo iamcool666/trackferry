@@ -97,7 +97,8 @@ type Outcome struct {
 	MS         int64       `json:"ms"`
 	Detail     string      `json:"detail,omitempty"`
 	Candidates []Candidate `json:"candidates"`
-	Near       bool        `json:"-"` // what it has is only like what was said
+	Near       bool        `json:"-"`               // what it has is only like what was said
+	Found      int         `json:"found,omitempty"` // how many a search page got from it
 }
 
 // Found is a playable song.
@@ -599,6 +600,25 @@ const (
 )
 
 type qualityKey struct{}
+
+// A page of search results. A spoken request takes the first 15 a platform offers, as it
+// always has; the search page asks for longer pages and the ones after.
+type pageKey struct{}
+
+type page struct{ n, size int }
+
+// WithPage asks Search for page n (from 1) of size songs per platform.
+func WithPage(ctx context.Context, n, size int) context.Context {
+	return context.WithValue(ctx, pageKey{}, page{max(n, 1), min(max(size, 1), 50)})
+}
+
+// pageOf is the page a Search is asked for: the first 15 when nobody said.
+func pageOf(ctx context.Context) (n, size int) {
+	if p, ok := ctx.Value(pageKey{}).(page); ok {
+		return p.n, p.size
+	}
+	return 1, 15
+}
 
 // QualityOf is the quality a Resolve is asked for.
 func QualityOf(ctx context.Context) Quality {
@@ -1104,7 +1124,7 @@ func (s *Service) Search(ctx context.Context, q string) ([]Candidate, []Outcome)
 			case len(cands) == 0:
 				outs[i].State = StateMiss
 			default:
-				outs[i].State, lists[i] = StateHit, cands
+				outs[i].State, outs[i].Found, lists[i] = StateHit, len(cands), cands
 			}
 		})
 	}
@@ -1117,7 +1137,7 @@ func (s *Service) Search(ctx context.Context, q string) ([]Candidate, []Outcome)
 				out, more = append(out, l[n]), true
 			}
 		}
-		if !more || len(out) >= 60 {
+		if !more || len(out) >= 200 {
 			break
 		}
 	}
