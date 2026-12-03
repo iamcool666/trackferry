@@ -13,6 +13,7 @@ import (
 
 	"trackferry/internal/intent"
 	"trackferry/internal/library"
+	"trackferry/internal/lists"
 	"trackferry/internal/live"
 	"trackferry/internal/names"
 	"trackferry/internal/online"
@@ -47,33 +48,35 @@ type Layer struct {
 
 // Route is a decision.
 type Route struct {
-	Preview    bool     `json:"preview"` // watch-only: nothing was played
-	Decision   string   `json:"decision"`
-	Reason     string   `json:"reason,omitempty"` // why Xiao AI keeps it
-	Source     string   `json:"source,omitempty"` // library | kuwo | kugou | migu | netease
-	Title      string   `json:"title,omitempty"`
-	Artist     string   `json:"artist,omitempty"`
-	Path       string   `json:"path,omitempty"`
-	TrackID    int64    `json:"track_id,omitempty"`
-	Online     string   `json:"online,omitempty"` // key of the online song, to play it again
-	Cover      string   `json:"cover,omitempty"`
-	Album      string   `json:"album,omitempty"`
+	Preview  bool   `json:"preview"` // watch-only: nothing was played
+	Decision string `json:"decision"`
+	Reason   string `json:"reason,omitempty"` // why Xiao AI keeps it
+	Source   string `json:"source,omitempty"` // library | kuwo | kugou | migu | netease
+	Title    string `json:"title,omitempty"`
+	Artist   string `json:"artist,omitempty"`
+	Path     string `json:"path,omitempty"`
+	TrackID  int64  `json:"track_id,omitempty"`
+	Online   string `json:"online,omitempty"` // key of the online song, to play it again
+	Cover    string `json:"cover,omitempty"`
+	Album    string `json:"album,omitempty"`
 	// Platform and PlatformName say which platform an online song came from, for the page.
-	Platform     string `json:"platform,omitempty"`
-	PlatformName string `json:"platform_name,omitempty"`
-	DurationMS int64    `json:"duration_ms,omitempty"`
-	List       string   `json:"list,omitempty"`   // the list that plays on after it
-	Others     []string `json:"others,omitempty"` // other singers of the same title in the library
-	Basis      []Fact   `json:"basis,omitempty"`
-	Layers     []Layer  `json:"layers"`
-	MS         int64    `json:"ms"`
+	Platform     string   `json:"platform,omitempty"`
+	PlatformName string   `json:"platform_name,omitempty"`
+	DurationMS   int64    `json:"duration_ms,omitempty"`
+	List         string   `json:"list,omitempty"`   // the list that plays on after it
+	Others       []string `json:"others,omitempty"` // other singers of the same title in the library
+	Basis        []Fact   `json:"basis,omitempty"`
+	Layers       []Layer  `json:"layers"`
+	MS           int64    `json:"ms"`
 
 	match *library.Match
 	found *online.Found
 	asked string
 	queue []int64
 	order []int64
-	ahead []online.Candidate // online songs to play on after it
+	// outside are the online songs of a list, under the negative ids of queue and order.
+	outside map[int64]Outside
+	ahead   []online.Candidate // online songs to play on after it
 }
 
 // Ahead is the online songs that play on after this one, in order.
@@ -99,11 +102,13 @@ type Router struct {
 	Online  *online.Service // nil: no online layer
 	// Cached returns the song kept from the last time this was asked; optional.
 	Cached func(asked string) *online.Found
-	// Lists reads the lists of 飞牛音乐; optional.
-	Lists Lists
+	// Lists keeps the favourites and playlists; optional.
+	Lists *lists.Service
 	Log   *slog.Logger
 	// Openable reports whether a local file can be read right now (nil: assume so).
 	Openable func(rel string) bool
+	// Missing hears of the songs of a list that cannot play, as the list is played; optional.
+	Missing func(title, artist, list string)
 }
 
 // Preference keys.
@@ -161,7 +166,6 @@ func (r *Router) SetSourceOrder(ctx context.Context, st *store.Store, names []st
 	return st.SetSetting(ctx, settingOrder, strings.Join(names, ","))
 }
 
-
 // SetSource switches an online source and remembers it.
 func (r *Router) SetSource(ctx context.Context, st *store.Store, name string, on bool) (bool, error) {
 	if r.Online == nil || !r.Online.SetEnabled(name, on) {
@@ -214,7 +218,6 @@ func Readings(in intent.Intent) []online.Reading {
 	}
 	return out
 }
-
 
 // Decide routes a recognised command.
 func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Route {
@@ -365,7 +368,6 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 	return rt
 }
 
-
 func (rt *Route) takeOnline(f *online.Found) {
 	c := f.Candidate
 	rt.Decision, rt.Source, rt.Title, rt.Artist, rt.found, rt.Online = Online, c.Source, c.Title, c.Artist, f, c.Key
@@ -377,6 +379,14 @@ func (rt *Route) takeOnline(f *online.Found) {
 	rt.DurationMS = f.Stream.Duration.Milliseconds()
 	if f.Unprobed {
 		rt.DurationMS = c.DurationMS // the listing's, as nothing was read to check it
+	}
+	// The platform's own picture and album go with it, so every place that shows the song
+	// (此刻, the lock screen, the queue) shows the same cover the list did.
+	if rt.Cover == "" {
+		rt.Cover = c.Cover
+	}
+	if rt.Album == "" {
+		rt.Album = c.Album
 	}
 }
 func layer(o online.Outcome) Layer {
