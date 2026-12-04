@@ -769,6 +769,7 @@ func serve() error {
 				}
 				// Unprobed audio announces itself by its bytes: a 洛雪 song asked as MP3 is
 				// usually FLAC, and must not be announced as MP3 to the speaker.
+				var h *stream.Handle
 				if rt.Found().Unprobed {
 					h, err = streams.Proxy(open, rt.Label(), d, "")
 				} else {
