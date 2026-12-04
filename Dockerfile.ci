@@ -24,6 +24,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download && go mod verify
 COPY cmd ./cmd
 COPY internal ./internal
+COPY funding ./funding
 COPY --from=web /src/internal/webui/dist ./internal/webui/dist
 ARG VERSION=
 ARG COMMIT=unknown
