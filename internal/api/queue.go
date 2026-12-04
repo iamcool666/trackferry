@@ -18,13 +18,36 @@ type queued struct {
 }
 
 func (s *Server) named(q queued) queued {
-	if s.Library == nil || q.ID == 0 {
+	if s.Library == nil || q.ID <= 0 {
 		return q
 	}
 	if t, ok := s.Library.Track(q.ID); ok {
 		q.Title, q.Artist, q.Cover, q.DurationMS = t.Title, t.Artist, t.Cover, t.DurationMS
 	} else {
 		q.Title = "曲库里没有这首歌了"
+	}
+	return q
+}
+
+func (s *Server) queueSong(slot takeover.ListedSlot) queued {
+	item := slot.Online
+	q := queued{Pick: takeover.Pick{Slot: slot.Slot}, Title: item.Title, Artist: item.Artist}
+	if slot.ID >= 0 {
+		return s.named(q)
+	}
+	if item.Online != "" && s.Router != nil && s.Router.Online != nil {
+		if song, ok := s.Router.Online.Song(item.Online); ok {
+			q.Cover, q.DurationMS = song.Cover, song.DurationMS
+			if q.Title == "" {
+				q.Title = song.Title
+			}
+			if q.Artist == "" {
+				q.Artist = song.Artist
+			}
+		}
+	}
+	if q.Title == "" {
+		q.Title = "在线曲目"
 	}
 	return q
 }
@@ -50,7 +73,7 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 	from = min(max(0, from), len(l.Songs))
 	to := min(from+queuePage, len(l.Songs))
 	for _, x := range l.Songs[from:to] {
-		out.Songs = append(out.Songs, s.named(queued{Pick: takeover.Pick{Slot: x}}))
+		out.Songs = append(out.Songs, s.queueSong(x))
 	}
 	for _, x := range l.Wishes {
 		out.Wishes = append(out.Wishes, s.named(queued{Pick: takeover.Pick{Wish: x.ID, Slot: takeover.Slot{ID: x.Track}}, Title: x.Title, Artist: x.Artist}))

@@ -28,7 +28,7 @@ import { onSpeaker, phaseText, sounding, useLive, type Flow, type Sounding } fro
 import { Buttons, HereButtons, watchText } from '../components/Speaker';
 import { clock, day, deviceTitle, length, singer } from '../copy';
 import type { Place } from '../nav';
-import { line, ms, outcome, playedBy, pushed, stopLabel, tally } from '../route';
+import { line, ms, onlineFrom, outcome, playedBy, pushed, stopLabel, tally } from '../route';
 import { fishPicture, playingPicture, useWater } from '../stage/Stage';
 
 const PAGE = 50;
@@ -183,14 +183,14 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
     return [...list, ...runs.filter((r) => r.kind === 'push' && r.song && r.started_ms >= oldest).map(sceneOfPush)].sort((x, y) => y.at! - x.at!);
   }, [cmds, runs, more]);
   const mine = useMemo(() => listen ? items.filter((x) => x.deviceId === listen) : items, [items, listen]);
-  const locally = useMemo<Scene | null>(() => mineHere && { key: `h${mineHere.key}`, said: '', route: { preview: false, decision: 'local', source: mineHere.source ?? 'library', ms: 0, layers: [], track_id: mineHere.track_id, title: mineHere.title, artist: mineHere.artist, album: mineHere.album, cover: mineHere.cover, duration_ms: mineHere.duration_ms } as unknown as Route }, [mineHere]);
+  const locally = useMemo<Scene | null>(() => mineHere && { key: `h${mineHere.key}`, said: '', route: { preview: false, decision: 'local', source: mineHere.online ? onlineFrom(mineHere.online, mineHere.source) : 'library', ms: 0, layers: [], track_id: mineHere.track_id, title: mineHere.title, artist: mineHere.artist, album: mineHere.album, cover: mineHere.cover, duration_ms: mineHere.duration_ms } as unknown as Route }, [mineHere]);
   const tvTrack = playback ? tvItems?.[playback.index] : undefined;
   const tvTitle = tvTrack?.title || playback?.current.title;
   const onTV: Scene | null = tv && playback && tvTitle ? {
     key: `tv/${tv.id}/${playback.entry}`,
     said: '',
     route: {
-      preview: false, decision: 'local', source: 'library', ms: 0, layers: [],
+      preview: false, decision: 'local', source: tvTrack?.id || !(tvTrack?.online || playback.current.online) ? 'library' : onlineFrom(tvTrack?.online || playback.current.online) as Route['source'], ms: 0, layers: [],
       track_id: tvTrack?.id || playback.current.id, title: tvTitle, artist: tvTrack?.artist ?? playback.current.artist,
       album: tvTrack?.album, cover: tvTrack?.cover, duration_ms: playback.duration_ms || tvTrack?.duration_ms,
     },
@@ -427,9 +427,12 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
           <h1 style={{ '--n': Math.max(3, [...t].reduce((a, c) => a + (c.charCodeAt(0) < 256 ? 0.55 : 1), 0)) } as React.CSSProperties}>{t}</h1>
           {!scene && <button className="link say-link" onClick={() => navigate({ page: ownDevice ? 'search' : 'say' })}>{ownDevice ? '去找歌' : '看看都能怎么说'}</button>}
           {r && !native && <p className="by">{[singer(r.artist), singer(r.album)].filter(Boolean).join('　')}</p>}
-          {qref && !native && <p className="by tech-line"><Quality key={qref.track ?? qref.online} song={qref} onPick={swap} rate={isHere ? { value: h.kbps, rates: hereRates, pick: here.quality } : undefined} /></p>}
+          {qref && !native && <p className="by tech-line"><Quality key={qref.track ?? qref.online} song={qref} source={r?.source} onPick={swap} rate={isHere ? { value: h.kbps, rates: hereRates, pick: here.quality } : undefined} /></p>}
           {r && native && <p className="by">{r.reason || '由小爱处理'}</p>}
-          {r?.track_id && !native ? <div className="acts"><Heart key={`h${r.track_id}/${kept?.key}`} trackID={r.track_id} title={t} /><AddTo trackID={r.track_id} title={t} /></div> : null}
+          {r && !native && (r.track_id || r.online) ? <div className="acts">
+            <Heart key={`h${r.track_id || r.online}/${kept?.key}`} trackID={r.track_id} online={r.online} title={t} />
+            <AddTo song={r.track_id ? { track_id: r.track_id } : { key: r.online! }} title={t} />
+          </div> : null}
           </div>
           {words && <LyricSheet key={`l${scene?.key}`} words={words} now={now} big={wide} seek={now ? seek : undefined} />}
           {(now || words) && <div className="transport" key={`p${scene?.key}`}>

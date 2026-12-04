@@ -44,7 +44,7 @@ internal fun TvPlaylistPicker(nas: NasConnection, song: PlaylistSong, onResult: 
         if (error.isNotBlank()) Text(error, color = Accent, fontSize = 15.sp)
         when (val loaded = lists) {
             null -> if (error.isBlank()) Text("正在读取歌单…", color = Muted) else TvButton("重试") { retry++ }
-            emptyList<Collection>() -> Text("歌单来自飞牛音乐；只用音乐文件夹时没有歌单，可以先收藏。", color = Muted)
+            emptyList<Collection>() -> Text("还没有歌单。可以在手机或网页新建一张。", color = Muted)
             else -> LazyColumn(contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(loaded, key = { it.id }) { item ->
                     FerryTile(Modifier.fillMaxWidth(), enabled = !saving, onClick = {

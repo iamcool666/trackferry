@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { api, ApiError, type SongTech, type SongVersion } from '../api';
 import { length, singer } from '../copy';
 import { stopLabel } from '../route';
 import { Sheet } from './Sheet';
-import { SourceIcon } from './SourceIcon';
+import { ServerLogo, SourceIcon } from './SourceIcon';
 
 /** mp3: the speaker got this lossless song converted to 320k MP3, which is what it plays.
  * kbps: the 音质 this browser plays the library at (0: the file as it is). */
@@ -15,7 +15,52 @@ export interface RateChoice { value: number; rates: readonly number[]; pick: (kb
 const tierName: Record<SongTech['tier'], string> = { hires: '高解析', lossless: '无损', high: '高品质', standard: '标准', '': '' };
 
 /** The quality the song really plays at; a tap lists the other copies there are and plays one from here. */
-export function Quality({ song, onPick, rate }: { song: QualityRef; onPick?: (v: SongVersion) => Promise<void> | void; rate?: RateChoice }) {
+/** The label told shortly, for a narrow screen: FLAC 24/96 for FLAC 24bit 96kHz. */
+const short = (t: SongTech) => (t.tier === "hires" || t.tier === "lossless") && t.bits && t.sample_rate ? `${t.format.toUpperCase()} ${t.bits}/${+(t.sample_rate / 1000).toFixed(1)}` : t.label;
+const Label = ({ tech, text = tech.label }: { tech: SongTech; text?: string }) => {
+  const s = text === tech.label ? short(tech) : text;
+  return s === text ? <span>{text}</span> : <span className="q-label"><i>{text}</i><i>{s}</i></span>;
+};
+
+/** Where the song comes from: the platform of an online song, or where the library keeps it. */
+function From({ online, source, tech, tight }: { online: boolean; source?: string; tech: SongTech | null; tight: boolean }) {
+  if (online && !source) return null; // found by name: the platform is known once it plays
+  if (!online && !tech) return null; // asked with its quality, so it does not change a moment later
+  const [icon, name] = source
+    ? [<SourceIcon name={source as Parameters<typeof SourceIcon>[0]['name']} />, stopLabel[source as keyof typeof stopLabel]]
+    : tech?.origin === 'server' ? [<ServerLogo brand={tech.brand} />, tech.origin_name]
+    : tech?.origin === 'feiniu' ? [<SourceIcon name="feiniu" />, tech.origin_name]
+    : tech?.origin === 'folder' ? [<SourceIcon name="folder" />, tech.origin_name]
+    : [<SourceIcon name="library" />, '曲库'];
+  return <span className={`tech-from ${tight ? 'tight' : ''}`} title={`来源：${name}`}>{icon}<span>{name}</span></span>;
+}
+
+/** A source's name is shown whole or not at all: where the line is too short for it and the
+ *  quality, only its mark is left (the name stays in the tooltip). */
+function useWhole(pill: RefObject<HTMLElement | null>, deps: unknown[]) {
+  const [tight, setTight] = useState(false);
+  useLayoutEffect(() => {
+    const el = pill.current, line = el?.parentElement;
+    if (!el || !line) return;
+    const check = () => {
+      const from = el.querySelector<HTMLElement>('.tech-from'), name = from?.querySelector<HTMLElement>('span');
+      if (!from || !name) { setTight(false); return; }
+      const gap = 6, rest = [...el.children].filter((c) => c !== from && c.tagName !== 'SMALL');
+      const others = rest.reduce((n, c) => n + (c as HTMLElement).offsetWidth + parseFloat(getComputedStyle(c).marginLeft || '0'), 0);
+      const mark = from.offsetWidth - name.offsetWidth - (from.classList.contains('tight') ? 0 : gap);
+      const need = mark + gap + name.scrollWidth + (rest.length ? parseFloat(getComputedStyle(from).marginRight || '0') + others : 0);
+      setTight(need > line.clientWidth + .5);
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(line);
+    return () => ro.disconnect();
+  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+  return tight;
+}
+
+/** source: an online song's platform; a library song's is asked with its quality. */
+export function Quality({ song, onPick, rate, source }: { song: QualityRef; onPick?: (v: SongVersion) => Promise<void> | void; rate?: RateChoice; source?: string }) {
   const [tech, setTech] = useState<SongTech | null>(null);
   const [open, setOpen] = useState(false);
   const key = song.track ? `t${song.track}` : song.online ?? '';
@@ -35,21 +80,20 @@ export function Quality({ song, onPick, rate }: { song: QualityRef; onPick?: (v:
     read();
     return () => { ctl.abort(); clearTimeout(t); };
   }, [key, song.kbps]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!key || !tech) return null;
-  const converted = song.mp3 && (tech.tier === 'hires' || tech.tier === 'lossless');
+  const pill = useRef<HTMLElement>(null);
+  const tight = useWhole(pill, [tech, source, key]);
+  if (!key) return null;
+  const converted = tech && song.mp3 && (tech.tier === 'hires' || tech.tier === 'lossless');
+  const from = <From online={!song.track && !!song.online} source={song.track ? undefined : source} tech={tech} tight={tight} />;
+  if (!tech) return <span ref={pill} className="tech-pill">{from}</span>;
+  const [tier, title, body] = tech.from
+    ? [tech.tier, `原文件 ${tech.from}，本机按选的音质放 ${tech.label}；点开换音质或版本`, <><b>转码</b><Label tech={tech} /><small>原 {tech.from}</small></>]
+    : converted
+    ? ['high', `原文件 ${tech.label}，转成 320k MP3 给音箱；点开换一个版本`, <><b>转码</b><span>MP3 320k</span><small>原 {tech.label}</small></>]
+    : [tech.tier, tech.known ? '换一个版本' : '播放后才读得到码率；点开换一个版本', <>{tech.tier === 'hires' || tech.tier === 'lossless' ? <b>{tierName[tech.tier]}</b> : null}<Label tech={tech} /></>];
   return (
     <>
-      {tech.from
-        ? <button type="button" className={`quality q-${tech.tier || 'plain'}`} onClick={() => setOpen(true)} aria-haspopup="dialog" title={`原文件 ${tech.from}，本机按选的音质放 ${tech.label}；点开换音质或版本`}>
-            <b>转码</b>{tech.label}<small> · 原 {tech.from}</small>
-          </button>
-        : converted
-        ? <button type="button" className="quality q-high" onClick={() => setOpen(true)} aria-haspopup="dialog" title={`原文件 ${tech.label}，转成 320k MP3 给音箱；点开换一个版本`}>
-            <b>转码</b>MP3 320k<small> · 原 {tech.label}</small>
-          </button>
-        : <button type="button" className={`quality q-${tech.tier || 'plain'}`} onClick={() => setOpen(true)} aria-haspopup="dialog" title={tech.known ? '换一个版本' : '播放后才读得到码率；点开换一个版本'}>
-            {tech.tier === 'hires' || tech.tier === 'lossless' ? <b>{tierName[tech.tier]}</b> : null}{tech.label}
-          </button>}
+      <button ref={pill as RefObject<HTMLButtonElement>} type="button" className={`tech-pill quality q-${tier || 'plain'}`} onClick={() => setOpen(true)} aria-haspopup="dialog" title={title}>{from}{body}</button>
       {open && <Versions song={song} current={key} onPick={onPick} rate={rate} onClose={() => setOpen(false)} />}
     </>
   );

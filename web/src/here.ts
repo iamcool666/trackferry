@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { api, type Collection, type HereListed, type OnlineSong, type PlayMode, type Track } from './api';
+import { api, type Collection, type HereListed, type OnlineSong, type PlayMode, type PlaylistProgress, type QueueScope, type Track } from './api';
 import { singer } from './copy';
 import { lookAt } from './ear';
 import { art as drawnArt, coverURL, findCoverURL } from './stage/art';
@@ -12,7 +12,7 @@ import { EQ_BANDS, eqPreamp, eqPreset, eqWidth, type EQName } from './eq';
 
 export interface HereSong extends Slot { title: string; artist: string; album?: string; cover?: string; duration_ms: number; track_id?: number; online?: string; source?: OnlineSong['source']; automatic?: boolean }
 type New = Omit<HereSong, 'n'>;
-export interface Here { songs: HereSong[]; i: number; list: string; mode: PlayMode; on: boolean; waiting: boolean; at: number; since: number; total: number; drift: boolean; seeking: number | null; seekable: MediaRange[]; buffered: MediaRange[]; volume: number; canVolume: boolean; canEQ: boolean; eq: EQName; kbps: number; said: { text: string; n: number } | null }
+export interface Here extends QueueScope { songs: HereSong[]; i: number; list: string; mode: PlayMode; on: boolean; waiting: boolean; at: number; since: number; total: number; drift: boolean; seeking: number | null; seekable: MediaRange[]; buffered: MediaRange[]; volume: number; canVolume: boolean; canEQ: boolean; eq: EQName; kbps: number; said: { text: string; n: number } | null }
 
 const coarse = matchMedia('(pointer: coarse)').matches;
 export const hereName = '本机';
@@ -29,7 +29,7 @@ try {
   const queue = k?.revision && JSON.parse(localStorage.getItem(QUEUE_KEY) ?? 'null');
   const songs = queue?.revision === k?.revision && queue ? queue.songs : k?.songs;
   if (Array.isArray(songs) && songs[k.i]) {
-    s = { ...s, songs, i: k.i, list: k.list ?? '', drift: k.drift ?? songs.length < 2, mode: k.mode ?? 'loop', at: Number(k.at) || 0, total: songs[k.i].duration_ms ?? 0, volume: k.volume ?? 100 };
+    s = { ...s, songs, i: k.i, list: k.list ?? '', playlist_id:k.playlist_id, session_ms:k.session_ms, drift: k.drift ?? songs.length < 2, mode: k.mode ?? 'loop', at: Number(k.at) || 0, total: songs[k.i].duration_ms ?? 0, volume: k.volume ?? 100 };
     if (songs === queue?.songs) { savedSongs = songs; savedRevision = queue.revision; }
   }
 } catch { /* starts empty */ }
@@ -43,14 +43,29 @@ try { const k = Number(localStorage.getItem(KBPS_KEY)); if ((hereRates as readon
 const subs = new Set<() => void>();
 const set = (x: Partial<Here>) => { s = { ...s, ...x }; subs.forEach((f) => f()); };
 const say = (text: string) => set({ said: { text, n: (s.said?.n ?? 0) + 1 } });
+/** Only the play mode: a page that shows it need not redraw as the song goes on. */
+export const useHereMode = () => useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => s.mode);
 export const useHere = () => useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => s);
 export const hereSong = (x: Here): HereSong | null => x.songs[x.i] ?? null;
 /** The state as it is, outside React. */
 export const hereNow = () => s;
 export const hereSounding = (x: Here): Sounding | null => hereSong(x) && { phase: x.seeking !== null || x.waiting ? 'resuming' : !x.on ? 'paused' : 'playing', at: x.at, since: x.since, seek: x.seekable.length > 0, read: where };
 
+let lastServerSave = 0;
+let finishedLoad = -1;
+function savePlaylistPosition(finished = false, force = false) {
+  const song = hereSong(s), now = Date.now();
+  if (!s.playlist_id || !s.session_ms || !song || (!song.track_id && !song.online) || song.automatic || loaded !== song.key || s.seeking !== null || wanted !== null || s.waiting) return;
+  if (!force && now - lastServerSave < 5000) return;
+  if (!finished && finishedLoad === loadID) return;
+  if (finished) finishedLoad = loadID;
+  lastServerSave = now;
+  const data: PlaylistProgress = { track_id:song.track_id, online:song.online, position_ms:Math.round(where()), finished, session_ms:s.session_ms, sampled_ms:now };
+  void fetch(`/api/lists/${encodeURIComponent(s.playlist_id)}/progress`, {method:'PUT', headers:{'Content-Type':'application/json','X-Requested-With':'trackferry'}, keepalive:true, body:JSON.stringify(data)}).catch(() => {});
+}
+
 function keep() {
-  const state = { i: s.i, list: s.list, drift: s.drift, mode: s.mode, volume: s.volume, at: Math.round(where()) };
+  const state = { i: s.i, list: s.list, drift: s.drift, playlist_id:s.playlist_id, session_ms:s.session_ms, mode: s.mode, volume: s.volume, at: Math.round(where()) };
   try {
     if (savedSongs !== s.songs) {
       const revision = `${Date.now()}-${Math.random()}`;
@@ -281,11 +296,12 @@ function element() {
     if (Date.now() - lastSaved > 5000 && s.seeking === null && wanted === null) {
       lastSaved = Date.now();
       keep();
+      savePlaylistPosition();
     }
   });
-  a.addEventListener('ended', () => go(1, false));
+  a.addEventListener('ended', () => { savePlaylistPosition(true,true); go(1,false); });
   a.addEventListener('error', broken);
-  addEventListener('pagehide', keep);
+  addEventListener('pagehide', () => { keep(); savePlaylistPosition(false,true); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { hiddenAt = performance.now(); if (s.on) keep(); return; }
     revived = 0;
@@ -385,7 +401,7 @@ function go(dir: 1 | -1, by: boolean) {
     else keep();
     return;
   }
-  if (!by && s.mode === 'one' && audio) { audio.currentTime = 0; sing(audio); return; }
+  if (!by && s.mode === 'one' && audio) { finishedLoad = -1; audio.currentTime = 0; sing(audio); return; }
   if (dir === 1 && to === 0 && s.mode === 'shuffle' && s.songs.length > 2) { // round again, in another order
     const on = hereSong(s)!;
     const next = arrange(s, 'shuffle');
@@ -414,8 +430,8 @@ export const here = {
     newIntent();
     const a = element(), x = hereSong(s);
     if (!x) return;
-    if (s.on) { pause(a); mark({ on: false, waiting: false }); } else if (loaded !== x.key) start(s.i, s.at);
-    else { set({ on: true, waiting: true }); sing(a); void drift(); }
+    if (s.on) { savePlaylistPosition(false,true); pause(a); mark({ on: false, waiting: false }); } else if (loaded !== x.key) start(s.i, s.at);
+    else { finishedLoad = -1; set({ on: true, waiting: true }); sing(a); void drift(); }
   },
   next: () => go(1, true),
   previous() { if (where() > 4000 && s.seekable.length) here.seek(0); else go(-1, true); },
@@ -511,30 +527,39 @@ export function playHere(x: New, how: 'now' | 'next' | 'last' = 'now') {
     return true;
   }
   newIntent();
-  set({ songs: [{ ...x, n: 0 }], i: 0, drift: true, list: '' });
+  set({ songs: [{ ...x, n: 0 }], i: 0, drift: true, list: '', playlist_id:undefined, session_ms:undefined });
   lookAt('here');
   start(0);
   return false;
 }
 
-const ofListed = (t: HereListed): New => ({ key: `t${t.id}`, title: t.title, artist: singer(t.artist), album: singer(t.album), cover: t.cover, duration_ms: t.duration_ms, track_id: t.id });
+const ofListed = (t: HereListed): New => t.online && !t.id
+  ? { key: t.online, title: t.title, artist: singer(t.artist), album: singer(t.album), cover: t.cover, duration_ms: t.duration_ms, online: t.online, source: t.source as HereSong['source'] }
+  : ({ key: `t${t.id}`, title: t.title, artist: singer(t.artist), album: singer(t.album), cover: t.cover, duration_ms: t.duration_ms, track_id: t.id });
 export const trackHere = (t: Track): New => ofListed({ ...t, duration_ms: t.duration_ms ?? 0 });
 export const onlineHere = (o: OnlineSong): New => ({ key: o.key, title: o.title, artist: o.artist, album: o.album, cover: o.cover, duration_ms: o.duration_ms, online: o.key, source: o.source });
 
 /** A song of a decision that was shown. */
 export const routeHere = (r: { track_id?: number; title?: string; artist?: string; album?: string; cover?: string; duration_ms?: number }): New => ofListed({ id: r.track_id!, title: r.title ?? '', artist: r.artist ?? '', album: r.album, cover: r.cover, duration_ms: r.duration_ms ?? 0 });
 
-/** drift: the library at random follows the list, for songs that were not picked as a whole. */
-export function playListHere(list: string, tracks: HereListed[], trackID?: number, drift = false) {
+/** A list of the library's songs and online ones, in its order, from the row picked: a number
+ *  is a track of the library, text is the row's ref. drift: the library at random follows, for
+ *  songs that were not picked as a whole. */
+export function playListHere(list: string, tracks: HereListed[], from?: number | string, drift = false, scope: { playlistID?: string; ordered?: boolean; position?: number } = {}) {
   newIntent();
-  const seen = new Set<number>();
-  const songs = tracks.filter((x) => !seen.has(x.id) && seen.add(x.id)).map((x, n) => ({ ...ofListed(x), n }));
+  const seen = new Set<string>();
+  const listed = tracks.filter((x) => { const k = x.online && !x.id ? x.online : `t${x.id}`; return !seen.has(k) && seen.add(k); });
+  const songs = listed.map((x, n) => ({ ...ofListed(x), n }));
   if (!songs.length) throw new Error('这里面没有能放的歌');
-  const i = trackID === undefined ? (s.mode === 'shuffle' ? Math.floor(Math.random() * songs.length) : 0) : songs.findIndex((x) => x.track_id === trackID);
+  let i = 0;
+  const mode = scope.ordered ? 'order' : s.mode;
+  if (from === undefined) i = mode === 'shuffle' ? Math.floor(Math.random() * songs.length) : 0;
+  else if (typeof from === 'string') i = listed.findIndex((x) => x.ref === from);
+  else i = songs.findIndex((x) => x.track_id === from);
   if (i < 0) throw new Error('这首已不在播放列表里，刷新后再试');
-  set({ list, drift, ...(s.mode === 'shuffle' ? arrange({ songs, i }, 'shuffle') : { songs, i }) });
+  set({ list, drift, mode, playlist_id:scope.playlistID, session_ms:scope.playlistID ? Date.now() : undefined, ...(mode === 'shuffle' ? arrange({ songs, i }, 'shuffle') : { songs, i }) });
   lookAt('here');
-  start(s.i);
+  start(s.i, scope.position ?? 0);
 }
 
 /** Online songs that belong together, in their order, from one of them: nothing at random follows. */
@@ -542,13 +567,13 @@ export function playOnlineHere(list: string, found: OnlineSong[], from = 0) {
   newIntent();
   const songs = found.map((x, n) => ({ ...onlineHere(x), n }));
   if (!songs[from]) throw new Error('这里面没有能放的歌');
-  set({ list, drift: false, ...(s.mode === 'shuffle' ? arrange({ songs, i: from }, 'shuffle') : { songs, i: from }) });
+  set({ list, drift: false, playlist_id:undefined, session_ms:undefined, ...(s.mode === 'shuffle' ? arrange({ songs, i: from }, 'shuffle') : { songs, i: from }) });
   lookAt('here');
   start(s.i);
 }
 
 /** Reads the complete list when the page has only loaded a preview. */
-export async function listHere(what: Collection, trackID?: number) {
+export async function listHere(what: Collection, from?: number | string, position?: number) {
   const action = ++pendingList;
   let r;
   try {
@@ -558,7 +583,7 @@ export async function listHere(what: Collection, trackID?: number) {
     throw error;
   }
   if (action !== pendingList) return;
-  playListHere(r.list, r.songs, trackID);
+  playListHere(r.list, r.songs, from, false, {playlistID:r.listening?.remember ? r.playlist_id : undefined,ordered:r.listening?.ordered,position});
   return true;
 }
 
@@ -662,7 +687,7 @@ export function hereTransfer() {
   const stamp = intent, queue = s.songs, index = s.i, load = loadID, mode = s.mode;
   return {
     items: queue.map((item) => ({ id: item.track_id, online: item.online, title: item.title, artist: item.artist })),
-    index, mode, position_ms: Math.round(where()),
+    index, mode, drift: s.drift, list: s.list, playlist_id:s.playlist_id, session_ms:s.session_ms, position_ms: Math.round(where()),
     pauseIfCurrent: () => {
       if (intent !== stamp || loadID !== load || s.songs !== queue || s.mode !== mode || s.i !== index) return false;
       if (s.on) here.toggle();
@@ -684,7 +709,7 @@ export function correctHere(index: number, ms: number, key: string) {
 }
 
 /** The call starts in the user's click. Confirmation comes from the media element. */
-export function receiveHere(items: import('./api').TVTrack[], index: number, at: number, mode: PlayMode, signal: AbortSignal, confirmed: () => Promise<void>) {
+export function receiveHere(items: import('./api').TVTrack[], index: number, at: number, scope: QueueScope & { mode: PlayMode }, signal: AbortSignal, confirmed: () => Promise<void>) {
   if (signal.aborted) return Promise.reject(signal.reason);
   if (!items[index] || items.some((item) => !item.id && !item.online)) return Promise.reject(new Error('队列中有无法识别的曲目'));
   newIntent();
@@ -692,7 +717,7 @@ export function receiveHere(items: import('./api').TVTrack[], index: number, at:
     ...(item.online ? { key: item.online, online: item.online, title: item.title, artist: item.artist, duration_ms: item.duration_ms } : ofListed(item)),
     key: `${item.online || `t${item.id}`}@${n}`, n,
   }));
-  set({ songs, i: index, list: '', mode, drift: songs.length < 2 });
+  set({ songs, i: index, list: scope.list ?? '', mode: scope.mode, drift: scope.drift ?? false, playlist_id:scope.playlist_id, session_ms:scope.session_ms });
   const current = element();
   return new Promise<void>((resolve, reject) => {
     let firstPosition: number | undefined;

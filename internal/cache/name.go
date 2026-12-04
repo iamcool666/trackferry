@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -48,12 +47,9 @@ func clean(s string, most int) string {
 	return strings.Trim(s, " .")
 }
 
-// audioExts are the endings a kept song may carry, newest content first.
-var audioExts = []string{".mp3", ".flac", ".ogg", ".wav", ".m4a"}
-
 // freeName is a name no other file in dir has. A file of the same name and size is the same
 // song, left there when the index was lost.
-func freeName(dir string, s online.Saved, size int64, ext string, taken func(string) bool) string {
+func freeName(dir string, s online.Saved, size int64, taken func(string) bool, ext string) string {
 	base := baseName(s)
 	for i := 1; ; i++ {
 		name := base + ext
@@ -70,8 +66,8 @@ func freeName(dir string, s online.Saved, size int64, ext string, taken func(str
 	}
 }
 
-// audioExt names the extension a song's first bytes ask for; MP3 when nothing is recognised.
-func audioExt(head []byte) string {
+// sniffExt names the extension a song's first bytes ask for; MP3 when nothing is recognised.
+func sniffExt(head []byte) string {
 	if len(head) >= 4 {
 		switch string(head[:4]) {
 		case "fLaC":
@@ -90,5 +86,50 @@ func audioExt(head []byte) string {
 
 // ownName reports whether a name read from the index stays inside the folder.
 func ownName(name string) bool {
-	return name == filepath.Base(name) && len(name) > len(".mp3") && slices.Contains(audioExts, filepath.Ext(name))
+	ext := filepath.Ext(name)
+	return name == filepath.Base(name) && audioExt[ext] && len(name) > len(ext)
 }
+
+// The forms a song is kept in: its file's extension, what it is sent as, how it begins.
+var (
+	audioExt = map[string]bool{".mp3": true, ".flac": true, ".ogg": true, ".wav": true, ".m4a": true, ".aac": true}
+	formType = map[string]string{"mp3": "audio/mpeg", "flac": "audio/flac", "ogg": "audio/ogg", "wav": "audio/wav", "m4a": "audio/mp4", "aac": "audio/aac"}
+)
+
+// extOf is the extension of a file in form; one not listed is kept as what it most likely is.
+func extOf(form string) string {
+	if audioExt["."+form] {
+		return "." + form
+	}
+	return ".mp3"
+}
+
+// typeOf is what a file in form is sent as.
+func typeOf(form string) string {
+	if t := formType[form]; t != "" {
+		return t
+	}
+	return "audio/mpeg"
+}
+
+// looksLike reports whether a file beginning with head is in form, as far as its first bytes
+// tell: a platform that answers with a page is not kept as a song.
+func looksLike(head []byte, form string) bool {
+	id3 := len(head) >= 3 && string(head[:3]) == "ID3"
+	switch form {
+	case "flac":
+		return string(head[:4]) == "fLaC" || id3
+	case "ogg":
+		return string(head[:4]) == "OggS" || id3
+	case "wav":
+		return string(head[:4]) == "RIFF"
+	case "m4a":
+		return len(head) >= 8 && string(head[4:8]) == "ftyp"
+	case "aac":
+		return head[0] == 0xFF || id3
+	}
+	return head[0] == 'I' || head[0] == 0xFF // ID3 or an MP3 frame
+}
+
+// Keeps reports whether a song in form can be kept as it is: one it does not know is kept as MP3.
+func Keeps(form string) bool { return formType[form] != "" }

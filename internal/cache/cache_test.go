@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"trackferry/internal/online"
@@ -40,7 +41,7 @@ func TestKeepServeAndEvict(t *testing.T) {
 	b := audio(400 << 10)
 	put := func(id string) {
 		t.Helper()
-		if err := c.Keep(ctx, song(id), "ask"+id, from(b, int64(len(b)))); err != nil {
+		if err := c.Keep(ctx, song(id), "ask"+id, from(b, int64(len(b))), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -69,12 +70,12 @@ func TestKeepServeAndEvict(t *testing.T) {
 		t.Fatal("the wrong song went")
 	}
 	// Only complete audio is kept.
-	if c.Keep(ctx, song("4"), "x", from(b[:len(b)-1], int64(len(b)))) == nil ||
-		c.Keep(ctx, song("4"), "x", from(bytes.Repeat([]byte("<"), 400<<10), 400<<10)) == nil {
+	if c.Keep(ctx, song("4"), "x", from(b[:len(b)-1], int64(len(b))), "") == nil ||
+		c.Keep(ctx, song("4"), "x", from(bytes.Repeat([]byte("<"), 400<<10), 400<<10), "") == nil {
 		t.Fatal("kept something broken")
 	}
 	c.free = func(string) (int64, error) { return 0, nil }
-	if c.Keep(ctx, song("4"), "x", from(b, int64(len(b)))) == nil {
+	if c.Keep(ctx, song("4"), "x", from(b, int64(len(b))), "") == nil {
 		t.Fatal("filled the disk")
 	}
 	for rng, want := range map[string][3]any{
@@ -84,7 +85,7 @@ func TestKeepServeAndEvict(t *testing.T) {
 		"bytes=-5":      {206, int64(5), "bytes 409595-409599/409600"},
 		"bytes=409600-": {416, int64(0), "bytes */409600"},
 	} {
-		r, err := c.Opener(song("1"), dead)(ctx, rng)
+		r, err := c.Opener(song("1"), online.Player{}, dead)(ctx, rng)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +104,7 @@ func TestKeepServeAndEvict(t *testing.T) {
 		t.Fatal("leftover")
 	}
 	// A file that is gone is fetched again.
-	open := c.Opener(song("1"), dead)
+	open := c.Opener(song("1"), online.Player{}, dead)
 	os.Remove(c.file(keyOf(online.Save(song("1")))))
 	if _, err := open(ctx, ""); err == nil || err.Error() != "remote" || c.Find("ask1") != nil {
 		t.Fatal(err)
@@ -116,14 +117,14 @@ func TestKeepServeAndEvict(t *testing.T) {
 		t.Fatal(s)
 	}
 	c.free = func(string) (int64, error) { return keepFree, nil }
-	if c.Keep(ctx, song("full"), "x", from(b, int64(len(b)))) == nil {
+	if c.Keep(ctx, song("full"), "x", from(b, int64(len(b))), "") == nil {
 		t.Fatal("kept a song on a full disk")
 	}
 	if again, err := Open(dir, "", true, log); err != nil || again.Status().Songs != had+5 {
 		t.Fatal(err)
 	}
 	c.SetOn(false)
-	if c.Status().Songs != 0 || c.Keep(ctx, song("1"), "", dead) != nil {
+	if c.Status().Songs != 0 || c.Keep(ctx, song("1"), "", dead, "") != nil {
 		t.Fatal(c.Status())
 	}
 }
@@ -136,7 +137,7 @@ func TestKeepStoresLossless(t *testing.T) {
 	}
 	c.free = func(string) (int64, error) { return 1 << 40, nil }
 	flac := append([]byte("fLaC"), bytes.Repeat([]byte{9}, 400<<10-4)...)
-	if err := c.Keep(ctx, song("f1"), "askf1", from(flac, int64(len(flac)))); err != nil {
+	if err := c.Keep(ctx, song("f1"), "askf1", from(flac, int64(len(flac))), ""); err != nil {
 		t.Fatal(err) // a flac is audio, not a failed MP3
 	}
 	if e := c.songs[keyOf(online.Save(song("f1")))]; e == nil || !strings.HasSuffix(e.File, ".flac") {
@@ -192,7 +193,7 @@ func TestFilesAreNamedAfterTheSong(t *testing.T) {
 	}
 	for _, id := range []string{"1", "2"} { // the same song twice
 		f := online.Saved{Source: "kuwo", ID: id, Title: "晴天", Artist: "周杰伦"}.Found()
-		if err := c.Keep(ctx, f, "ask"+id, from(b, int64(len(b)))); err != nil {
+		if err := c.Keep(ctx, f, "ask"+id, from(b, int64(len(b))), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -209,7 +210,7 @@ func TestFilesAreNamedAfterTheSong(t *testing.T) {
 	}
 	has("晴天-周杰伦 (2).mp3", true)
 	has("晴天-周杰伦 (3).mp3", true)
-	r, err := c.Opener(c.Find("ask1"), dead)(ctx, "")
+	r, err := c.Opener(c.Find("ask1"), online.Player{}, dead)(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +231,7 @@ func TestClearStopsWhatIsDownloading(t *testing.T) {
 	err = c.Keep(context.Background(), song("1"), "a", func(ctx context.Context, r string) (*http.Response, error) {
 		c.Clear()
 		return get(ctx, r)
-	})
+	}, "")
 	if err != nil || c.Status().Songs != 0 {
 		t.Fatal(err, c.Status())
 	}
@@ -246,7 +247,7 @@ func TestMountKeepsItsIndexApart(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.free = func(string) (int64, error) { return 1 << 40, nil }
-		if err := c.Keep(ctx, song(id), "ask"+id, from(b, int64(len(b)))); err != nil {
+		if err := c.Keep(ctx, song(id), "ask"+id, from(b, int64(len(b))), ""); err != nil {
 			t.Fatal(err)
 		}
 		return c
@@ -269,9 +270,9 @@ func TestMountKeepsItsIndexApart(t *testing.T) {
 	}
 	// A disk that sleeps: the platform answers, for the whole play; the song stays.
 	block, real := make(chan struct{}), c.read
-	c.read = func(k, r string) (*http.Response, error) { <-block; return real(k, r) }
+	c.read = func(k pinned, r string) (*http.Response, error) { <-block; return real(k, r) }
 	calls := 0
-	open := c.Opener(song("2"), func(ctx context.Context, r string) (*http.Response, error) {
+	open := c.Opener(song("2"), online.Player{}, func(ctx context.Context, r string) (*http.Response, error) {
 		calls++
 		return from(b, int64(len(b)))(ctx, r)
 	})
@@ -309,7 +310,7 @@ func TestMemberSongsAreKeptLikeAnyOther(t *testing.T) {
 	f := song("1")
 	f.Candidate.Member = true
 	b := audio(200 << 10)
-	if err := c.Keep(context.Background(), f, "ask", from(b, int64(len(b)))); err != nil || c.Find("ask") == nil {
+	if err := c.Keep(context.Background(), f, "ask", from(b, int64(len(b))), ""); err != nil || c.Find("ask") == nil {
 		t.Fatal(err, "not kept")
 	}
 }
@@ -322,13 +323,128 @@ func TestKeepUnsaidLength(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.free = func(string) (int64, error) { return 1 << 40, nil }
-	if err := c.Keep(ctx, song("1"), "a", from(audio(400<<10), -1)); err != nil || c.Find("a") == nil {
+	if err := c.Keep(ctx, song("1"), "a", from(audio(400<<10), -1), ""); err != nil || c.Find("a") == nil {
 		t.Fatal("not kept:", err)
 	}
-	if err := c.Keep(ctx, song("2"), "b", from(audio(50<<10), -1)); !errors.Is(err, ErrTooSmall) {
+	if err := c.Keep(ctx, song("2"), "b", from(audio(50<<10), -1), ""); !errors.Is(err, ErrTooSmall) {
 		t.Fatal("kept a scrap:", err)
 	}
-	if err := c.Keep(ctx, song("3"), "c", from(bytes.Repeat([]byte("<"), 400<<10), -1)); !errors.Is(err, ErrNotMP3) {
+	if err := c.Keep(ctx, song("3"), "c", from(bytes.Repeat([]byte("<"), 400<<10), -1), ""); !errors.Is(err, ErrNotMP3) {
 		t.Fatal("kept a page:", err)
+	}
+}
+
+// A server's original file is kept as it is; a player that cannot take it has the server's MP3
+// first, and the kept file only when the server fails. Asked for MP3 later, it is kept again.
+func TestKeepTheOriginal(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	c, err := Open(dir, "", true, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.free = func(string) (int64, error) { return 1 << 40, nil }
+	flac := bytes.Repeat([]byte{7}, 400<<10)
+	copy(flac, "fLaC")
+	got := from(flac, int64(len(flac)))
+	typed := func(ctx context.Context, r string) (*http.Response, error) {
+		resp, err := got(ctx, r)
+		resp.Header.Set("Content-Type", "audio/flac; charset=binary")
+		return resp, err
+	}
+	if err := c.Keep(ctx, song("1"), "a", from(bytes.Repeat([]byte{0xFF}, 400<<10), -1), "flac"); !errors.Is(err, ErrNotForm) {
+		t.Fatal("kept an MP3 as FLAC:", err)
+	}
+	if err := c.Keep(ctx, song("1"), "a", typed, "flac"); err != nil {
+		t.Fatal(err)
+	}
+	f := c.FindKey("kuwo:1")
+	if f == nil || f.Candidate.Key != "kuwo:1" {
+		t.Fatal("saved song no longer keeps its playback identity")
+	}
+	r, err := c.Opener(f, online.Player{Browser: true, Lossless: true}, dead)(ctx, "")
+	if err != nil || r.Header.Get("Content-Type") != "audio/flac" {
+		t.Fatal(err, r.Header)
+	}
+	r.Body.Close()
+	if tech, ok := c.Tech("kuwo", "1"); !ok || tech.Format != "flac" {
+		t.Fatal(tech)
+	}
+	// A speaker that plays no lossless: the server's MP3, or the FLAC when the server is away.
+	mp3 := audio(300 << 10)
+	if r, err = c.Opener(f, online.Player{}, from(mp3, int64(len(mp3))))(ctx, ""); err != nil || r.ContentLength != int64(len(mp3)) {
+		t.Fatal(err)
+	}
+	if r, err = c.Opener(f, online.Player{}, dead)(ctx, ""); err != nil || r.Header.Get("Content-Type") != "audio/flac" {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	// Asked to keep MP3 instead, it keeps it again and lets the FLAC go — after the play half
+	// through the FLAC has read it to its end: that play stays on the same file.
+	play := c.Opener(f, online.Player{Browser: true, Lossless: true}, dead)
+	if r, err = play(ctx, "bytes=0-99"); err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if err := c.Keep(ctx, song("1"), "b", from(mp3, int64(len(mp3))), "mp3"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Status().Songs != 1 || c.Find("a") == nil || c.Find("b") == nil {
+		t.Fatal(c.Status())
+	}
+	r, err = play(ctx, "bytes=100-")
+	if err != nil || r.Header.Get("Content-Type") != "audio/flac" || r.ContentLength != int64(len(flac)-100) {
+		t.Fatal("the play went on with another file:", err, r.Header)
+	}
+	r.Body.Close()
+	flacs := func() (n int) {
+		files, _ := os.ReadDir(c.audio)
+		for _, x := range files {
+			if strings.HasSuffix(x.Name(), ".flac") {
+				n++
+			}
+		}
+		return n
+	}
+	if flacs() != 1 {
+		t.Fatal("the FLAC went while it was played")
+	}
+	c.mu.Lock()
+	for path := range c.using {
+		c.using[path] = time.Now().Add(-inUse)
+		c.retire(path)
+	}
+	c.mu.Unlock()
+	if flacs() != 0 {
+		t.Fatal("the FLAC stayed after its play")
+	}
+	// The fork keeps Ogg as it is, like FLAC: a 洛雪 song sniffed as Ogg is filed
+	// under .ogg, so Keeps("ogg") holds here where upstream says no.
+	if !Keeps("flac") || !Keeps("ogg") {
+		t.Fatal("Keeps")
+	}
+}
+
+// Asked for MP3 (to save data) while the original is kept: the server's MP3, and the kept file
+// when the server is away, but only for a player that takes it as it is.
+func TestAskedFormFallsBackOnTheKeptFile(t *testing.T) {
+	ctx := context.Background()
+	c, err := Open(t.TempDir(), "", true, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.free = func(string) (int64, error) { return 1 << 40, nil }
+	flac := bytes.Repeat([]byte{7}, 400<<10)
+	copy(flac, "fLaC")
+	if err := c.Keep(ctx, song("1"), "a", from(flac, int64(len(flac))), "flac"); err != nil {
+		t.Fatal(err)
+	}
+	f := c.Find("a")
+	r, err := c.Opener(f, online.Player{Browser: true, Format: "mp3"}, dead)(ctx, "")
+	if err != nil || r.Header.Get("Content-Type") != "audio/flac" {
+		t.Fatal("no fallback:", err)
+	}
+	r.Body.Close()
+	if _, err := c.Opener(f, online.Player{Format: "mp3"}, dead)(ctx, ""); err == nil {
+		t.Fatal("gave FLAC to a player that said MP3 only")
 	}
 }

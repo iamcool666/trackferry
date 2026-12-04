@@ -1,8 +1,8 @@
 package com.trackferry.tv
 
-import android.app.Activity
 import android.content.Context
 import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -10,7 +10,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.Player
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,7 +33,7 @@ internal object ScreenSettings {
 /** 整个应用里（曲库、搜索、播放页都算）只要在放，就让窗口保持常亮。 */
 @Composable
 internal fun KeepAwakeWhilePlaying(player: Player?) {
-    val activity = LocalContext.current as? Activity ?: return
+    val activity = LocalActivity.current ?: return
     val awake by ScreenSettings.awake.collectAsState()
     var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
     DisposableEffect(player) {

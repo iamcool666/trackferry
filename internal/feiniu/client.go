@@ -30,6 +30,8 @@ var (
 	ErrAuth      = errors.New("飞牛音乐登录已失效")
 	ErrCert      = errors.New("飞牛的证书和登录时不一样")
 	ErrNotLinked = errors.New("还没有连接飞牛音乐")
+	errHTMLReply = errors.New("这个地址返回的是网页。请核对飞牛音乐的地址和端口")
+	errForbidden = errors.New("飞牛音乐返回 HTTP 403。请检查飞牛的访问设置")
 )
 
 // APIError is a refusal reported by 飞牛音乐.
@@ -124,7 +126,10 @@ func dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	return d.DialContext(ctx, network, addr)
 }
 
-const apiPath = "/music/api/v1"
+const (
+	apiPath    = "/music/api/v1"
+	systemPath = "/sys/config"
+)
 
 func (c *client) request(ctx context.Context, method, path string, q url.Values, body any) (*http.Request, error) {
 	u := c.base + apiPath + path
@@ -204,14 +209,24 @@ func (c *client) call(ctx context.Context, method, path string, q url.Values, bo
 		return err
 	}
 	defer resp.Body.Close()
+	return readAPIResponse(resp, out)
+}
+
+func readAPIResponse(resp *http.Response, out any) error {
 	if resp.StatusCode == http.StatusUnauthorized {
 		return ErrAuth
 	}
+	if resp.StatusCode == http.StatusForbidden {
+		return errForbidden
+	}
 	if resp.StatusCode/100 == 3 {
-		return errors.New("这个地址会跳转，请填飞牛的 HTTPS 地址（默认端口 5667）")
+		return errors.New("这个地址会跳转，请填写浏览器最终打开的飞牛地址和端口")
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("飞牛音乐返回 HTTP %d", resp.StatusCode)
+	}
+	if htmlReply(resp) {
+		return errHTMLReply
 	}
 	return decode(resp.Body, out)
 }
@@ -331,11 +346,18 @@ func (c *client) login(ctx context.Context, user, password, device string) (stri
 	return out.Token, nil
 }
 
+type systemConfig struct {
+	GUID    string `json:"serverGUID"`
+	Name    string `json:"serverName"`
+	Version string `json:"serverVersion"`
+}
+
+func (s systemConfig) identified() bool {
+	return strings.TrimSpace(s.GUID) != "" || strings.TrimSpace(s.Name) != "" || strings.TrimSpace(s.Version) != ""
+}
+
 func (c *client) system(ctx context.Context) (name, version string, err error) {
-	var out struct {
-		Name    string `json:"serverName"`
-		Version string `json:"serverVersion"`
-	}
-	err = c.call(ctx, http.MethodGet, "/sys/config", nil, nil, &out)
+	var out systemConfig
+	err = c.call(ctx, http.MethodGet, systemPath, nil, nil, &out)
 	return out.Name, out.Version, err
 }

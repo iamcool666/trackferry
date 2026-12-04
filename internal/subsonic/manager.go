@@ -40,7 +40,9 @@ type Server struct {
 	Type          string `json:"type,omitempty"`
 	ServerVersion string `json:"server_version,omitempty"`
 	AddedMS       int64  `json:"added_ms"`
-	Keep          bool   `json:"keep,omitempty"` // its songs heard are kept here, as the platforms' are
+	Keep          bool   `json:"keep,omitempty"`     // its songs heard are kept here, as the platforms' are
+	KeepMP3       bool   `json:"keep_mp3,omitempty"` // kept as MP3 rather than as the original file
+	CastMP3       bool   `json:"cast_mp3,omitempty"` // use the compatibility format for casting
 }
 
 // View is a server as the pages see it: never the password.
@@ -55,10 +57,12 @@ type View struct {
 	AddedMS       int64  `json:"added_ms"`
 	Password      bool   `json:"password"` // the password itself is kept: the server takes no tokens
 	Keep          bool   `json:"keep"`     // its songs heard are kept here, as the platforms' are
+	KeepMP3       bool   `json:"keep_mp3"` // kept as MP3 rather than as the original file
+	CastMP3       bool   `json:"cast_mp3"`
 }
 
 func (s Server) view() View {
-	return View{ID: s.ID, Source: Prefix + s.ID, Name: s.Name, URL: s.URL, User: s.User, Type: s.Type, ServerVersion: s.ServerVersion, AddedMS: s.AddedMS, Password: s.Password != "", Keep: s.Keep}
+	return View{ID: s.ID, Source: Prefix + s.ID, Name: s.Name, URL: s.URL, User: s.User, Type: s.Type, ServerVersion: s.ServerVersion, AddedMS: s.AddedMS, Password: s.Password != "", Keep: s.Keep, KeepMP3: s.KeepMP3, CastMP3: s.CastMP3}
 }
 
 // Draft is what the form sends. An empty password keeps what is kept: the password or the token.
@@ -418,7 +422,7 @@ func (m *Manager) Save(ctx context.Context, id string, d Draft) (View, Report, e
 		if !ok {
 			return View{}, r, ErrNoServer
 		}
-		s.ID, s.AddedMS, s.Keep = id, list[i].AddedMS, list[i].Keep
+		s.ID, s.AddedMS, s.Keep, s.KeepMP3, s.CastMP3 = id, list[i].AddedMS, list[i].Keep, list[i].KeepMP3, list[i].CastMP3
 		list[i] = s
 	}
 	if err := m.write(list); err != nil {
@@ -476,9 +480,59 @@ func (m *Manager) Keeps(source string) bool {
 	return found && m.list[i].Keep
 }
 
+// KeepsOriginal reports whether a kept song of the server named source is kept as the file
+// the server has, rather than as MP3. The original unless people chose MP3.
+func (m *Manager) KeepsOriginal(source string) bool {
+	id, ok := strings.CutPrefix(source, Prefix)
+	if !ok {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i, found := m.find(id)
+	return found && !m.list[i].KeepMP3
+}
+
+// CastsOriginal reports whether the server's original audio is preferred for casting.
+func (m *Manager) CastsOriginal(source string) bool {
+	id, ok := strings.CutPrefix(source, Prefix)
+	if !ok {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i, found := m.find(id)
+	return found && !m.list[i].CastMP3
+}
+
+// SetAudioPrefs applies the supplied audio preferences in one write.
+func (m *Manager) SetAudioPrefs(id string, keep, keepMP3, castMP3 *bool) (View, error) {
+	return m.change(id, func(s *Server) {
+		if keep != nil {
+			s.Keep = *keep
+		}
+		if keepMP3 != nil {
+			s.KeepMP3 = *keepMP3
+		}
+		if castMP3 != nil {
+			s.CastMP3 = *castMP3
+		}
+	})
+}
+
+// SetKeepMP3 chooses how a server's songs are kept: as MP3, or as the original file. Songs kept
+// the other way are kept again the new way when next played.
+func (m *Manager) SetKeepMP3(id string, mp3 bool) (View, error) {
+	return m.change(id, func(s *Server) { s.KeepMP3 = mp3 })
+}
+
 // SetKeep turns keeping a server's songs here on or off. What was kept stays until the cache
 // lets it go.
 func (m *Manager) SetKeep(id string, on bool) (View, error) {
+	return m.change(id, func(s *Server) { s.Keep = on })
+}
+
+func (m *Manager) change(id string, f func(*Server)) (View, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i, ok := m.find(id)
@@ -486,7 +540,7 @@ func (m *Manager) SetKeep(id string, on bool) (View, error) {
 		return View{}, ErrNoServer
 	}
 	list := append([]Server(nil), m.list...)
-	list[i].Keep = on
+	f(&list[i])
 	if err := m.write(list); err != nil {
 		return View{}, err
 	}

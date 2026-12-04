@@ -47,10 +47,12 @@ type Candidate struct {
 	Restricted bool          `json:"restricted"` // members only or paid
 	Member     bool          `json:"-"`          // played by the rights of the signed-in account
 	Note       string        `json:"note,omitempty"`
-	Why        string        `json:"why,omitempty"` // not the song asked for
+	Dead       string        `json:"dead,omitempty"` // why it did not play a short while ago
+	Why        string        `json:"why,omitempty"`  // not the song asked for
 	Album      string        `json:"album,omitempty"`
 	Cover      string        `json:"cover,omitempty"` // NetCover ID of the platform's picture
 	Format     string        `json:"-"`               // the file as kept, when a Shaper says: flac, mp3, alac…
+	File       Tech          `json:"-"`               // and what more the Shaper says of that file, for showing it
 	lyric      string        // where the platform keeps the lyrics, when the search says
 }
 
@@ -174,6 +176,8 @@ type Service struct {
 	techMu  sync.Mutex
 	tech    map[string]Tech // what each played song really was
 
+	ahead ahead // songs found not to play, and the next ones got ready
+
 	// Remember keeps the songs a search showed beyond this process; Recall finds one again.
 	// Both optional: without them a song can be picked only while it is among the last shown.
 	Remember func(map[string]Saved)
@@ -200,6 +204,7 @@ func (s *Service) all() []*entry {
 // puts it in place of the one of the same name, which keeps its switch and record. A new one
 // starts switched on.
 func (s *Service) Put(src Source) {
+	defer s.forgetDead() // a server added or changed may have what did not play
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, e := range s.srcs {
@@ -247,6 +252,9 @@ func (s *Service) SetEnabled(name string, on bool) bool {
 	for _, e := range s.srcs {
 		if e.src.Name() == name {
 			e.enabled = on
+			if on {
+				defer s.forgetDead() // what it has may play now
+			}
 			return true
 		}
 	}
@@ -751,7 +759,7 @@ type Tech struct {
 const maxTech = 5000
 
 func (s *Service) noteTech(key string, t Tech) {
-	if t.Kbps == 0 {
+	if t.Kbps == 0 && (t.Format == "" || t.Format == "mp3") {
 		return
 	}
 	s.techMu.Lock()
@@ -763,6 +771,18 @@ func (s *Service) noteTech(key string, t Tech) {
 		clear(s.tech) // rebuilt as songs play; a song not played lately is probed again when asked
 	}
 	s.tech[key] = t
+}
+
+// noteForm notes which form of a song from a Shaper went out: the file as the server keeps it,
+// or the MP3 it converts to. What the song shows as follows what was sent last.
+func (s *Service) noteForm(f *Found, original bool) {
+	c := f.Candidate
+	t := Tech{Format: "mp3", Kbps: f.Stream.Kbps, SampleRate: f.Stream.SampleRate, Bits: 16}
+	if original && c.Format != "" {
+		t = c.File
+		t.Format = c.Format
+	}
+	s.noteTech(c.Source+":"+c.ID, t)
 }
 
 // TechOf is what the song last played as, when it was played since the start.
@@ -806,9 +826,15 @@ func (s *Service) tryOne(ctx context.Context, src Source, c Candidate) (Stream, 
 }
 
 func (s *Service) tryAt(ctx context.Context, src Source, c Candidate, q Quality) (Stream, error) {
-	u, err := s.address(context.WithValue(ctx, qualityKey{}, q), src, c)
+	qctx := context.WithValue(ctx, qualityKey{}, q)
+	u, err := s.address(qctx, src, c)
 	if err != nil {
 		return Stream{}, err
+	}
+	if t, ok := src.(Trusted); ok {
+		if st, ok := t.Trust(qctx, u, c); ok {
+			return st, nil
+		}
 	}
 	if unprobed(src) {
 		// The source does not vouch for its bytes, so they are read here: a stream that is
@@ -901,6 +927,13 @@ func (s *Service) plays(ctx context.Context, client *http.Client, u string) (boo
 	return AudioHead(head), nil
 }
 
+// Trusted is a platform that can vouch for an address without it being probed: a music server
+// of the user's own, which says how long its songs are. Probing its MP3 address would have it
+// convert a stretch of the song for nothing. When Trust says no, the address is probed.
+type Trusted interface {
+	Trust(ctx context.Context, u string, c Candidate) (Stream, bool)
+}
+
 // check probes an address: it must answer with audio about as long as the song.
 func (s *Service) check(ctx context.Context, c *http.Client, u string, want time.Duration) (Stream, error) {
 	body, total, ctype, err := s.fetch(ctx, c, u, 0)
@@ -976,8 +1009,33 @@ func (s *Service) fetch(ctx context.Context, c *http.Client, u string, from int6
 
 // Player is what a song is opened for. The zero Player takes MP3 only, which every player does.
 type Player struct {
-	Browser  bool // a browser: takes FLAC, WAV and AAC as they are
-	Lossless bool // a speaker that takes lossless files as they are
+	Browser  bool   // a browser: takes FLAC, WAV and AAC as they are
+	Lossless bool   // a speaker that takes lossless files as they are
+	Format   string // when set, requests exactly this representation
+	Original bool   // request the raw file, even when it is already an MP3
+}
+
+// Formats every speaker and browser takes as they are, and the lossless ones each takes when it
+// takes lossless at all. Anything else, a music server converts to MP3.
+var (
+	everywhere      = map[string]bool{"mp3": true, "m4a": true, "aac": true}
+	speakerLossless = map[string]bool{"flac": true, "wav": true}
+	browserLossless = map[string]bool{"flac": true, "wav": true}
+)
+
+// Takes reports whether p plays a file of format f (flac, mp3…) as it is.
+func (p Player) Takes(f string) bool {
+	switch {
+	case p.Format != "":
+		return f == p.Format
+	case everywhere[f]:
+		return true
+	case p.Browser:
+		return browserLossless[f]
+	case p.Lossless:
+		return speakerLossless[f]
+	}
+	return false
 }
 
 // Shaper is a platform that has a song in more than one form, like a music server that sends
@@ -1009,6 +1067,7 @@ func (s *Service) Opener(f *Found) func(ctx context.Context, rng string) (*http.
 // the best one p takes, and the next when that one is refused.
 func (s *Service) OpenerFor(f *Found, p Player) func(ctx context.Context, rng string) (*http.Response, error) {
 	var mu sync.Mutex
+	var chosen atomic.Int32
 	u := f.Stream.URL
 	var src Source
 	for _, e := range s.all() {
@@ -1018,9 +1077,7 @@ func (s *Service) OpenerFor(f *Found, p Player) func(ctx context.Context, rng st
 	}
 	forms := func(u string) []string {
 		if sh, ok := src.(Shaper); ok {
-			if all := sh.Addresses(u, f.Candidate, p); len(all) > 0 {
-				return all
-			}
+			return sh.Addresses(u, f.Candidate, p)
 		}
 		return []string{u}
 	}
@@ -1029,13 +1086,26 @@ func (s *Service) OpenerFor(f *Found, p Player) func(ctx context.Context, rng st
 			mu.Lock()
 			cur := u
 			mu.Unlock()
-			var err error
-			for _, addr := range forms(cur) {
+			err := ErrNoAudio
+			all := forms(cur)
+			for i, addr := range all {
+				index := int32(i + 1)
+				if prior := chosen.Load(); prior != 0 && prior != index {
+					continue
+				}
 				var resp *http.Response
 				// The source's own client when it has one: a server on this network is
 				// reached by its own client, which also keeps its password out of the
 				// redirect the platform is sent to.
 				if resp, err = s.open(s.fetcher(src), ctx, addr, rng); err == nil {
+					if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable && !chosen.CompareAndSwap(0, index) && chosen.Load() != index {
+						resp.Body.Close()
+						err = ErrNoAudio
+						continue
+					}
+					if _, shaped := src.(Shaper); shaped && (rng == "" || strings.HasPrefix(rng, "bytes=0-")) { // the start of a play, not a seek
+						s.noteForm(f, p.Original || p.Format != "" && p.Format != "mp3" || i < len(all)-1)
+					}
 					return resp, nil
 				}
 				if ctx.Err() != nil {
@@ -1405,7 +1475,8 @@ func (s *Service) Search(ctx context.Context, q string) ([]Candidate, []Outcome)
 }
 
 func savedOf(c Candidate) Saved {
-	return Saved{Source: c.Source, ID: c.ID, Ref: c.ref, Title: c.Title, Artist: c.Artist, ListedMS: c.Duration.Milliseconds(), Album: c.Album, Cover: c.Cover, Lyric: c.lyric}
+	f := Found{Candidate: c}
+	return Save(&f)
 }
 
 // Song is a song a search or list showed, by its key: among the last shown, or remembered.
@@ -1442,16 +1513,22 @@ var ErrGone = errors.New("找不到这首在线歌了，请重新搜索")
 
 // Take gets a song ready that Search has shown. The error is for people.
 func (s *Service) Take(ctx context.Context, key string) (*Found, error) {
+	f, _, err := s.take(ctx, key)
+	return f, err
+}
+
+// take is Take with what each platform said of a song looked for by name.
+func (s *Service) take(ctx context.Context, key string) (*Found, []Outcome, error) {
 	if title, artist, ok := ByName(key); ok {
-		f, _ := s.Find(ctx, []Reading{{Title: title, Artist: artist}}, strings.TrimSpace(title+" "+artist))
+		f, outs := s.Find(ctx, []Reading{{Title: title, Artist: artist}}, strings.TrimSpace(title+" "+artist))
 		if f == nil {
-			return nil, errors.New("在线没找到《" + title + "》")
+			return nil, outs, errors.New("在线没找到《" + title + "》")
 		}
-		return f, nil
+		return f, outs, nil
 	}
 	c, ok := s.candidate(key)
 	if !ok {
-		return nil, ErrGone
+		return nil, nil, ErrGone
 	}
 	for _, e := range s.all() {
 		if e.src.Name() != c.Source {
@@ -1461,18 +1538,85 @@ func (s *Service) Take(ctx context.Context, key string) (*Found, error) {
 		on := e.enabled
 		s.mu.Unlock()
 		if !on {
-			return nil, errors.New("这个音源关着")
+			return nil, nil, ErrSourceOff
 		}
 		ctx, cancel := context.WithTimeout(ctx, 2*totalBudget)
 		defer cancel()
 		st, err := s.resolveOne(ctx, e.src, c)
 		if err != nil {
 			s.log.Warn("音源　点的歌放不了", "音源", c.Source, "原因", reason(err))
-			return nil, errors.New(describe(err))
+			return nil, nil, takeError{describe(err), err}
 		}
-		return &Found{Candidate: c, Stream: st, Unprobed: unprobed(e.src)}, nil
+		return &Found{Candidate: c, Stream: st, Unprobed: unprobed(e.src)}, nil, nil
 	}
-	return nil, ErrGone
+	return nil, nil, ErrGone
+}
+
+// TakeOr is Take for a song a list holds or a page showed: when its own copy cannot be had — its
+// platform switched off, a song for members, one no longer known — the same title and singer
+// is looked for on the platforms switched on. title and artist name it when it is not known.
+//
+// A song found not to play a short while ago fails at once with ErrUnplayable (unless ctx is
+// Fresh), and one got ready ahead of time is used as it is. Once it is had, or not, the song a
+// list plays after it is got ready in the background.
+func (s *Service) TakeOr(ctx context.Context, key, title, artist string) (*Found, error) {
+	return s.takeOr(ctx, key, title, artist, true)
+}
+
+func (s *Service) takeOr(ctx context.Context, key, title, artist string, now bool) (*Found, error) {
+	if c, ok := s.candidate(key); ok {
+		title, artist = c.Title, c.Artist
+	}
+	if now {
+		defer s.Ahead(key)
+	}
+	if !fresh(ctx) {
+		if why, dead := s.Dead(key, title, artist); dead {
+			return nil, deadError{why}
+		}
+	}
+	if now {
+		if f := s.readyOne(key); f != nil {
+			return f, nil
+		}
+	}
+	f, outs, err := s.take(ctx, key)
+	if err == nil {
+		s.clearDead(key, title, artist)
+		return f, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err
+	}
+	if _, _, byName := ByName(key); byName {
+		if settled(outs) {
+			s.markDead(key, "", "", err.Error())
+			return nil, deadError{err.Error()}
+		}
+		return nil, err
+	}
+	if strings.TrimSpace(title) == "" {
+		if definite(err) && !errors.Is(err, ErrGone) {
+			s.markDead(key, "", "", err.Error())
+			return nil, deadError{err.Error()}
+		}
+		return nil, err
+	}
+	g, outs := s.Find(ctx, []Reading{{Title: title, Artist: artist}}, strings.TrimSpace(title+" "+artist))
+	if g == nil {
+		if definite(err) && settled(outs) && ctx.Err() == nil {
+			why := err.Error() + "，别家也没有"
+			if errors.Is(err, ErrGone) || errors.Is(err, ErrSourceOff) {
+				why = "在线没找到能放的《" + title + "》"
+			}
+			s.markDead(key, title, artist, why)
+			return nil, deadError{why}
+		}
+		return nil, err
+	}
+	s.clearDead(key, title, artist)
+	s.log.Info("音源　换了一家放", "歌名", title, "原来", key, "换成", g.Candidate.Key)
+	return g, nil
 }
 
 // HTTPClient is a source that needs its own client: one on this network must reach a private

@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -54,6 +55,9 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal enum class TvSearchSource(val label: String) { Library("曲库"), Online("在线音源") }
@@ -67,56 +71,37 @@ internal class TvSearchState {
     var results by mutableStateOf(SearchResults(emptyList()))
     var recent by mutableStateOf(emptyList<TvSearchRequest>())
     var focused by mutableStateOf(0)
-    /** 在线结果里点开的一位歌手或一张专辑。 */
-    var group by mutableStateOf<OnlineGroup?>(null)
+    /** 在线搜到的歌手、专辑：和网页一样直接问平台要，一页 20 个往后翻，不再从搜到的歌里凑。 */
+    val artistsOnline = OnlineShelves("artist")
+    val albumsOnline = OnlineShelves("album")
 
     /** 从别处（榜单上放不了的歌）带着歌名过来，直接到在线源里找。 */
     fun lookOnline(text: String) {
         val term = text.trim().take(100)
         if (term.isEmpty()) return
-        query = term; source = TvSearchSource.Online; focused = 0; group = null; loaded = null
+        query = term; source = TvSearchSource.Online; focused = 0; loaded = null
         request = TvSearchRequest(term, TvSearchSource.Online)
     }
 }
 
-/** 在线搜到的一位歌手或一张专辑：同名的歌只留一份（能放的优先），按平台给的先后。 */
-internal data class OnlineGroup(val id: String, val artist: Boolean, val name: String, val lead: String, val cover: String, val songs: List<NasTrack>) {
-    val free: List<NasTrack> get() = songs.filter { !it.restricted }
-    /** 放给自己听时的说法，和网页一样。 */
-    val title: String get() = if (artist) "${name}的歌" else "专辑「$name」"
-}
+/** 在线搜到的歌手或专辑，一页页往后加；同一张（同名同主唱）只留先到的那份，和网页一样。 */
+internal class OnlineShelves(val kind: String) {
+    var items by mutableStateOf(emptyList<OnlineShelf>())
+    var total by mutableStateOf(0)
+    var more by mutableStateOf(false)
+    var busy by mutableStateOf(false)
+    var page = 0
 
-private fun String.squeezed() = lowercase().filterNot(Char::isWhitespace)
-private fun holds(text: String, key: String): Boolean {
-    val t = text.squeezed()
-    return t.isNotEmpty() && key.trim().split(Regex("\\s+")).all { t.contains(it.squeezed()) }
-}
+    fun reset() { items = emptyList(); total = 0; more = false; busy = false; page = 0 }
 
-/**
- * 和网页搜索页的 gather 一样：按署名里的每一位歌手（或专辑 + 主唱）分组，
- * 去掉一首都放不了的组，能放的多的排前面，一样多的按出现先后。
- */
-internal fun gatherOnline(songs: List<NasTrack>, key: String, byArtist: Boolean): List<OnlineGroup> {
-    class Pile(val id: String, val name: String, val lead: String) {
-        var cover = ""; val songs = mutableListOf<NasTrack>(); val seen = HashMap<String, Int>()
+    fun add(p: OnlinePage) {
+        fun key(x: OnlineShelf) = "${x.name}\u0000${singers(x.artist).firstOrNull().orEmpty()}".lowercase().filterNot(Char::isWhitespace)
+        val seen = items.flatMap { listOf(it.list, key(it)) }.toHashSet()
+        items = items + p.items.filter { it.list !in seen && key(it) !in seen }
+        if (p.page <= 1) total = p.total
+        page = p.page
+        more = p.more
     }
-    val piles = LinkedHashMap<String, Pile>()
-    for (x in songs) {
-        val lead = singers(x.artist).firstOrNull().orEmpty()
-        val under = if (byArtist) singers(x.artist).filter { holds(it, key) }
-            else if (x.album.isNotBlank() && holds(x.album, key)) listOf(x.album) else emptyList()
-        for (name in under) {
-            val id = if (byArtist) name.squeezed() else "${name.squeezed()}\u0000${lead.squeezed()}"
-            val g = piles.getOrPut(id) { Pile(id, name, if (byArtist) "" else lead) }
-            val at = g.seen[x.title.squeezed()]
-            if (at == null) { g.seen[x.title.squeezed()] = g.songs.size; g.songs += x }
-            else if (g.songs[at].restricted && !x.restricted) g.songs[at] = x
-            if (g.cover.isEmpty()) g.cover = x.cover
-        }
-    }
-    return piles.values.map { OnlineGroup(it.id, byArtist, it.name, it.lead, it.cover, it.songs.toList()) }
-        .filter { it.free.isNotEmpty() }
-        .sortedByDescending { it.free.size }
 }
 
 @Composable
@@ -130,6 +115,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
     val resultFocus = remember { FocusRequester() }
     val inputFocus = remember { FocusRequester() }
     val grid = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
     val request = state.request
     val result = state.results.takeIf { state.loaded == request && request != null }
     val results = result?.tracks.orEmpty()
@@ -140,7 +126,6 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
         state.query = term
         state.source = source
         state.focused = 0
-        state.group = null
         state.loaded = null
         state.request = TvSearchRequest(term, source)
         retry++
@@ -150,7 +135,6 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
         state.request = null
         state.loaded = null
         state.focused = 0
-        state.group = null
         error = ""
         busy = false
         runCatching { inputFocus.requestFocus() }
@@ -164,7 +148,20 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
         busy = true
         error = ""
         try {
-            val matches = withContext(Dispatchers.IO) { nas.search(request.text, request.source == TvSearchSource.Online) }
+            val online = request.source == TvSearchSource.Online
+            state.artistsOnline.reset()
+            state.albumsOnline.reset()
+            val matches = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    // 歌、歌手、专辑一起问；歌手、专辑没回应只是少了那一排，不算搜失败
+                    val artists = async { if (online) runCatching { nas.onlineShelves("artist", request.text) }.getOrNull() else null }
+                    val albums = async { if (online) runCatching { nas.onlineShelves("album", request.text) }.getOrNull() else null }
+                    val songs = nas.search(request.text, online)
+                    artists.await()?.let(state.artistsOnline::add)
+                    albums.await()?.let(state.albumsOnline::add)
+                    songs
+                }
+            }
             state.results = matches
             state.loaded = request
             state.recent = (listOf(request) + state.recent.filterNot { it == request }).take(6)
@@ -179,19 +176,25 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
     }
     val artists = collections.filter { it.source == "artist" }
     val albums = collections.filter { it.source == "album" }
-    // 在线结果也像曲库那样，先列搜到的歌手和专辑
-    val singersOnline = remember(request, results) {
-        if (request?.source != TvSearchSource.Online) emptyList() else gatherOnline(results, request.text, byArtist = true)
+    // 在线那边也先列歌手和专辑，点开和曲库的一样是一张歌单
+    val singersOnline = state.artistsOnline.items.takeIf { request?.source == TvSearchSource.Online }.orEmpty()
+    val albumsOnline = state.albumsOnline.items.takeIf { request?.source == TvSearchSource.Online }.orEmpty()
+    fun more(shelves: OnlineShelves) {
+        val r = request ?: return
+        if (shelves.busy || !shelves.more) return
+        shelves.busy = true
+        scope.launch {
+            try { shelves.add(withContext(Dispatchers.IO) { nas.onlineShelves(shelves.kind, r.text, shelves.page + 1) }) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (e is TvHttpError && e.status == 401) revoked() else shelves.more = false }
+            finally { shelves.busy = false }
+        }
     }
-    val albumsOnline = remember(request, results) {
-        if (request?.source != TvSearchSource.Online) emptyList() else gatherOnline(results, request.text, byArtist = false)
-    }
-    val group = state.group
     // Songs come after the full-width rows (a heading and a row for each kind, and the songs heading).
     val lead = (if (artists.isNotEmpty() || singersOnline.isNotEmpty()) 2 else 0) + (if (albums.isNotEmpty() || albumsOnline.isNotEmpty()) 2 else 0) + 1
     val landing = remember(request, retry, results) { state.focused.coerceIn(0, (results.size - 1).coerceAtLeast(0)) }
-    LaunchedEffect(request, retry, results, group) {
-        if (group != null || results.getOrNull(landing) == null) return@LaunchedEffect
+    LaunchedEffect(request, retry, results) {
+        if (results.getOrNull(landing) == null) return@LaunchedEffect
         grid.scrollToItem(if (landing == 0) 0 else lead + landing)
         withFrameNanos {}
         runCatching { resultFocus.requestFocus() }
@@ -227,27 +230,23 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                 TvButton("再搜一次", primary = true) { submit(request.text, request.source) }
             }
             busy || result == null -> Text("正在${if (request.source == TvSearchSource.Online) "在线源" else "曲库"}里找「${request.text}」…", color = Muted, fontSize = 16.sp)
-            results.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            results.isEmpty() && singersOnline.isEmpty() && albumsOnline.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (request.source == TvSearchSource.Library) "曲库里没有找到「${request.text}」" else "在线源也没有找到「${request.text}」", color = Ink, fontSize = 20.sp)
                 if (request.source == TvSearchSource.Library) TvButton("去在线源找", primary = true) { submit(request.text, TvSearchSource.Online) }
             }
-            group != null -> OnlineGroupView(nas, group, short, back = { state.group = null }) { songs, i -> playInOrder(songs, i) }
             else -> LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(), state = grid,
                 contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (singersOnline.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { SearchHeading("歌手", "按顺序放这位歌手搜到的歌") }
+                for (shelves in listOf(state.artistsOnline, state.albumsOnline)) {
+                    val shown = if (shelves.kind == "artist") singersOnline else albumsOnline
+                    if (shown.isEmpty()) continue
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            items(singersOnline, key = { "oa/${it.id}" }) { OnlineGroupCard(nas, it, short) { state.group = it } }
-                        }
+                        SearchHeading(if (shelves.kind == "artist") "歌手" else "专辑", if (shelves.total > 0) "共 ${shelves.total} ${if (shelves.kind == "artist") "位" else "张"}，往右翻到底接着加载" else "")
                     }
-                }
-                if (albumsOnline.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { SearchHeading("专辑") }
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            items(albumsOnline, key = { "ob/${it.id}" }) { OnlineGroupCard(nas, it, short) { state.group = it } }
+                            items(shown, key = { "o/${it.list}" }) { OnlineShelfCard(nas, it, short) { open(it.collection) } }
+                            if (shelves.more) item(key = "o/${shelves.kind}/more") { MoreCard(short, shelves.busy) { more(shelves) } }
                         }
                     }
                 }
@@ -370,7 +369,7 @@ private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, o
                 ResultArtwork(nas, track, Modifier.size(36.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(track.title, color = Ink.copy(alpha = if (track.restricted) .68f else 1f), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(listOf(track.artist.ifBlank { "没有歌手信息" }, track.album, tvSourceName(track.source), if (track.restricted) "要会员" else track.note)
+                    Text(listOf(track.artist.ifBlank { "没有歌手信息" }, track.album, tvSourceName(track.source), if (track.dead.isNotEmpty()) "放不了" else if (track.restricted) "要会员" else track.note)
                         .filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 12.sp)
@@ -381,62 +380,42 @@ private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, o
     }
 }
 
-/** 在线搜到的歌手、专辑卡片：样子和曲库的歌手卡一样，下面写「歌手 N 首」或「专辑 歌手 N 首」。 */
+/** 在线搜到的歌手、专辑卡片：样子和曲库的一样，下面写出自哪家、几首、哪年。 */
 @Composable
-private fun OnlineGroupCard(nas: NasConnection, group: OnlineGroup, short: Boolean, open: () -> Unit) {
-    val bitmap = rememberArtwork(nas, group.cover)
+private fun OnlineShelfCard(nas: NasConnection, shelf: OnlineShelf, short: Boolean, open: () -> Unit) {
+    val bitmap = rememberArtwork(nas, shelf.cover)
     var focused by remember { mutableStateOf(false) }
     val side = if (short) 84.dp else 112.dp
+    val artist = shelf.kind == "artist"
     Surface(onClick = open, modifier = Modifier.width(side + 12.dp).onFocusChanged { focused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = .99f)) {
         Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            val shape = if (group.artist) CircleShape else RoundedCornerShape(10.dp)
+            val shape = if (artist) CircleShape else RoundedCornerShape(10.dp)
             Box(Modifier.size(side).clip(shape).border(if (focused) 2.dp else 1.dp, if (focused) StageGlass else SolidColor(Color(0x22FFFFFF)), shape)) {
-                FerryCover(group.name, bitmap, Modifier.fillMaxSize(), radius = 0)
+                FerryCover(shelf.name, bitmap, Modifier.fillMaxSize(), radius = 0)
             }
-            Text(group.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (group.artist) "歌手  ${group.free.size} 首" else listOf("专辑", group.lead, "${group.free.size} 首").filter { it.isNotBlank() }.joinToString("  "),
+            Text(shelf.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!artist && shelf.artist.isNotBlank()) Text(shelf.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val year = if (shelf.released > 0) java.util.Calendar.getInstance().apply { timeInMillis = shelf.released }.get(java.util.Calendar.YEAR).toString() else ""
+            Text(listOf(tvSourceName(shelf.source), if (shelf.songs > 0) "${shelf.songs} 首" else "", if (artist) "" else year).filter { it.isNotBlank() }.joinToString("  "),
                 color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
-/**
- * 点开的一位歌手或一张专辑：能放的在前、要会员的在后。放哪首都从那首起按这里的顺序往下放，
- * 不当随手点的一首去接随机。
- */
+/** 一排最后的「加载更多」：按下接着要下一页，和网页的加载更多一样。 */
 @Composable
-private fun OnlineGroupView(nas: NasConnection, group: OnlineGroup, short: Boolean, back: () -> Unit, play: (List<NasTrack>, Int) -> Unit) {
-    val free = group.free
-    val shown = remember(group) { free + group.songs.filter { it.restricted } }
-    val first = remember { FocusRequester() }
-    val bitmap = rememberArtwork(nas, group.cover)
-    LaunchedEffect(group) {
-        withFrameNanos {}
-        runCatching { first.requestFocus() }
-    }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (short) 6.dp else 10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            val shape = if (group.artist) CircleShape else RoundedCornerShape(10.dp)
-            Box(Modifier.size(if (short) 56.dp else 76.dp).clip(shape)) { FerryCover(group.name, bitmap, Modifier.fillMaxSize(), radius = 0) }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(group.name, color = Ink, fontSize = if (short) 22.sp else 28.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val locked = group.songs.size - free.size
-                Text(listOf(if (group.artist) "歌手" else "专辑", group.lead, "能放 ${free.size} 首", if (locked > 0) "要会员 $locked 首" else "")
-                    .filter { it.isNotBlank() }.joinToString("  ·  "), color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            TvButton("返回搜索", onClick = back)
-            TvButton("按顺序播放", primary = true) { play(free, 0) }
-        }
-        LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(),
-            contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            itemsIndexed(shown, key = { index, track -> "${track.online}/$index" }) { index, track ->
-                SearchHit(nas, track, if (index == 0) Modifier.focusRequester(first) else Modifier) {
-                    if (!track.restricted) play(free, free.indexOf(track).coerceAtLeast(0))
-                }
+private fun MoreCard(short: Boolean, busy: Boolean, load: () -> Unit) {
+    val side = if (short) 84.dp else 112.dp
+    Surface(onClick = load, modifier = Modifier.width(side + 12.dp),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = .99f)) {
+        Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(side).clip(RoundedCornerShape(10.dp)).border(1.dp, SolidColor(Color(0x22FFFFFF)), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                Text(if (busy) "正在加载…" else "加载更多", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
         }
     }

@@ -212,12 +212,18 @@ func TestHandoffDoesNotPauseReplacedOrNativePlayback(t *testing.T) {
 
 func TestTakeoverMutesStopsPlaysConfirmsAndRestores(t *testing.T) {
 	e, sp, st := setup(t)
-	run, err := e.Run(context.Background(), req(sp))
+	var events []PlaybackEvent
+	request := req(sp)
+	request.PlaybackEvent = func(event PlaybackEvent) { events = append(events, event) }
+	run, err := e.Run(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if run.Outcome != store.OutcomeConfirmed {
 		t.Fatalf("outcome %s %s: %s", run.Outcome, run.Detail, steps(run))
+	}
+	if len(events) < 1 || events[0] != PlaybackConfirmed {
+		t.Fatalf("playback events = %v", events)
 	}
 	if got := steps(run); got != "status,mute,stop1,stop2,play,fetched,confirmed,restore" {
 		t.Fatalf("steps %s", got)
@@ -263,9 +269,15 @@ func TestTakeoverGivesUpWhenXiaoAIKeepsWinning(t *testing.T) {
 func TestTakeoverPlayRefusedStillRestoresVolume(t *testing.T) {
 	e, sp, _ := setup(t)
 	sp.playErr = &xiaomi.DeviceError{Code: 3}
-	run, _ := e.Run(context.Background(), req(sp))
+	var events []PlaybackEvent
+	request := req(sp)
+	request.PlaybackEvent = func(event PlaybackEvent) { events = append(events, event) }
+	run, _ := e.Run(context.Background(), request)
 	if run.Outcome != store.OutcomeFailed || !strings.Contains(run.Detail, "音箱拒绝") || sp.volume != 40 {
 		t.Fatalf("%s %q volume %d", run.Outcome, run.Detail, sp.volume)
+	}
+	if len(events) != 1 || events[0] != PlaybackFailed {
+		t.Fatalf("playback events = %v", events)
 	}
 }
 
@@ -337,12 +349,17 @@ func TestStopsTheRepeatOnceTheTrackEnds(t *testing.T) {
 	e, sp, _ := setup(t)
 	r := req(sp)
 	r.Track.Duration = 50 * time.Millisecond
+	var events []PlaybackEvent
+	r.PlaybackEvent = func(event PlaybackEvent) { events = append(events, event) }
 	run, _ := e.Run(context.Background(), r)
 	if run.Outcome != store.OutcomeConfirmed || !strings.HasSuffix(steps(run), "restore,ended") {
 		t.Fatalf("%s: %s", run.Outcome, steps(run))
 	}
 	if sp.playing != "" || !run.Steps[len(run.Steps)-1].OK {
 		t.Fatalf("still playing %q", sp.playing)
+	}
+	if len(events) != 2 || events[0] != PlaybackConfirmed || events[1] != PlaybackFinished {
+		t.Fatalf("playback events = %v", events)
 	}
 }
 

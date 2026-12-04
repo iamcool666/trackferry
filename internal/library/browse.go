@@ -174,12 +174,17 @@ func (l *Library) Shelf() Shelf {
 		s.Favorites = append(s.Favorites, fav[i])
 	}
 	// Songs to come across: originals with a cover, one per singer.
+	blocked := l.randomBlocked(x)
 	seen := map[string]bool{}
 	for range 400 {
 		if len(all) == 12 || len(x.rows) == 0 {
 			break
 		}
-		t := x.rows[rand.IntN(len(x.rows))]
+		i := rand.IntN(len(x.rows))
+		if blocked[i] {
+			continue
+		}
+		t := x.rows[i]
 		if k := names.Norm(t.Artist); t.Cover != "" && k != "" && !seen[k] && names.VersionPenalty(t.Title, "") == 0 {
 			seen[k] = true
 			all = append(all, t)
@@ -261,6 +266,7 @@ func (l *Library) SetFavorite(ctx context.Context, id int64, on bool) (store.Tra
 // TVBrowse samples the catalog. The same day and batch reproduce the same shelf.
 func (l *Library) TVBrowse(day time.Time, batch uint64) ([]store.TrackRow, []Album, []Artist) {
 	x := l.index()
+	blocked := l.randomBlocked(x)
 	seed := uint64(day.Year()*10000 + int(day.Month())*100 + day.Day())
 	draw := rand.New(rand.NewPCG(seed, batch))
 	all := draw.Perm(len(x.rows))
@@ -268,6 +274,9 @@ func (l *Library) TVBrowse(day time.Time, batch uint64) ([]store.TrackRow, []Alb
 	seen := make(map[string]bool)
 	used := make(map[int]bool)
 	for _, i := range all {
+		if blocked[i] {
+			continue
+		}
 		t := x.rows[i]
 		artist := names.Norm(t.Artist)
 		if artist == "" || seen[artist] || names.VersionPenalty(t.Title, "") > 0 {
@@ -283,7 +292,7 @@ func (l *Library) TVBrowse(day time.Time, batch uint64) ([]store.TrackRow, []Alb
 		if len(recommended) == 12 {
 			break
 		}
-		if !used[i] {
+		if !used[i] && !blocked[i] {
 			recommended = append(recommended, x.rows[i])
 		}
 	}
@@ -394,21 +403,11 @@ func (l *Library) ArtistTracks(name string, limit int) []store.TrackRow {
 	return out[:min(limit, len(out))]
 }
 
-// RandomIDs draws songs to come after one that ended: those of 飞牛音乐 if there are any.
+// RandomIDs draws music from the first source with eligible songs.
 func (l *Library) RandomIDs(n int) []int64 {
 	x := l.index()
-	var remote, all []int
-	for i, t := range x.rows {
-		all = append(all, i)
-		if t.GUID != "" {
-			remote = append(remote, i)
-		}
-	}
-	if len(remote) > 0 {
-		all = remote
-	}
 	out := []int64{}
-	for _, i := range x.ordinary(all) {
+	for _, i := range x.ordinary(l.randomMusic(x)) {
 		out = append(out, x.rows[i].ID)
 	}
 	rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
@@ -418,7 +417,14 @@ func (l *Library) RandomIDs(n int) []int64 {
 // RandomFavoriteIDs draws songs of the favourites to come after one that ended, or of the whole
 // library when nothing is a favourite.
 func (l *Library) RandomFavoriteIDs(n int) []int64 {
-	out := l.FavoriteIDs()
+	x := l.index()
+	blocked := l.randomBlocked(x)
+	var out []int64
+	for i, t := range x.rows {
+		if t.Favorite && !blocked[i] {
+			out = append(out, t.ID)
+		}
+	}
 	if len(out) == 0 {
 		return l.RandomIDs(n)
 	}

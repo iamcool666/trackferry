@@ -45,6 +45,7 @@ export function takeOff<T extends Slot>({ songs, i }: List<T>, key: string): Lis
 export function step(count: number, i: number, dir: 1 | -1, mode: PlayMode, by: boolean): number | null {
   if (!count) return null;
   if (!by && mode === 'one') return i;
+  if (mode === 'order') return i + dir >= 0 && i + dir < count ? i + dir : null;
   if (count === 1) return by ? 0 : null;
   return (i + dir + count) % count;
 }

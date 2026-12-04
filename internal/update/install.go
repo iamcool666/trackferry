@@ -90,6 +90,9 @@ type Record struct {
 	FailedVersion string `json:"failed_version,omitempty"`
 	// Previous is the installed version that ran before this one, kept until this one is confirmed.
 	Previous *Record `json:"previous,omitempty"`
+	// Early: installed ahead of the system package. The package's start script keeps such a
+	// record and drops any other, so the package manager stays in charge otherwise.
+	Early bool `json:"early,omitempty"`
 }
 
 // Dir is the update folder of a data directory.
@@ -300,6 +303,43 @@ func tryVersion(ctx context.Context, path string) (string, error) {
 	return string(out), err
 }
 
+// ErrPackaged: a system package installs its updates, unless early updates are on.
+var ErrPackaged = errors.New("这个版本由应用中心更新；要在这里抢先更新，先打开「抢先更新」")
+
+// earlyFile, in the update folder, is there while early updates are on.
+const earlyFile = "early"
+
+// EarlyOn reports whether the owner of a packaged build chose to install updates here, ahead
+// of the package manager.
+func EarlyOn(data string) bool {
+	_, err := os.Stat(filepath.Join(Dir(data), earlyFile))
+	return err == nil
+}
+
+// SetEarly switches early updates on or off for a packaged build. Off only stops what is to
+// come: a version installed early runs on until the package manager brings that one or a newer.
+func (c *Checker) SetEarly(on bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.Packaged || c.Installer == nil {
+		return errors.New("只有应用中心装的版本有这个开关")
+	}
+	if c.installing {
+		return errors.New("正在安装，装完再改")
+	}
+	dir := Dir(c.Installer.Data)
+	if !on {
+		if err := os.Remove(filepath.Join(dir, earlyFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, earlyFile), []byte("在设置页打开了抢先更新；删掉这个文件等于关掉\n"), 0o644)
+}
+
 // ErrNothing means there is no newer version to install, or one is being installed already.
 var ErrNothing = errors.New("没有可以安装的新版本，或者正在安装")
 
@@ -311,6 +351,9 @@ func (c *Checker) Install(ctx context.Context) error {
 	v, ok := parse(c.st.Latest)
 	if c.Installer == nil || !ok || !c.st.Newer || c.installing {
 		return ErrNothing
+	}
+	if c.Packaged && !EarlyOn(c.Installer.Data) {
+		return ErrPackaged
 	}
 	c.installing = true
 	c.st.Install = &Progress{Phase: "download"}
@@ -372,7 +415,7 @@ func (c *Checker) install(ctx context.Context, version string) error {
 		return err
 	}
 	c.progress(func(p *Progress) { p.Phase = "check" })
-	r := Record{Version: version, Signature: strings.TrimSpace(sig)}
+	r := Record{Version: version, Signature: strings.TrimSpace(sig), Early: c.Packaged}
 	if err := verify(version, runtime.GOARCH, hex.EncodeToString(h.Sum(nil)), r.Signature); err != nil {
 		return err
 	}

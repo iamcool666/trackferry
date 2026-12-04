@@ -63,7 +63,10 @@ type Route struct {
 	Platform     string   `json:"platform,omitempty"`
 	PlatformName string   `json:"platform_name,omitempty"`
 	DurationMS   int64    `json:"duration_ms,omitempty"`
-	List         string   `json:"list,omitempty"`   // the list that plays on after it
+	List         string   `json:"list,omitempty"` // the list that plays on after it
+	PlaylistID   string   `json:"playlist_id,omitempty"`
+	Ordered      bool     `json:"ordered,omitempty"`
+	PositionMS   int64    `json:"position_ms,omitempty"`
 	Others       []string `json:"others,omitempty"` // other singers of the same title in the library
 	Basis        []Fact   `json:"basis,omitempty"`
 	Layers       []Layer  `json:"layers"`
@@ -102,6 +105,8 @@ type Router struct {
 	Online  *online.Service // nil: no online layer
 	// Cached returns the song kept from the last time this was asked; optional.
 	Cached func(asked string) *online.Found
+	// CachedKey returns the retained copy of an explicitly selected online song.
+	CachedKey func(key string) *online.Found
 	// Lists keeps the favourites and playlists; optional.
 	Lists *lists.Service
 	Log   *slog.Logger

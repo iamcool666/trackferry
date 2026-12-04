@@ -21,7 +21,8 @@ import (
 
 type sources map[string]bool
 
-func (s sources) Enabled(n string) bool { return s[n] }
+func (s sources) Enabled(n string) bool                      { return s[n] }
+func (s sources) Dead(string, string, string) (string, bool) { return "", false }
 func (s sources) Order() []string {
 	var out []string
 	for _, n := range []string{"kugou", "kuwo", "netease"} {
@@ -57,6 +58,53 @@ func service(t *testing.T, on sources) *Service {
 		t.Fatal(err)
 	}
 	return s
+}
+
+type playlistLibrary struct {
+	library.Server
+	kind string
+}
+
+func (s playlistLibrary) Kind() string   { return s.kind }
+func (s playlistLibrary) Name() string   { return s.kind }
+func (s playlistLibrary) Prefix() string { return s.kind + ":" }
+func (s playlistLibrary) Linked() bool   { return true }
+func (s playlistLibrary) Ready() bool    { return true }
+
+func (s playlistLibrary) Playlists(context.Context) ([]library.RemoteList, error) {
+	return []library.RemoteList{{GUID: "same", Name: s.kind + " playlist"}}, nil
+}
+
+func (s playlistLibrary) PlaylistSongs(context.Context, string) ([]library.RemoteSong, error) {
+	return nil, nil
+}
+
+func TestBrowsePlaylistsBySource(t *testing.T) {
+	ctx := context.Background()
+	s := service(t, nil)
+	s.Lib.Servers = []library.Server{playlistLibrary{kind: library.KindFeiniu}, playlistLibrary{kind: library.KindJellyfin}}
+	if err := s.St.SetSetting(ctx, library.SettingOrder, "feiniu,jellyfin"); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"feiniu", "jellyfin"} {
+		got, err := s.BrowsePlaylists(ctx, source)
+		if err != nil || len(got) != 1 || got[0].ID != source+"~same" {
+			t.Fatalf("%s: %+v, %v", source, got, err)
+		}
+		list, _, err := s.Playlist(ctx, got[0].ID)
+		if err != nil || list.From != source {
+			t.Fatalf("selected %s, got %+v, %v", source, list, err)
+		}
+	}
+	s.home = HomeServer
+	local, err := s.CreateLocal(ctx, "本地歌单")
+	if err != nil || !local.Local {
+		t.Fatalf("create local with server defaults: %+v, %v", local, err)
+	}
+	got, err := s.BrowsePlaylists(ctx, HomeLocal)
+	if err != nil || len(got) != 1 || got[0].ID != local.ID {
+		t.Fatalf("browse local with server defaults: %+v, %v", got, err)
+	}
 }
 
 func TestFindChart(t *testing.T) {
@@ -126,9 +174,13 @@ func TestMirror(t *testing.T) {
 	s := service(t, sources{"netease": true})
 	s.Netease = &online.Netease{Client: srv.Client(), Base: srv.URL}
 	var synced []map[string]any
+	var syncFailed []map[string]any
 	s.Event = func(kind string, data map[string]any) {
 		if kind == "list.synced" {
 			synced = append(synced, data)
+		}
+		if kind == "list.sync_failed" {
+			syncFailed = append(syncFailed, data)
 		}
 	}
 	ctx := context.Background()
@@ -171,6 +223,9 @@ func TestMirror(t *testing.T) {
 	fail.Store(true)
 	if _, err := s.Sync(ctx, l.ID); err == nil {
 		t.Fatal("sync did not fail")
+	}
+	if len(syncFailed) != 1 || syncFailed[0]["id"] != l.ID || syncFailed[0]["list"] != "跑步" {
+		t.Fatalf("failed sync events = %+v", syncFailed)
 	}
 	ms, _ := s.Mirrors(ctx)
 	if len(ms) != 1 || ms[0].Tracks != 3 || ms[0].SyncError == "" {

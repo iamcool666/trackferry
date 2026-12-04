@@ -14,6 +14,7 @@ import (
 	"trackferry/internal/routing"
 	"trackferry/internal/store"
 	"trackferry/internal/stream"
+	"trackferry/internal/takeover"
 )
 
 // Songs heard in the browser that shows the page.
@@ -79,20 +80,11 @@ func (s *Server) hereAudio(w http.ResponseWriter, r *http.Request) {
 			// Others may be waiting for it too, so it does not end with this request.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 			defer cancel()
-			f, err := s.Router.Online.Take(ctx, key)
-			if errors.Is(err, online.ErrGone) {
-				title, artist := r.URL.Query().Get("title"), r.URL.Query().Get("artist")
-				q := strings.TrimSpace(title + " " + artist)
-				if q != "" && len([]rune(q)) <= 200 {
-					offered, _ := s.Router.Online.Search(ctx, q)
-					for _, c := range offered {
-						if c.Key == key {
-							f, err = s.Router.Online.Take(ctx, key)
-							break
-						}
-					}
-				}
+			title, artist := r.URL.Query().Get("title"), r.URL.Query().Get("artist")
+			if len(title)+len(artist) > 600 {
+				title, artist = "", ""
 			}
+			f, err := s.Router.TakeOnline(ctx, key, title, artist)
 			if err != nil {
 				return nil, "", err
 			}
@@ -159,29 +151,36 @@ func (s *Server) smaller(t store.TrackRow, kbps int) bool {
 // hereList lists the songs of something to play through in the browser.
 func (s *Server) hereList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	var list string
-	var ids []int64
-	if q.Get("source") == "random" { // what comes after a song that was put on alone
-		list, ids = "接着随机放", s.following(fullList)
-	} else {
-		var ok bool
-		if list, ids, ok = s.collect(w, r, q.Get("source"), q.Get("id"), q.Get("name"), nil); !ok {
-			return
-		}
-	}
 	type song struct {
 		ID         int64  `json:"id"`
+		Online     string `json:"online,omitempty"`
+		Ref        string `json:"ref,omitempty"`
+		Source     string `json:"source,omitempty"`
 		Title      string `json:"title"`
 		Artist     string `json:"artist"`
 		Album      string `json:"album,omitempty"`
 		Cover      string `json:"cover,omitempty"`
 		DurationMS int64  `json:"duration_ms"`
 	}
-	out := make([]song, 0, len(ids))
-	for _, id := range ids {
-		if t, ok := s.Library.Track(id); ok {
-			out = append(out, song{t.ID, t.Title, t.Artist, t.Album, t.Cover, t.DurationMS})
+	var list string
+	var songs []listSong
+	if q.Get("source") == "random" { // what comes after a song that was put on alone
+		list = "接着随机放"
+		for _, id := range s.following(fullList) {
+			if t, ok := s.Library.Track(id); ok {
+				songs = append(songs, listSong{Item: takeover.Item{ID: t.ID, Title: t.Title, Artist: t.Artist}, Album: t.Album, Cover: t.Cover, DurationMS: t.DurationMS})
+			}
+		}
+	} else {
+		var ok bool
+		if list, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), nil, q.Get("only")); !ok {
+			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"list": list, "songs": out})
+	out := make([]song, 0, len(songs))
+	for _, x := range songs {
+		out = append(out, song{x.ID, x.Online, x.Ref, x.Source, x.Title, x.Artist, x.Album, x.Cover, x.DurationMS})
+	}
+	key, rules := s.playlistScope(r, q.Get("source"), q.Get("id"))
+	writeJSON(w, http.StatusOK, map[string]any{"list": list, "songs": out, "playlist_id": key, "listening": rules})
 }

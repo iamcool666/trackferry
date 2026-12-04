@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,7 @@ func (r *Router) list(ctx context.Context, rt *Route, in intent.Intent) {
 	defer cancel()
 	name := "我的收藏"
 	var es []lists.Entry
+	var resume *lists.Resume
 	ranked := false // a chart plays in its order
 	fail := func(err error) { l.State, rt.Reason = online.StateError, err.Error() }
 	switch in.Control {
@@ -84,10 +86,6 @@ func (r *Router) list(ctx context.Context, rt *Route, in intent.Intent) {
 			return
 		}
 	case intent.ListFavorites:
-		if err := r.Lists.Ready(); err != nil {
-			rt.Reason = err.Error()
-			return
-		}
 		var err error
 		if es, err = r.Lists.Favorites(ctx); err != nil {
 			fail(err)
@@ -100,6 +98,11 @@ func (r *Router) list(ctx context.Context, rt *Route, in intent.Intent) {
 			return
 		}
 		name = "歌单“" + p.Name + "”"
+		rules := r.Lists.PlaylistListening(ctx, p.ID)
+		rt.Ordered = rules.Ordered
+		if rules.Remember {
+			rt.PlaylistID = r.Lists.PlaylistKey(ctx, p.ID)
+		}
 		if p.Kind != "" {
 			name = "网易云" + name
 		}
@@ -107,6 +110,9 @@ func (r *Router) list(ctx context.Context, rt *Route, in intent.Intent) {
 			fail(err)
 			return
 		}
+	}
+	if rt.PlaylistID != "" {
+		resume = r.Lists.ResumePlaylist(ctx, rt.PlaylistID, es)
 	}
 	var ids []int64
 	var outside []lists.Entry
@@ -158,7 +164,7 @@ func (r *Router) list(ctx context.Context, rt *Route, in intent.Intent) {
 	for i := range outside {
 		more = append(more, -int64(i+1))
 	}
-	if !ranked {
+	if !ranked && !rt.Ordered {
 		rand.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
 		rand.Shuffle(len(more), func(i, j int) { more[i], more[j] = more[j], more[i] })
 	}
@@ -172,6 +178,25 @@ func (r *Router) list(ctx context.Context, rt *Route, in intent.Intent) {
 			l.Detail += fmt.Sprintf("（另有 %d 首暂时放不了）", k)
 		}
 		rt.Because("选它", "%s", l.Detail)
+	}
+	first := 0
+	if resume != nil {
+		id := resume.TrackID
+		if id == 0 {
+			for i, item := range outside {
+				if item.Key == resume.Online {
+					id = -int64(i + 1)
+					break
+				}
+			}
+		}
+		first = max(0, slices.Index(rt.order, id))
+	}
+	if (ranked || rt.Ordered || resume != nil) && r.chartFromTop(ctx, rt, name, ids, more, &l, detail, first) {
+		if resume != nil && (resume.TrackID > 0 && rt.TrackID == resume.TrackID || resume.Online != "" && (rt.Online == resume.Online || rt.queue[0] == rt.order[first])) {
+			rt.PositionMS = resume.Position
+		}
+		return
 	}
 	for i, id := range ids[:min(5, len(ids))] {
 		m, ok := r.Track(id)
@@ -222,6 +247,40 @@ func (r *Router) list(ctx context.Context, rt *Route, in intent.Intent) {
 	rt.outside, rt.order = nil, nil
 	l.State, l.Detail = online.StateError, "文件暂时读不到"
 	rt.Reason = name + "里的歌暂时放不了"
+}
+
+// chartFromTop starts a chart at its first place: the first of the top few songs that can be
+// had, the library's copy or the online one, and the chart in its order after it.
+func (r *Router) chartFromTop(ctx context.Context, rt *Route, name string, ids, more []int64, l *Layer, detail func(int), first int) bool {
+	for i, id := range rt.order[first:min(first+5, len(rt.order))] {
+		if id > 0 {
+			m, ok := r.Track(id)
+			if !ok {
+				continue
+			}
+			rt.take(m)
+			l.Candidates = show([]library.Match{m})
+		} else {
+			if r.Online == nil {
+				continue
+			}
+			o := rt.outside[id]
+			f, err := r.TakeOnline(ctx, o.Key, o.Title, o.Artist)
+			if err != nil {
+				r.Log.Info("列表　在线歌取不到", "歌名", o.Title, "原因", err)
+				continue
+			}
+			rt.takeOnline(f)
+			l.Name = f.Candidate.Source
+			l.Candidates = []Candidate{{Title: o.Title, Artist: o.Artist}}
+		}
+		rt.List = name
+		i += first
+		rt.queue = append(append([]int64{}, rt.order[i:]...), rt.order[:i]...)
+		detail(len(ids) + len(more))
+		return true
+	}
+	return false
 }
 
 // album plays an album of the library; without a title the one that song is from.
@@ -312,4 +371,15 @@ func FromOnline(f *online.Found) *Route {
 		asked: askedKey(intent.Intent{Title: c.Title, Artist: c.Artist}, c.Title)}
 	rt.takeOnline(f)
 	return rt
+}
+
+// TakeOnline resolves an online selection, including a retained copy when its source is enabled.
+func (r *Router) TakeOnline(ctx context.Context, key, title, artist string) (*online.Found, error) {
+	if r.CachedKey != nil {
+		if f := r.CachedKey(key); f != nil && r.Online.Enabled(f.Candidate.Source) {
+			r.Online.Ahead(key)
+			return f, nil
+		}
+	}
+	return r.Online.TakeOr(ctx, key, title, artist)
 }

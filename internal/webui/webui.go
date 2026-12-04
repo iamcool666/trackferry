@@ -16,6 +16,12 @@ import (
 //go:embed all:dist
 var dist embed.FS
 
+// DefaultPlaylistCover returns existing brand artwork for servers that require a cover.
+func DefaultPlaylistCover() []byte {
+	icon, _ := dist.ReadFile("dist/icons/192.png")
+	return icon
+}
+
 // pack compresses the text files once, at the start.
 func pack(root fs.FS) map[string][]byte {
 	out := map[string][]byte{}

@@ -7,6 +7,9 @@ listen: ":18561"
 # 音箱取歌用的局域网地址（TRACKFERRY_URL）
 public_base_url: "http://192.168.1.10:18561"
 
+# 飞牛改过 HTTPS 端口时，可给自动查找一个完整地址（TRACKFERRY_FEINIU_URL）
+# feiniu_url: "https://192.168.1.10:8443"
+
 # 电视端连接端口，"off" 关闭电视端（TRACKFERRY_TV_LISTEN）
 tv_listen: ":18562"
 

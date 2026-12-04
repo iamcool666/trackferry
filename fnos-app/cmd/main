@@ -360,7 +360,9 @@ start() {
 
     # 升级归应用中心管。data/update 里如果留着以前下载的二进制与记录，程序启动时会让位
     # 给它——那样跑的不是包里这份，版本对不上、应用中心也管不到。清了记录就不会让位。
-    if [ -f "${DATA_DIR}/update/installed.json" ]; then
+    # 例外是设置页「抢先更新」装的版本（记录里写着 "early": true）：留着它，等应用中心
+    # 更新到同一版或更新的版本，程序自己会清掉记录、换回包里这份。
+    if [ -f "${DATA_DIR}/update/installed.json" ] && ! grep -Eq '"early": *true' "${DATA_DIR}/update/installed.json" 2>/dev/null; then
         rm -f "${DATA_DIR}/update/installed.json" 2>/dev/null
         log "删掉了 data/update 里的旧更新记录：这个装法的升级由应用中心负责"
     fi
@@ -388,7 +390,8 @@ start() {
     export TRACKFERRY_TV_LISTEN="0.0.0.0:${TVPORT}"
     export TRACKFERRY_URL="${PUBURL}"
     export TRACKFERRY_TAKEOVER="*"
-    # 能检查有没有新版本，但安装归应用中心：设 TRACKFERRY_PACKAGED，程序就不会去下载替换自己。
+    # 能检查有没有新版本，但安装归应用中心：设 TRACKFERRY_PACKAGED，程序就不会去下载替换自己，
+    # 除非用户在设置页打开了「抢先更新」。
     export TRACKFERRY_PACKAGED=1
     FFMPEG_BIN="$(find_ffmpeg)"
     [ -z "${FFMPEG_BIN}" ] || export TRACKFERRY_FFMPEG="${FFMPEG_BIN}"

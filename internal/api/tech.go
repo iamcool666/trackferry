@@ -21,6 +21,23 @@ type techView struct {
 	Known bool   `json:"known"` // read from the audio; false: only the format is known
 	// From is the original's label when this is a smaller copy made of it.
 	From string `json:"from,omitempty"`
+	// Where a library song is kept: folder | feiniu | server; Brand is the server's software.
+	Origin     string `json:"origin,omitempty"`
+	OriginName string `json:"origin_name,omitempty"`
+	Brand      string `json:"brand,omitempty"`
+}
+
+// keptIn says where a library song is kept, for the page to name its source.
+func (s *Server) keptIn(v *techView, t store.TrackRow) {
+	switch srv := s.Library.ServerOf(t.Path); {
+	case t.GUID == "":
+		v.Origin, v.OriginName = "folder", "音乐文件夹"
+	case srv == nil:
+	case srv.Kind() == library.KindFeiniu:
+		v.Origin, v.OriginName = "feiniu", srv.Name()
+	default:
+		v.Origin, v.OriginName, v.Brand = "server", srv.Name(), srv.Kind()
+	}
 }
 
 var lossless = map[string]bool{"flac": true, "wav": true, "alac": true}
@@ -72,6 +89,7 @@ func (s *Server) tech(w http.ResponseWriter, r *http.Request) {
 			}
 			v = c
 		}
+		s.keptIn(&v, t)
 		writeJSON(w, http.StatusOK, v)
 		return
 	}

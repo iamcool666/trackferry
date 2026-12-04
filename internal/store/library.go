@@ -100,6 +100,13 @@ func (s *Store) SetFavorite(ctx context.Context, id int64, on bool) error {
 	return err
 }
 
+// TrackFavorite reports the last known favorite state of this particular copy.
+func (s *Store) TrackFavorite(ctx context.Context, id int64) (bool, error) {
+	var on bool
+	err := s.rd.QueryRowContext(ctx, `SELECT favorite FROM tracks WHERE id = ?`, id).Scan(&on)
+	return on, err
+}
+
 // DropUnseen removes a root's tracks the scan did not see. Call it only for roots the scan
 // read completely: an unreadable or unmounted folder must not empty the index.
 func (s *Store) DropUnseen(ctx context.Context, scanID int64, root string) (int64, error) {

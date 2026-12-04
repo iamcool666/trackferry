@@ -9,22 +9,56 @@ import (
 	"trackferry/internal/hooks"
 )
 
+type hookView struct {
+	ID               string            `json:"id"`
+	URL              string            `json:"url,omitempty"`
+	Secret           string            `json:"secret,omitempty"`
+	Events           []string          `json:"events"`
+	On               bool              `json:"on"`
+	Provider         hooks.Provider    `json:"provider"`
+	Name             string            `json:"name,omitempty"`
+	Target           string            `json:"target"`
+	Keyword          string            `json:"keyword,omitempty"`
+	HasSigningSecret bool              `json:"has_signing_secret"`
+	ChatID           string            `json:"chat_id,omitempty"`
+	ThreadID         int               `json:"thread_id,omitempty"`
+	Templates        map[string]string `json:"templates,omitempty"`
+}
+
+func publicHook(h hooks.Hook) hookView {
+	view := hookView{
+		ID: h.ID, Events: h.Events, On: h.On, Provider: h.Kind(), Name: h.Name,
+		Target: h.Target(), Keyword: h.Keyword, HasSigningSecret: h.SigningSecret != "",
+		ChatID: h.ChatID, ThreadID: h.ThreadID, Templates: h.Templates,
+	}
+	if view.Provider == hooks.Generic {
+		view.URL, view.Secret = h.URL, h.Secret
+	}
+	if view.Events == nil {
+		view.Events = []string{}
+	}
+	return view
+}
+
 // hooksView lists the addresses events go to, the events there are and how the last 20
 // sendings went.
 func (s *Server) hooksView(w http.ResponseWriter, _ *http.Request) {
 	hs, rs := s.Hooks.Hooks(), s.Hooks.Results()
-	if hs == nil {
-		hs = []hooks.Hook{}
+	configured := make([]hookView, 0, len(hs))
+	for _, h := range hs {
+		configured = append(configured, publicHook(h))
 	}
 	if rs == nil {
 		rs = []hooks.Result{}
 	}
-	for i := range hs {
-		if hs[i].Events == nil {
-			hs[i].Events = []string{}
-		}
+	fields := make(map[string][]string, len(hooks.Kinds))
+	jsonFields := make(map[string][]string, len(hooks.Kinds))
+	for _, event := range hooks.Kinds {
+		fields[event] = hooks.TemplateFields(event)
+		jsonFields[event] = hooks.JSONTemplateFields(event)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"hooks": hs, "events": hooks.Kinds, "results": rs, "header": hooks.Header})
+	writeJSON(w, http.StatusOK, map[string]any{"hooks": configured, "events": hooks.Kinds, "results": rs, "last": s.Hooks.LastResults(),
+		"header": hooks.Header, "fields": fields, "json_fields": jsonFields, "json_template_bytes": hooks.MaxJSONTemplateBytes})
 }
 
 func hookError(w http.ResponseWriter, err error) {
@@ -38,19 +72,64 @@ func hookError(w http.ResponseWriter, err error) {
 // hookPut adds an address (POST) or changes one (PUT); a new one gets a secret of its own.
 func (s *Server) hookPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		URL    string   `json:"url"`
-		Events []string `json:"events"`
-		On     bool     `json:"on"`
+		URL                string            `json:"url"`
+		Events             []string          `json:"events"`
+		On                 bool              `json:"on"`
+		Provider           hooks.Provider    `json:"provider"`
+		Name               string            `json:"name"`
+		Keyword            string            `json:"keyword"`
+		SigningSecret      string            `json:"signing_secret"`
+		ClearSigningSecret bool              `json:"clear_signing_secret"`
+		BotToken           string            `json:"bot_token"`
+		ChatID             string            `json:"chat_id"`
+		ThreadID           int               `json:"thread_id"`
+		Templates          map[string]string `json:"templates"`
 	}
-	if !readJSON(w, r, &req) {
+	if !readJSONLimit(w, r, &req, 256<<10) {
 		return
 	}
-	h, err := s.Hooks.Put(hooks.Hook{ID: r.PathValue("id"), URL: req.URL, Events: req.Events, On: req.On})
+	if req.Provider == hooks.Telegram && req.BotToken != "" {
+		var err error
+		req.URL, err = hooks.TelegramURL(req.BotToken)
+		if err != nil {
+			hookError(w, err)
+			return
+		}
+	}
+	h, err := s.Hooks.Save(hooks.Hook{
+		ID: r.PathValue("id"), URL: req.URL, Events: req.Events, On: req.On,
+		Provider: req.Provider, Name: req.Name, Keyword: req.Keyword, SigningSecret: req.SigningSecret,
+		ChatID: req.ChatID, ThreadID: req.ThreadID, Templates: req.Templates,
+	}, req.ClearSigningSecret)
 	if err != nil {
 		hookError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, h)
+	writeJSON(w, http.StatusOK, publicHook(h))
+}
+
+func (s *Server) hookPreview(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Event    string `json:"event"`
+		Keyword  string `json:"keyword"`
+		Template string `json:"template"`
+		JSON     bool   `json:"json"`
+	}
+	if !readJSONLimit(w, r, &req, 32<<10) {
+		return
+	}
+	var text string
+	var err error
+	if req.JSON {
+		text, err = hooks.PreviewJSON(req.Event, req.Template)
+	} else {
+		text, err = hooks.Preview(req.Event, req.Keyword, req.Template)
+	}
+	if err != nil {
+		hookError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"text": text})
 }
 
 func (s *Server) hookDelete(w http.ResponseWriter, r *http.Request) {
@@ -68,14 +147,14 @@ func (s *Server) hookSecret(w http.ResponseWriter, r *http.Request) {
 		hookError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, h)
+	writeJSON(w, http.StatusOK, publicHook(h))
 }
 
 // hookTry sends a test event to an address now.
 func (s *Server) hookTry(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	res, err := s.Hooks.Try(ctx, r.PathValue("id"))
+	res, err := s.Hooks.TryEvent(ctx, r.PathValue("id"), r.URL.Query().Get("event"))
 	if err != nil {
 		hookError(w, err)
 		return

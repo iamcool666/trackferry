@@ -43,8 +43,8 @@ commit="$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo local)"
 echo "检查包的内容"
 cd "$here"
 [ "$(field appname)" = trackferry ] || fail "manifest 的 appname 必须是 trackferry：它和上架时登记的名字绑定，永远不能改"
-[ "$(field version)" = "$version" ] || fail "manifest 的 version 是 $(field version)，VERSION 是 $version。用 scripts/release.sh 改版本号"
-case "$(field changelog)" in "$version："*) ;; *) fail "manifest 的 changelog 要以「$version：」开头，写这一版用户看得懂的一两句话" ;; esac
+[ "$(field version)" = "$version" ] || fail "manifest 的 version 是 $(field version)，VERSION 是 ${version}。用 scripts/release.sh 改版本号"
+case "$(field changelog)" in "${version}："*) ;; *) fail "manifest 的 changelog 要以「${version}：」开头，写这一版用户看得懂的一两句话" ;; esac
 [ "$(field changelog | perl -CI -ne 'chomp; print length')" -le 300 ] || fail "manifest 的 changelog 太长（超过 300 字），挑最要紧的写"
 launch="$(field desktop_applaunchname)"
 [ "${#launch}" -le 32 ] || fail "desktop_applaunchname 超过 32 个字符"
@@ -96,7 +96,7 @@ for a in $arches; do
     case "$a" in
         x86) goarch=amd64 ;;
         arm) goarch=arm64 ;;
-        *) fail "不认识的架构 $a：只有 x86 与 arm" ;;
+        *) fail "不认识的架构 ${a}：只有 x86 与 arm" ;;
     esac
     stage="$out/fnos-build/$a"
     rm -rf "$stage"
@@ -106,7 +106,7 @@ for a in $arches; do
     chmod 755 "$stage"/cmd/*
     sed -i.bak "s/^platform=.*/platform=$a/" "$stage/manifest" && rm -f "$stage/manifest.bak"
 
-    echo "编译 $version（$commit）$a"
+    echo "编译 ${version}（${commit}）$a"
     (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$goarch go build -trimpath \
         -ldflags "-s -w -X main.version=$version -X main.commit=$commit -X main.repo=madrays/trackferry" \
         -o "$stage/app/server/trackferry-$goarch" ./cmd/trackferry)

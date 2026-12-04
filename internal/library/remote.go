@@ -71,6 +71,13 @@ func (f Feiniu) Playlists(ctx context.Context) ([]RemoteList, error) {
 	return out, err
 }
 
+func (f Feiniu) CreatePlaylist(ctx context.Context, name string, cover []byte) (string, error) {
+	if creator, ok := f.FeiniuAPI.(PlaylistCreator); ok {
+		return creator.CreatePlaylist(ctx, name, cover)
+	}
+	return "", ErrPlaylistCreate
+}
+
 func feiniuSongs(songs []feiniu.Song) []RemoteSong {
 	out := make([]RemoteSong, 0, len(songs))
 	for _, f := range songs {

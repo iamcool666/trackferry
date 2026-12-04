@@ -53,18 +53,24 @@ type Dispatcher struct {
 	Streams Streams
 	// Favorite adds a song to the favourites, or takes it out; changed is false when it was
 	// that way already. Optional.
-	Favorite func(ctx context.Context, s lists.Song, on bool) (changed bool, err error)
+	Favorite       func(ctx context.Context, s lists.Song, on bool) (changed bool, err error)
+	FavoriteReport func(context.Context, lists.Song, bool, []string) ([]lists.WriteTarget, error)
 	// Next is the route of a later song of a list; optional.
 	Next func(track int64, list string) (*routing.Route, bool)
 	// Put adds a song to a playlist named aloud, or takes it out; optional.
-	Put func(ctx context.Context, s lists.Song, name string, on bool) (list string, changed bool, err error)
+	Put       func(ctx context.Context, s lists.Song, name string, on bool) (list string, changed bool, err error)
+	PutReport func(context.Context, lists.Song, string, bool) (string, []lists.WriteTarget, error)
 	// Create makes an empty playlist and gives its own name; optional.
-	Create func(ctx context.Context, name string) (string, error)
-	Open   func(*routing.Route, online.Player) stream.Opener // online audio, in a form the player takes
+	Create         func(ctx context.Context, name string) (string, error)
+	CreatePlaylist func(context.Context, string) (lists.List, error)
+	PutPlaylist    func(context.Context, string, lists.Song, bool) (bool, error)
+	RecordProgress func(context.Context, string, store.PlaylistProgress) error
+	Open           func(*routing.Route, online.Player) stream.Opener // online audio, in a form the player takes
 	// Online gets an online song ready by its key; optional.
 	Online func(ctx context.Context, key string) (*routing.Route, error)
 	// Started hears of every song that starts on a speaker, with the list it plays from; optional.
-	Started func(deviceID string, rt *routing.Route, list string)
+	Started       func(deviceID string, rt *routing.Route, list string)
+	PlaybackEvent func(deviceID string, rt *routing.Route, list string, event PlaybackEvent)
 	// Keep stores an online song that is being heard; optional.
 	Keep func(*routing.Route)
 	// SilentWhenMissing: nothing found, so stop the speaker instead of leaving the song to Xiao AI.
@@ -157,11 +163,29 @@ func (d *Dispatcher) favorite(ctx context.Context, dev string, on bool) (string,
 		return "不知道说的是哪首歌", "没听出是哪首歌，没有收藏"
 	case l.track == 0 && l.key == "":
 		return name + "不是我们放的歌，收藏不了", l.Title + "不是我们放的，没法收藏"
-	case d.Favorite == nil:
+	case d.Favorite == nil && d.FavoriteReport == nil:
 		return "收藏用不了", "现在没法收藏"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if d.FavoriteReport != nil {
+		result, err := d.FavoriteReport(ctx, l.song(), on, nil)
+		if err != nil {
+			return name + "：" + err.Error(), "收藏没能更新"
+		}
+		ok, _, failed := lists.WriteCounts(result)
+		if ok == 0 {
+			return name + resultDetails(result), "收藏没能更新"
+		}
+		said := "已收藏"
+		if !on {
+			said = "已取消收藏"
+		}
+		if len(failed) > 0 {
+			said += "，" + failed[0] + "没能更新"
+		}
+		return name + resultDetails(result), said
+	}
 	changed, err := d.Favorite(ctx, l.song(), on)
 	switch {
 	case errors.Is(err, lists.ErrOnline) || errors.Is(err, lists.ErrNotLinked):
@@ -184,11 +208,31 @@ func (d *Dispatcher) favorite(ctx context.Context, dev string, on bool) (string,
 
 // create makes a playlist as said, and puts the song on in it when asked to.
 func (d *Dispatcher) create(ctx context.Context, dev, name string, add bool) (string, string) {
-	if d.Create == nil {
+	if d.Create == nil && d.CreatePlaylist == nil {
 		return "歌单用不了", "现在没法建歌单"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if d.CreatePlaylist != nil {
+		p, err := d.CreatePlaylist(ctx, name)
+		if err != nil {
+			return "没能新建歌单“" + name + "”：" + err.Error(), sayable(err)
+		}
+		said := "已新建" + p.Name + "歌单"
+		if add && d.PutPlaylist != nil {
+			d.mu.Lock()
+			last, ok := d.last[dev]
+			d.mu.Unlock()
+			if !ok {
+				said += "，没听出要加哪首歌"
+			} else if _, err := d.PutPlaylist(ctx, p.ID, last.song(), true); err != nil {
+				return said + "：" + err.Error(), said + "，这首歌没能加入"
+			} else {
+				said += "，并把这首加进去了"
+			}
+		}
+		return said, said
+	}
 	list, err := d.Create(ctx, name)
 	if err != nil {
 		return "没能新建歌单“" + name + "”：" + err.Error(), sayable(err)
@@ -201,6 +245,18 @@ func (d *Dispatcher) create(ctx context.Context, dev, name string, add bool) (st
 		return "已新建歌单“" + list + "”，" + why, "已新建" + list + "歌单，并把这首加进去了"
 	}
 	return "已新建歌单“" + list + "”，" + why, "已新建" + list + "歌单，" + said
+}
+
+func resultDetails(results []lists.WriteTarget) string {
+	details := make([]string, 0, len(results))
+	for _, result := range results {
+		text := "已更新"
+		if !result.OK() {
+			text = result.Message
+		}
+		details = append(details, result.Name+"："+text)
+	}
+	return strings.Join(details, "；")
 }
 
 func (d *Dispatcher) inLibrary(dev string) bool {
@@ -283,7 +339,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 				if dv.MP3Off {
 					rt.Because("格式", "这个型号据说放不了无损原文件，你关了“无损转 MP3”：不出声就在音箱页打开它")
 				} else {
-					rt.Because("格式", "这个型号放不了无损原文件，这首又没能转成 MP3：换在线 MP3 版本，或用带 ffmpeg 的镜像")
+					rt.Because("格式", "这个型号放不了无损原文件，这首又没能转成 MP3：换在线 MP3 版本")
 				}
 			}
 		}
@@ -636,19 +692,31 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		stage(store.StageSkipped, "superseded while preparing")
 		return
 	}
-	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, Trace: tr, Answer: utf8.RuneCountInString(c.Answer),
+	var offset time.Duration
+	if rt.PositionMS > 0 && t.Seekable && t.Resume != nil {
+		if next, actual, seekErr := t.Resume(ctx, time.Duration(rt.PositionMS)*time.Millisecond); seekErr == nil {
+			t.URL, t.Fetched, t.Restarted, t.Lost, offset = next.URL, next.Fetched, next.Restarted, next.Lost, actual
+		} else {
+			d.Log.Info("歌单　无法在音箱定位，从单集开头播放", "歌单", rt.List)
+		}
+	}
+	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, StartAt: offset, Trace: tr, Answer: utf8.RuneCountInString(c.Answer), PlaybackEvent: d.playbackEvents(c.DeviceID, rt, rt.List),
 		Song: &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: rt.List, Online: onlineKey(rt)}}
 	if ids := rt.Queue(); len(ids) > 0 && d.Next != nil {
-		q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: ids, order: rt.Order()}
+		q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: ids, order: rt.Order(), playlistID: rt.PlaylistID, sessionMS: time.Now().UnixMilli()}
+		if rt.Ordered {
+			q.mode = ModeOrder
+		}
 		for id, o := range rt.Outside() {
 			if q.outside == nil {
 				q.outside = map[int64]Item{}
 			}
 			q.outside[id] = Item{Online: o.Key, Title: o.Title, Artist: o.Artist}
 		}
-		if at := slices.Index(q.order, rt.TrackID); at >= 0 && d.PlayMode(bg, c.DeviceID) == ModeLoop {
+		if at := slices.Index(q.order, ids[0]); at >= 0 && (rt.Ordered || d.PlayMode(bg, c.DeviceID) == ModeLoop) {
 			q.ids, q.pos = slices.Clone(q.order), at
 		}
+		req.Progress = d.progressOf(q, rt)
 		req.Ended = d.follow(q)
 	} else if more := rt.Ahead(); len(more) > 0 && d.Next != nil && d.Online != nil {
 		req.Ended = d.follow(onlineQueue(c.DeviceID, hardware, rt, more))
@@ -678,4 +746,11 @@ func (d *Dispatcher) started(dev string, rt *routing.Route, list string) {
 	if d.Started != nil && rt != nil {
 		go d.Started(dev, rt, list)
 	}
+}
+
+func (d *Dispatcher) playbackEvents(dev string, rt *routing.Route, list string) func(PlaybackEvent) {
+	if d.PlaybackEvent == nil {
+		return nil
+	}
+	return func(event PlaybackEvent) { d.PlaybackEvent(dev, rt, list, event) }
 }

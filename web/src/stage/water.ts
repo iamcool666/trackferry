@@ -37,6 +37,9 @@ const ease = (from: number, to: number, dt: number, rate: number) => to + (from 
 /** Draws the sky and the water the whole app floats on. */
 export class Water {
   private gl: WebGL2RenderingContext | null;
+  private program: WebGLProgram | null = null;
+  private vertices: WebGLVertexArrayObject | null = null;
+  private buffer: WebGLBuffer | null = null;
   private u: Record<string, WebGLUniformLocation | null> = {};
   private tex: WebGLTexture[] = [];
   private fields: WebGLTexture[] = [];
@@ -76,48 +79,95 @@ export class Water {
   constructor(private cv: HTMLCanvasElement) {
     this.gl = cv.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
     if (!this.gl) return;
-    this.init(this.gl);
-    cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); cancelAnimationFrame(this.raf); });
-    cv.addEventListener('webglcontextrestored', () => { this.tex = []; this.fields = []; this.shown = ''; this.init(this.gl!); this.next(); this.wake(); });
+    cv.addEventListener('webglcontextlost', this.lost);
+    cv.addEventListener('webglcontextrestored', this.restored);
     addEventListener('resize', this.resize);
     this.sized.observe(cv);
     document.addEventListener('visibilitychange', this.wake);
-    document.documentElement.classList.toggle('gl', !!this.gl && !this.still); // the glass is ours to draw
-    if (!this.gl) return;
+    if (this.gl.isContextLost()) return;
+    this.init(this.gl);
+    if (!this.program) return;
+    cv.style.removeProperty('visibility');
+    document.documentElement.classList.toggle('gl', !this.still);
     this.resize();
     this.line = this.lineTo = innerHeight * 0.64;
     this.draw();
   }
 
-  get ok() { return !!this.gl; }
+  get ok() { return !!this.program; }
 
   dispose() {
     cancelAnimationFrame(this.raf);
+    this.cv.removeEventListener('webglcontextlost', this.lost);
+    this.cv.removeEventListener('webglcontextrestored', this.restored);
     removeEventListener('resize', this.resize);
     this.sized.disconnect();
     document.removeEventListener('visibilitychange', this.wake);
+    if (this.gl && this.program) {
+      this.gl.deleteProgram(this.program);
+      this.gl.deleteVertexArray(this.vertices);
+      this.gl.deleteBuffer(this.buffer);
+      for (const texture of [...this.tex, ...this.fields]) this.gl.deleteTexture(texture);
+    }
+    this.program = null;
+    this.gl = null;
+    document.documentElement.classList.remove('gl');
   }
+
+  private lost = (event: Event) => {
+    event.preventDefault();
+    cancelAnimationFrame(this.raf);
+    this.program = null;
+    this.tex = [];
+    this.fields = [];
+    this.cv.style.visibility = 'hidden';
+    document.documentElement.classList.remove('gl');
+  };
+
+  private restored = () => {
+    if (!this.gl) return;
+    this.shown = '';
+    this.mix = 1;
+    this.init(this.gl);
+    if (!this.program) return;
+    this.cv.style.removeProperty('visibility');
+    document.documentElement.classList.toggle('gl', !this.still);
+    this.resize();
+    this.next();
+  };
 
   private init(gl: WebGL2RenderingContext) {
     const mk = (type: number, src: string) => {
       const s = gl.createShader(type)!;
       gl.shaderSource(s, src);
       gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'shader');
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        const error = gl.getShaderInfoLog(s);
+        gl.deleteShader(s);
+        throw new Error(error ?? 'shader');
+      }
       return s;
     };
     const pr = gl.createProgram()!;
     try {
-      gl.attachShader(pr, mk(gl.VERTEX_SHADER, vert));
-      gl.attachShader(pr, mk(gl.FRAGMENT_SHADER, frag));
+      for (const [type, source] of [[gl.VERTEX_SHADER, vert], [gl.FRAGMENT_SHADER, frag]] as const) {
+        const shader = mk(type, source);
+        gl.attachShader(pr, shader);
+        gl.deleteShader(shader);
+      }
       gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr) ?? 'water program');
     } catch (e) {
       console.error(e);
-      this.gl = null;
+      gl.deleteProgram(pr);
       return;
     }
+    this.program = pr;
+    this.vertices = gl.createVertexArray();
+    this.buffer = gl.createBuffer();
     gl.useProgram(pr);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bindVertexArray(this.vertices);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     const loc = gl.getAttribLocation(pr, 'p');
     gl.enableVertexAttribArray(loc);
@@ -147,14 +197,13 @@ export class Water {
 
   private next() {
     const p = this.want;
-    if (!p || !this.gl || this.loading || this.mix < 1 || p.src === this.shown) return;
+    if (!p || !this.program || this.loading || this.mix < 1 || p.src === this.shown) return;
     this.loading = p.src;
     const done = (img: HTMLImageElement | null) => {
       this.loading = '';
-      if (img && this.gl) {
-        this.upload(img, p.cutout);
-        this.shown = p.src;
-      } else this.shown = p.src;
+      if (!this.program) return;
+      if (img) this.upload(img, p.cutout);
+      this.shown = p.src;
       if (this.want !== p) this.next();
     };
     const img = new Image();
@@ -247,7 +296,7 @@ export class Water {
   get waterline() { return this.line; }
 
   private resize = () => {
-    if (!this.gl) return;
+    if (!this.gl || !this.program) return;
     this.dpr = Math.min(devicePixelRatio || 1, 1.5) * this.scale * (this.objTo || innerWidth <= 760 ? 1 : .72); // colours alone need no detail
     this.size = { w: this.cv.clientWidth || innerWidth, h: this.cv.clientHeight || innerHeight };
     const w = Math.round(this.size.w * this.dpr), h = Math.round(this.size.h * this.dpr);
@@ -258,12 +307,13 @@ export class Water {
 
   private wake = () => {
     cancelAnimationFrame(this.raf);
-    if (document.hidden || !this.gl) return;
+    if (document.hidden || !this.program) return;
     this.last = performance.now() - 100; // draw on the very next frame
     this.raf = requestAnimationFrame(this.frame);
   };
 
   private frame = (now: number) => {
+    if (!this.program) return;
     const ms = now - this.last;
     // The water is calm: half the display's frames are enough unless something moves.
     if (this.look()) this.moved = now;
@@ -336,7 +386,10 @@ export class Water {
   }
 
   private draw() {
-    const gl = this.gl!;
+    const gl = this.gl;
+    if (!gl || !this.program || gl.isContextLost()) return;
+    gl.useProgram(this.program);
+    gl.bindVertexArray(this.vertices);
     const u = this.u;
     for (let i = 0; i < 2; i++) { gl.activeTexture(gl.TEXTURE2 + i); gl.bindTexture(gl.TEXTURE_2D, this.fields[i]); }
     for (let i = 0; i < 2; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, this.tex[i]); }

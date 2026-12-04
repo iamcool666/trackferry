@@ -105,20 +105,22 @@ type Library struct {
 	// FolderBlock says why the music folder cannot serve ("" when it can); nil: it always can.
 	FolderBlock func() string
 
-	mu      sync.RWMutex
-	idx     *index
-	marks   map[string]bool // favourites kept here, by path; nil: each song's own
-	loaded  bool            // idx is what the database holds
-	running bool
-	seen    int
-	cur     *Report
-	last    *Report
-	trigger chan struct{}
-	retimed chan struct{}      // the interval was changed
-	cancel  context.CancelFunc // stops the running scan
-	loadAt  time.Time          // when a running scan last refreshed the index
-	empty   time.Time          // the folder read empty from then on, tracks still indexed
-	forget  bool               // the next scan drops the tracks of an empty folder at once
+	mu             sync.RWMutex
+	idx            *index
+	marks          map[string]bool // favourites kept here, by path; nil: each song's own
+	combinedMarks  bool
+	randomExcluded map[string]bool // paths excluded from automatic music
+	loaded         bool            // idx is what the database holds
+	running        bool
+	seen           int
+	cur            *Report
+	last           *Report
+	trigger        chan struct{}
+	retimed        chan struct{}      // the interval was changed
+	cancel         context.CancelFunc // stops the running scan
+	loadAt         time.Time          // when a running scan last refreshed the index
+	empty          time.Time          // the folder read empty from then on, tracks still indexed
+	forget         bool               // the next scan drops the tracks of an empty folder at once
 
 	thumbs      string // where small covers are kept
 	thumbsGrew  func()
@@ -155,7 +157,7 @@ func (l *Library) Load(ctx context.Context) error {
 	}
 	l.mu.Lock()
 	if l.marks != nil {
-		idx = idx.mark(l.marks)
+		idx = idx.mark(l.marks, l.combinedMarks)
 	}
 	l.idx, l.loaded, l.empty = idx, true, empty
 	l.mu.Unlock()

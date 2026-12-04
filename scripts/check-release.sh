@@ -19,7 +19,7 @@ field() { node -p "const p=JSON.parse(require('fs').readFileSync('$1','utf8')); 
 images="$(sed -n 's/^ *image: *madrays\/trackferry://p' compose.yaml compose.bridge.yaml | sort -u)"
 [ "$images" = latest ] || fail "compose.yaml 和 compose.bridge.yaml 的镜像标签必须全部是 latest（现在：${images//$'\n'/ }）"
 [ "$(sed -n 's/^version=//p' fnos-app/manifest)" = "$v" ] || fail "fnos-app/manifest 的 version 不是 $v"
-grep -q "^changelog=$v：" fnos-app/manifest || fail "fnos-app/manifest 的 changelog 要以「$v：」开头"
+grep -q "^changelog=${v}：" fnos-app/manifest || fail "fnos-app/manifest 的 changelog 要以「${v}：」开头"
 grep -Eq "^## \[${v//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || fail "CHANGELOG.md 缺少一行：## [$v] - YYYY-MM-DD"
 [ -n "$(scripts/release-notes.sh "$v" 2>/dev/null)" ] || fail "CHANGELOG.md 的 $v 没有内容"
 

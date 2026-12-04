@@ -33,12 +33,13 @@ type job struct {
 
 // player drives one device and reports it to the TV remote as if it were a TrackFerry TV.
 type player struct {
-	id      string
-	name    string
-	r       Renderer
-	remote  *tv.Remote
-	prepare Prepare
-	log     *slog.Logger
+	id       string
+	name     string
+	r        Renderer
+	remote   *tv.Remote
+	prepare  Prepare
+	progress func(context.Context, tv.Playback)
+	log      *slog.Logger
 
 	jobs chan job
 
@@ -46,6 +47,10 @@ type player struct {
 	queue      []tv.Ref
 	index      int
 	mode       string
+	drift      *bool
+	list       string
+	playlistID string
+	sessionMS  int64
 	revision   string
 	entry      string
 	entries    int
@@ -56,6 +61,7 @@ type player struct {
 	sawPlaying bool // the current song has been heard playing
 	held       bool // paused or stopped on purpose, or another app took the device
 	advancing  bool // an end of song is being handled
+	finished   bool
 	away       bool // another app took the device; our song waits at awayAt
 	awayAt     time.Duration
 	result     *tv.Result
@@ -109,6 +115,9 @@ func (p *player) run(ctx context.Context) {
 		res := p.result
 		p.mu.Unlock()
 		if report {
+			if p.progress != nil && seq%3 == 0 && pb.PlaylistID != "" && (pb.Phase == "playing" || pb.Phase == "paused" || pb.Phase == "ended") {
+				p.progress(ctx, pb)
+			}
 			seq++
 			u := p.remote.Sync(p.id, tv.Heartbeat{Epoch: epoch, Sequence: seq, Playback: pb, Result: res})
 			p.mu.Lock()
@@ -177,7 +186,7 @@ func (p *player) observe(st Status) {
 
 // playback is the TV report; called with mu held.
 func (p *player) playback() tv.Playback {
-	pb := tv.Playback{Revision: p.revision, Entry: p.entry, Count: len(p.queue), Mode: p.mode, Queue: append([]tv.Ref{}, p.queue...)}
+	pb := tv.Playback{Revision: p.revision, Entry: p.entry, Count: len(p.queue), Mode: p.mode, Queue: append([]tv.Ref{}, p.queue...), Drift: p.drift, List: p.list, PlaylistID: p.playlistID, SessionMS: p.sessionMS}
 	if v := p.last.Volume; v >= 0 {
 		pb.Volume = &v
 	}
@@ -200,6 +209,8 @@ func (p *player) playback() tv.Playback {
 		return pb
 	}
 	switch {
+	case p.finished:
+		pb.Phase = "ended"
 	case p.loading || p.advancing:
 		pb.Phase = "buffering"
 	case p.last.State == Playing:
@@ -249,12 +260,30 @@ func (p *player) ended(ctx context.Context) {
 	defer func() { p.mu.Lock(); p.advancing = false; p.mu.Unlock() }()
 	p.mu.Lock()
 	n, from := len(p.queue), p.index
+	finished := p.playback()
+	solo := n == 1 && p.drift != nil && *p.drift && p.mode != "one" || p.mode == "order" && from+1 >= n
+	if solo {
+		p.held, p.finished = true, true
+	}
 	p.mu.Unlock()
-	if n == 0 {
+	if p.progress != nil && finished.PlaylistID != "" && n != 0 {
+		finished.Phase = "ended"
+		p.progress(ctx, finished)
+	}
+	if n == 0 || solo {
 		return
 	}
 	at := from
 	for try := 0; try < min(n, 3); try++ {
+		p.mu.Lock()
+		last := p.mode == "order" && at+1 >= n
+		if last { // played once in order: a bad last song ends it, never the first again
+			p.held, p.finished = true, true
+		}
+		p.mu.Unlock()
+		if last {
+			return
+		}
 		at = p.after(at, true)
 		if err := p.start(ctx, at, 0); err == nil {
 			return
@@ -298,6 +327,7 @@ func (p *player) start(ctx context.Context, i int, pos time.Duration) error {
 	}
 	ref := p.queue[i]
 	p.index, p.loading, p.held, p.sawPlaying, p.away = i, true, false, false, false
+	p.finished = false
 	p.entries++
 	p.entry = p.revision + "-" + strconv.Itoa(p.entries)
 	p.last = Status{State: Buffering, Position: pos, Volume: p.last.Volume}
@@ -351,6 +381,8 @@ func (p *player) do(ctx context.Context, c tv.Command) error {
 		p.mu.Lock()
 		p.queue, p.revision = append([]tv.Ref{}, c.Items...), token()
 		p.mode = c.Mode
+		p.drift, p.list = c.Drift, c.List
+		p.playlistID, p.sessionMS = c.PlaylistID, c.SessionMS
 		if p.mode == "" {
 			p.mode = "loop"
 		}

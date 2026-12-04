@@ -17,14 +17,6 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
   const [quality, setQuality] = useState<Quality | null>(null);
   const [fill, setFill] = useState<FillStatus | null>(null);
   const load = useCallback(() => api.library().then((r) => { setSources(r.sources ?? []); setQuality(r.quality ?? null); setFill(r.fill ?? null); }).catch((e) => setError((e as ApiError).message)), []);
-  const pickQuality = async (q: Quality) => {
-    try {
-      setQuality((await api.setQuality(q)).quality);
-      setError(null);
-    } catch (e) {
-      setError((e as ApiError).message);
-    }
-  };
   useEffect(() => { load(); }, [load]);
   const set = async (s: SourceHealth, on: boolean) => {
     try {
@@ -79,9 +71,8 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
       </ul>
       {quality && (
         <div className="kept">
-          <div><b>在线音质</b><small>{quality === 'high' ? '能要到多高就要多高：登录了会员的网易云可到 320k；酷我、酷狗、咪咕的免费接口目前只给 128k MP3，选这项也一样' : '一律要 128k，省流量、起播快'}。每首歌真实的格式和码率显示在“此刻”页，点一下能换别的版本。曲库里的歌始终是原文件</small></div>
-          <Pick label="在线音质" value={quality} onPick={pickQuality}
-            choices={[{ value: 'high', label: '要最高' }, { value: 'standard', label: '省流量' }]} />
+          <div><b>在线音质</b><small>{quality === 'high' ? '要最高' : '省流量'}。和本机播放器、音箱的音质放在一起，在“音质”里改</small></div>
+          <button className="btn btn-small btn-quiet" onClick={() => { openSetting('quality'); requestAnimationFrame(() => document.getElementById('set-quality')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>去改</button>
         </div>
       )}
       {fill && (

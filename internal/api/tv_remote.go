@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -32,7 +33,7 @@ func (s *Server) tvSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := h.Playback
-	if len(h.Epoch) == 0 || len(h.Epoch) > 80 || h.Sequence < 1 || len(p.Revision) > 80 || len(p.Entry) > 150 ||
+	if len(h.Epoch) == 0 || len(h.Epoch) > 80 || h.Sequence < 1 || len(p.Revision) > 80 || len(p.Entry) > 150 || len(p.List) > 300 || len(p.PlaylistID) > 512 ||
 		p.Position < 0 || p.Duration < 0 || p.Count < 0 || p.Count > tv.MaxQueue || p.Index < 0 || (p.Count > 0 && p.Index >= p.Count) ||
 		(p.Queue != nil && len(p.Queue) != p.Count) || !slices.Contains([]string{"idle", "paused", "buffering", "playing", "ended", "error"}, p.Phase) ||
 		!validTVRefs(p.Queue) || !validTVRefs([]tv.Ref{p.Current}) ||
@@ -41,10 +42,19 @@ func (s *Server) tvSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	update := s.Remote.Sync(id, h)
+	if update.PlaybackNew && s.Lists != nil && p.PlaylistID != "" && p.SessionMS > 0 && (p.Phase == "playing" || p.Phase == "paused" || p.Phase == "ended") {
+		s.recordTVProgress(r.Context(), p)
+	}
 	if update.ResultNew {
 		s.Log.Info("电视　操作回报", "指令", h.Result.ID, "结果", h.Result.State, "播放", p.Phase, "队列长度", p.Count)
 	}
 	writeJSON(w, 200, update)
+}
+
+func (s *Server) recordTVProgress(ctx context.Context, p tv.Playback) {
+	_ = s.Lists.RecordPlaylistProgress(ctx, p.PlaylistID, store.PlaylistProgress{
+		TrackID: p.Current.ID, Online: p.Current.Online, Position: p.Position, Finished: p.Phase == "ended", SessionMS: p.SessionMS, SampleMS: time.Now().UnixMilli(),
+	})
 }
 
 func validTVRefs(refs []tv.Ref) bool {
@@ -116,6 +126,8 @@ type tvCommandRequest struct {
 	SourceID string  `json:"source_id"`
 	Name     string  `json:"name"`
 	TrackID  int64   `json:"track_id"`
+	Ref      string  `json:"ref"` // the song of a list to begin with, when it is not in the library
+	Only     string  `json:"only"`
 	Picks    []int64 `json:"track_ids"`
 }
 
@@ -125,8 +137,8 @@ func (s *Server) tvCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := req.Command
-	if len(c.Items) > tv.MaxQueue || !validTVRefs(c.Items) || c.Position < 0 || c.Position > 24*60*60*1000 ||
-		len(c.Revision) > 80 || len(c.Entry) > 150 || !slices.Contains([]string{"", "loop", "shuffle", "one"}, c.Mode) ||
+	if len(c.Items) > tv.MaxQueue || !validTVRefs(c.Items) || c.Position < 0 || c.Position > (7*24*time.Hour).Milliseconds() ||
+		len(c.Revision) > 80 || len(c.Entry) > 150 || len(c.List) > 300 || len(c.PlaylistID) > 512 || !slices.Contains([]string{"", "loop", "shuffle", "one", "order"}, c.Mode) ||
 		!slices.Contains([]string{"play", "pause", "stop", "next", "previous", "seek", "jump", "mode", "remove", "load", "insert", "volume"}, c.Action) ||
 		c.Action == "volume" && (c.Volume == nil || *c.Volume < 0 || *c.Volume > 100) {
 		writeError(w, 400, "bad_command", "播放指令无效")
@@ -137,24 +149,43 @@ func (s *Server) tvCommand(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "bad_command", "每次只发送一个队列")
 			return
 		}
-		_, ids, ok := s.collect(w, r, req.Source, req.SourceID, req.Name, req.Picks)
+		list, songs, ok := s.collectSongs(w, r, req.Source, req.SourceID, req.Name, req.Picks, req.Only)
 		if !ok {
 			return
 		}
-		if req.TrackID != 0 {
-			c.Index = slices.Index(ids, req.TrackID)
+		drift := req.Source == "picks"
+		c.Drift, c.List = &drift, list
+		key, rules := s.playlistScope(r, req.Source, req.SourceID)
+		if rules.Ordered {
+			c.Mode = "order"
 		}
-		if len(ids) > tv.MaxQueue {
+		if rules.Remember {
+			c.PlaylistID, c.SessionMS = key, time.Now().UnixMilli()
+		}
+		at, found := startOf(songs, req.Ref, req.TrackID)
+		switch {
+		case !found:
+			c.Index = -1
+		case at >= 0:
+			c.Index = at
+		}
+		if len(songs) > tv.MaxQueue {
 			writeError(w, 400, "large_queue", "队列超过电视支持的长度")
 			return
 		}
-		for _, id := range ids {
-			c.Items = append(c.Items, tv.Ref{ID: id})
+		for _, x := range songs {
+			c.Items = append(c.Items, tv.Ref{ID: x.ID, Online: x.Online, Title: x.Title, Artist: x.Artist})
 		}
 	}
-	if req.Source == "" && c.Action == "load" && len(c.Items) == 1 && c.Index == 0 { // a song alone goes on as anywhere else
-		for _, id := range s.withRandom(c.Items[0].ID)[1:] {
-			c.Items = append(c.Items, tv.Ref{ID: id})
+	if req.Source == "" && c.Action == "load" {
+		if c.Drift == nil {
+			legacy := len(c.Items) == 1
+			c.Drift = &legacy
+		}
+		if *c.Drift && len(c.Items) == 1 && c.Index == 0 {
+			for _, id := range s.withRandom(c.Items[0].ID)[1:] {
+				c.Items = append(c.Items, tv.Ref{ID: id})
+			}
 		}
 	}
 	if c.Action == "load" || c.Action == "insert" {

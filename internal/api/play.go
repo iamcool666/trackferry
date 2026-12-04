@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"trackferry/internal/lists"
 	"trackferry/internal/observe"
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
@@ -49,24 +48,29 @@ func (s *Server) target(w http.ResponseWriter, r *http.Request) (store.Device, b
 // play sends a list, or an online song, to a speaker.
 func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Source string  `json:"source"` // favorites | playlist | artist | album | picks | track | online
-		ID     string  `json:"id"`     // the playlist, album or online song
-		Name   string  `json:"name"`   // the artist
-		Track  int64   `json:"track_id"`
-		Tracks []int64 `json:"track_ids"` // the discovery draw already on screen
-		Title  string  `json:"title"`
-		Artist string  `json:"artist"`
-		Songs  []struct {
-			Key    string `json:"key"`
-			Title  string `json:"title"`
-			Artist string `json:"artist"`
+		Source   string  `json:"source"` // favorites | playlist | artist | album | picks | track | online
+		ID       string  `json:"id"`     // the playlist, album or online song
+		Name     string  `json:"name"`   // the artist
+		Track    int64   `json:"track_id"`
+		Ref      string  `json:"ref"` // the song of a list to begin with, when it is not in the library
+		Position int64   `json:"position_ms"`
+		Only     string  `json:"only"`      // "library": only the library's songs of the list
+		Tracks   []int64 `json:"track_ids"` // the discovery draw already on screen
+		Title    string  `json:"title"`
+		Artist   string  `json:"artist"`
+		Songs    []struct {
+			Key     string `json:"key"`
+			TrackID int64  `json:"track_id"`
+			Title   string `json:"title"`
+			Artist  string `json:"artist"`
 		} `json:"songs"` // online songs in order, from the search typed as an artist or an album
 		List  string `json:"list"`  // what they are called on the speaker
 		Start int    `json:"start"` // the one of them to begin with
 		Next  bool   `json:"next"`  // after the song that is on
 		Last  bool   `json:"last"`  // add a library song at the end of the queue
 	}
-	if !readJSON(w, r, &req) {
+	// A row of up to maxSongs songs with their names: more than the 16 KiB of other requests.
+	if !readJSONLimit(w, r, &req, 256<<10) {
 		return
 	}
 	d, ok := s.target(w, r)
@@ -99,7 +103,7 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		switch req.Source {
 		case "online":
 			w0.Route = func(ctx context.Context) (*routing.Route, error) {
-				f, err := s.Router.Online.Take(ctx, req.ID)
+				f, err := s.Router.TakeOnline(ctx, req.ID, req.Title, req.Artist)
 				if err != nil {
 					return nil, err
 				}
@@ -133,7 +137,8 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Source == "online" {
-		found, err := s.Router.Online.Take(r.Context(), req.ID)
+		// Picked by hand: asked again even when it did not play a while ago.
+		found, err := s.Router.TakeOnline(online.Fresh(r.Context()), req.ID, req.Title, req.Artist)
 		if errors.Is(err, online.ErrGone) {
 			writeError(w, http.StatusNotFound, "gone", err.Error())
 			return
@@ -145,15 +150,38 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		s.answerRun(w, r, d)(s.Dispatcher.Push(r.Context(), d, routing.FromOnline(found)))
 		return
 	}
-	list, ids, ok := s.collect(w, r, req.Source, req.ID, req.Name, req.Tracks)
+	list, songs, ok := s.collectSongs(w, r, req.Source, req.ID, req.Name, req.Tracks, req.Only)
 	if !ok {
 		return
 	}
-	if req.Track != 0 && !slices.Contains(ids, req.Track) {
+	at, found := startOf(songs, req.Ref, req.Track)
+	if !found {
 		writeError(w, http.StatusConflict, "track_moved", "这首已不在播放列表里，刷新后再试")
 		return
 	}
-	s.answerRun(w, r, d)(s.Dispatcher.PlayList(r.Context(), d, list, ids, req.Track))
+	answer := s.answerRun(w, r, d) // who had the speaker, before it changes hands
+	key, rules := s.playlistScope(r, req.Source, req.ID)
+	scope := takeover.Continuation{}
+	if rules.Ordered {
+		scope.Mode = takeover.ModeOrder
+	}
+	if rules.Remember {
+		scope.PlaylistID, scope.SessionMS = key, time.Now().UnixMilli()
+	}
+	if req.Position < 0 || req.Position > (7*24*time.Hour).Milliseconds() || req.Position != 0 && (at < 0 || key == "") {
+		writeError(w, http.StatusBadRequest, "bad_position", "播放进度无效")
+		return
+	}
+	run, err := s.Dispatcher.PlayCollection(r.Context(), d, list, itemsOf(songs), at, time.Duration(req.Position)*time.Millisecond, scope)
+	if errors.Is(err, online.ErrGone) {
+		writeError(w, http.StatusNotFound, "gone", err.Error())
+		return
+	}
+	if err != nil && at >= 0 && songs[at].ID == 0 {
+		writeError(w, http.StatusBadGateway, "no_audio", "这首放不了："+err.Error())
+		return
+	}
+	answer(run, err)
 }
 
 // maxSongs bounds an online list sent to a speaker in one go.
@@ -161,9 +189,10 @@ const maxSongs = 300
 
 // playSongs plays online songs on a speaker in the order the page shows them.
 func (s *Server) playSongs(w http.ResponseWriter, r *http.Request, d store.Device, list string, start int, songs []struct {
-	Key    string `json:"key"`
-	Title  string `json:"title"`
-	Artist string `json:"artist"`
+	Key     string `json:"key"`
+	TrackID int64  `json:"track_id"`
+	Title   string `json:"title"`
+	Artist  string `json:"artist"`
 }) {
 	list = strings.TrimSpace(list)
 	if len(songs) == 0 || len(songs) > maxSongs || start < 0 || start >= len(songs) || list == "" || len(list) > 300 {
@@ -171,15 +200,31 @@ func (s *Server) playSongs(w http.ResponseWriter, r *http.Request, d store.Devic
 		return
 	}
 	items := make([]takeover.Item, 0, len(songs))
-	for _, x := range songs {
+	at := -1
+	for i, x := range songs {
+		if i == start {
+			at = len(items)
+		}
+		if x.TrackID > 0 { // a song of the library, as a row of a search shows it
+			if _, ok := s.Library.Track(x.TrackID); ok {
+				items = append(items, takeover.Item{ID: x.TrackID, Title: x.Title, Artist: x.Artist})
+			} else if i == start {
+				at = -1
+			}
+			continue
+		}
 		if x.Key == "" || len(x.Key) > 512 || len(x.Title) > 300 || len(x.Artist) > 300 {
 			writeError(w, http.StatusBadRequest, "bad_list", "列表里有一首歌说不清是哪首")
 			return
 		}
 		items = append(items, takeover.Item{Online: x.Key, Title: x.Title, Artist: x.Artist})
 	}
+	if at < 0 {
+		writeError(w, http.StatusConflict, "track_moved", "这首已不在曲库里，刷新后再试")
+		return
+	}
 	answer := s.answerRun(w, r, d) // who had the speaker, before it changes hands
-	run, err := s.Dispatcher.PlayOnline(r.Context(), d, list, items, start)
+	run, err := s.Dispatcher.PlayItems(r.Context(), d, list, items, at)
 	if errors.Is(err, online.ErrGone) {
 		writeError(w, http.StatusNotFound, "gone", err.Error())
 		return
@@ -223,7 +268,7 @@ func (s *Server) collectTracks(w http.ResponseWriter, r *http.Request, source, i
 	switch source {
 	case "favorites":
 		list = "我的收藏"
-		if s.Lists == nil || s.Lists.Home() != lists.HomeLocal {
+		if s.Lists == nil {
 			tracks, _ := s.Library.Favorites(0, math.MaxInt)
 			for _, t := range tracks {
 				ids = append(ids, t.ID)
@@ -231,7 +276,7 @@ func (s *Server) collectTracks(w http.ResponseWriter, r *http.Request, source, i
 			break
 		}
 		// The songs of the library among them; the online ones play from the list itself.
-		es, err := s.Lists.Favorites(r.Context())
+		es, _, err := s.Lists.FavoritesView(r.Context(), id)
 		if err != nil {
 			listError(w, err)
 			return
@@ -251,10 +296,7 @@ func (s *Server) collectTracks(w http.ResponseWriter, r *http.Request, source, i
 			listError(w, err)
 			return
 		}
-		list = "歌单“" + l.Name + "”"
-		if l.Kind == "chart" {
-			list = l.Name
-		}
+		list = l.Title()
 		for _, t := range tracksOf(es) {
 			ids = append(ids, t.ID)
 		}
@@ -436,8 +478,8 @@ func (s *Server) deviceMP3(w http.ResponseWriter, r *http.Request, on bool) {
 		writeError(w, http.StatusNotFound, "no_device", "没有这台音箱")
 		return
 	}
-	if on && (s.Stream == nil || !s.Stream.FFmpeg()) && !s.feiniuMP3() {
-		writeError(w, http.StatusConflict, "no_ffmpeg", "没找到 ffmpeg，也没连飞牛音乐：换用带 ffmpeg 的镜像（madrays/trackferry:ffmpeg），或者放这首歌的在线 MP3 版本")
+	if on && !s.canMP3() {
+		writeError(w, http.StatusConflict, "no_ffmpeg", "没找到 ffmpeg，也没连上曲库服务器，转不了 MP3：放这首歌的在线 MP3 版本试试")
 		return
 	}
 	if err := s.Store.SetDeviceMP3(r.Context(), d.DeviceID, on); err != nil {
@@ -462,6 +504,11 @@ func (s *Server) librarySearchOnline(w http.ResponseWriter, r *http.Request) {
 	pn, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	pn = min(max(pn, 1), 10)
 	songs, outs := s.Router.Online.Search(online.WithPage(r.Context(), pn, searchPage), q)
+	for i := range songs { // found not to play a short while ago: shown so, not offered
+		if why, dead := s.Router.Online.Dead(songs[i].Key, "", ""); dead {
+			songs[i].Dead = why
+		}
+	}
 	more := false
 	for _, o := range outs {
 		more = more || o.Found >= searchPage

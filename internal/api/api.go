@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"trackferry/funding"
 	"trackferry/internal/cast"
 	"trackferry/internal/comments"
 	"trackferry/internal/fill"
@@ -88,6 +89,7 @@ type Options struct {
 	Live          *live.Hub         // nil: no live view
 	Home          *home.Tracker     // nil: no endpoint for home automation
 	Update        *update.Checker   // nil: never looks for a newer release
+	Funding       *funding.Keeper   // 赞赏进度；nil: 关于页不显示
 	SetupLog      func(code string) // prints the setup code where the owner finds it
 	Web           http.Handler      // embedded UI; nil serves nothing at /
 	Log           *slog.Logger
@@ -97,6 +99,7 @@ type Options struct {
 type Server struct {
 	Options
 	missMu  sync.Mutex // the list of songs taken off
+	favs    favSnapshot
 	here    here
 	started time.Time
 	ready   atomic.Bool
@@ -179,6 +182,13 @@ func (s *Server) Handler() http.Handler {
 		authed("POST /api/cast/scan", s.castScan)
 		authed("PUT /api/cast/{id}", s.castSet)
 	}
+	if s.Funding != nil {
+		authed("GET /api/about/funding", func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			defer cancel()
+			writeJSON(w, http.StatusOK, s.Funding.Get(ctx))
+		})
+	}
 	if s.Update != nil {
 		authed("GET /api/update", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, s.Update.Status()) })
 		authed("POST /api/update", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Update.Check(r.Context())) })
@@ -195,6 +205,21 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 			writeJSON(w, http.StatusOK, s.Update.Check(r.Context()))
+		})
+		authed("PUT /api/update/early", func(w http.ResponseWriter, r *http.Request) {
+			var in struct {
+				On bool `json:"on"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&in); err != nil {
+				writeError(w, http.StatusBadRequest, "bad_request", "请求格式不对")
+				return
+			}
+			if err := s.Update.SetEarly(in.On); err != nil {
+				writeError(w, http.StatusConflict, "no_early", err.Error())
+				return
+			}
+			s.Log.Info("更新　抢先更新", "打开", in.On)
+			writeJSON(w, http.StatusOK, s.Update.Status())
 		})
 		authed("POST /api/update/install", func(w http.ResponseWriter, r *http.Request) {
 			// Outlives this request.
@@ -265,6 +290,11 @@ func (s *Server) Handler() http.Handler {
 			ha("GET /api/ha/lyrics/{id}", s.haLyrics)
 		}
 	}
+	if s.Lists != nil {
+		authed("GET /api/lists/covers", s.listCovers)
+		authed("GET /api/lists/{id}/cover", s.listCover)
+	}
+	authed("PUT /api/library/cast", s.castUpdate)
 	if s.Library != nil && s.Router != nil {
 		authed("GET /api/library", s.libraryStatus)
 		authed("PUT /api/library/sources", s.librarySources)
@@ -282,12 +312,17 @@ func (s *Server) Handler() http.Handler {
 		authed("POST /api/library/missing/dismiss", s.libraryMissingDismiss)
 		authed("POST /api/library/playlists/{guid}/tracks", s.libraryPlaylistAdd)
 		authed("GET /api/library/shelf", s.libraryShelf)
+		authed("GET /api/library/albums", s.libraryCatalog)
+		authed("GET /api/library/artists", s.libraryCatalog)
 		authed("GET /api/library/albums/{id}", s.libraryAlbum)
 		authed("GET /api/library/artist", s.libraryArtist)
 		authed("GET /api/library/favorites", s.libraryFavorites)
 		authed("GET /api/library/playlists", s.libraryPlaylists)
 		authed("GET /api/library/playlists/{guid}", s.libraryPlaylist)
 		authed("GET /api/library/online", s.librarySearchOnline)
+		authed("GET /api/library/online/albums", s.onlineShelves("album"))
+		authed("GET /api/library/online/artists", s.onlineShelves("artist"))
+		authed("GET /api/library/online/artists/{source}/{id}/albums", s.onlineArtistAlbums)
 		authed("GET /api/library/tracks/{id}/lyrics", s.libraryLyrics)
 		authed("POST /api/route/try", s.routeTry)
 		authed("GET /api/intent", s.intentGuide)
@@ -300,11 +335,17 @@ func (s *Server) Handler() http.Handler {
 		authed("PUT /api/lists/home", s.listsHome)
 		authed("POST /api/lists/copy-feiniu", s.listsCopy)
 		authed("POST /api/lists", s.listCreate)
+		authed("POST /api/lists/playlist-writes", s.writePlaylists)
 		authed("PATCH /api/lists/{id}", s.listRename)
 		authed("DELETE /api/lists/{id}", s.listDelete)
 		authed("POST /api/lists/{id}/items", s.listAdd)
 		authed("DELETE /api/lists/{id}/items", s.listRemove)
 		authed("GET /api/lists/{id}", s.listDetail)
+		authed("PUT /api/lists/{id}/cover", s.listCover)
+		authed("DELETE /api/lists/{id}/cover", s.listCover)
+		authed("PUT /api/lists/{id}/random-exclusion", s.listRandomExclusion)
+		authed("PUT /api/lists/{id}/listening", s.listListening)
+		authed("PUT /api/lists/{id}/progress", s.playlistProgress)
 		authed("GET /api/lists/{id}/missing.csv", s.listLacking)
 		authed("POST /api/lists/import", s.listImport)
 		authed("GET /api/lists/netease", s.neteaseLists)
@@ -314,6 +355,7 @@ func (s *Server) Handler() http.Handler {
 		if s.Hooks != nil {
 			authed("GET /api/hooks", s.hooksView)
 			authed("POST /api/hooks", s.hookPut)
+			authed("POST /api/hooks/preview", s.hookPreview)
 			authed("PUT /api/hooks/{id}", s.hookPut)
 			authed("DELETE /api/hooks/{id}", s.hookDelete)
 			authed("POST /api/hooks/{id}/secret", s.hookSecret)
@@ -831,10 +873,10 @@ type deviceView struct {
 	TakeoverAllowed bool `json:"takeover_allowed"`
 	CanWake         bool `json:"can_wake"`
 	CanHush         bool `json:"can_hush"`
-	// CanMP3 is whether ffmpeg is there for the lossless-to-MP3 switch; FeiniuMP3 whether
-	// 飞牛音乐 is, which converts its own songs without it.
+	// CanMP3 is whether ffmpeg is there for the lossless-to-MP3 switch; ServerMP3 whether a
+	// library server (飞牛音乐, Navidrome, Jellyfin, Emby) is, which converts its own songs without it.
 	CanMP3    bool          `json:"can_mp3"`
-	FeiniuMP3 bool          `json:"feiniu_mp3"`
+	ServerMP3 bool          `json:"server_mp3"`
 	Notes     []xiaomi.Note `json:"notes"`
 }
 
@@ -845,11 +887,25 @@ func (s *Server) deviceView(d store.Device) deviceView {
 		notes = []xiaomi.Note{}
 	}
 	d.MP3 = xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off) // what is done, chosen or not
-	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.feiniuMP3(), notes}
+	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.serverMP3(), notes}
 }
 
-// feiniuMP3 is whether 飞牛音乐 is linked and can convert its songs.
-func (s *Server) feiniuMP3() bool { return s.Feiniu != nil && s.Feiniu.Ready() }
+// serverMP3 is whether a library server is linked and answering: 飞牛音乐, Navidrome, Jellyfin
+// and Emby each convert their own songs to MP3, ffmpeg or not.
+func (s *Server) serverMP3() bool {
+	if s.Library == nil {
+		return false
+	}
+	for _, srv := range s.Library.Servers {
+		if srv.Ready() {
+			return true
+		}
+	}
+	return false
+}
+
+// canMP3 is whether some song here can be made MP3: ffmpeg converts any, a server its own.
+func (s *Server) canMP3() bool { return (s.Stream != nil && s.Stream.FFmpeg()) || s.serverMP3() }
 
 func (s *Server) takeoverAllowed(d store.Device) bool {
 	return s.Config.TakeoverAllowed(firstNonEmpty(d.Alias, d.Name))
@@ -934,7 +990,11 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	return readJSONLimit(w, r, v, 16<<10)
+}
+
+func readJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_json", "请求格式不对："+err.Error())

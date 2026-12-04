@@ -94,6 +94,7 @@ internal class TvBrowseState {
     var discover by mutableStateOf<Discover?>(null)
     var collection by mutableStateOf<Collection?>(null)
     var tracks by mutableStateOf<List<NasTrack>?>(null)
+    var listening by mutableStateOf<ListeningQueue?>(null)
     val search = TvSearchState()
     val charts = TvChartsState()
     var batch by mutableLongStateOf(Random.nextLong(1, Long.MAX_VALUE))
@@ -111,6 +112,7 @@ internal class TvBrowseState {
     fun closeCollection() {
         collection = null
         tracks = null
+        listening = null
     }
 
     fun entries(kind: Discover) = shelf?.collections.orEmpty().filter { it.source == kind.source }
@@ -127,7 +129,7 @@ internal data class CatalogFocus(val rail: String = "now", val index: Int = 0)
 internal fun TvLibraryScreen(
     nas: NasConnection,
     state: TvBrowseState,
-    start: (List<NasTrack>, Int, Boolean, Boolean) -> Boolean,
+    start: (List<NasTrack>, Int, Boolean, Boolean, ListeningQueue?, Long) -> Boolean,
     player: Player,
     now: () -> Unit,
     reconnect: () -> Unit,
@@ -153,12 +155,13 @@ internal fun TvLibraryScreen(
     }
     // Only an artist, an album, the favourites or a playlist is a list of its own; anything
     // else (one song, today's picks) goes on with the library at random, on every output alike.
-    fun play(tracks: List<NasTrack>, index: Int, fullscreen: Boolean = true, drift: Boolean = false) {
-        if (!start(tracks, index, fullscreen, drift)) error = if (tracks.size > MAX_QUEUE) "队列超过 ${MAX_QUEUE} 首，请选一个较短的列表" else "无法开始播放，请重试"
+    fun play(tracks: List<NasTrack>, index: Int, fullscreen: Boolean = true, drift: Boolean = false, listening: ListeningQueue? = null, position: Long = 0) {
+        if (!start(tracks, index, fullscreen, drift, listening, position)) error = if (tracks.size > MAX_QUEUE) "队列超过 ${MAX_QUEUE} 首，请选一个较短的列表" else "无法开始播放，请重试"
     }
     fun open(item: Collection) {
         state.trackFocus = 0
         state.tracks = null
+        state.listening = null
         state.collection = item
     }
     fun playList(item: Collection, tag: String) {
@@ -167,8 +170,8 @@ internal fun TvLibraryScreen(
         error = ""
         scope.launch {
             try {
-                val tracks = withContext(Dispatchers.IO) { nas.queue(item) }
-                if (tracks.isEmpty()) error = "「${item.title}」里没有能放的歌" else play(tracks, 0)
+                val queue = withContext(Dispatchers.IO) { nas.listeningQueue(item) }
+                if (queue.tracks.isEmpty()) error = "「${item.title}」里没有能放的歌" else play(queue.tracks, queue.resumeIndex.coerceAtLeast(0), listening = queue, position = queue.resumePosition.takeIf { queue.resumeIndex >= 0 } ?: 0)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (e is TvHttpError && e.status == 401) revoked() else error = e.tvMessage("暂时放不了「${item.title}」") }
             finally { starting = null }
@@ -188,7 +191,11 @@ internal fun TvLibraryScreen(
         if (if (selected != null) state.tracks != null else state.shelf != null && state.shelfBatch == batch) return@LaunchedEffect
         busy = true
         try {
-            if (selected != null) state.tracks = withContext(Dispatchers.IO) { nas.queue(selected) }
+            if (selected != null) {
+                val queue = withContext(Dispatchers.IO) { nas.listeningQueue(selected) }
+                state.listening = queue
+                state.tracks = queue.tracks
+            }
             else {
                 state.shelf = withContext(Dispatchers.IO) { nas.shelf(batch) }
                 state.shelfBatch = batch
@@ -204,7 +211,6 @@ internal fun TvLibraryScreen(
     BackHandler(!atHome) {
         when {
             selected != null -> state.closeCollection()
-            section == TvSection.Search && state.search.group != null -> state.search.group = null
             discover != null -> state.discover = null
             else -> land(TvSection.Home)
         }
@@ -239,7 +245,7 @@ internal fun TvLibraryScreen(
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    selected != null -> TrackBrowser(nas, player, selected, state, busy, art, gutter) { tracks, index -> play(tracks, index) }
+                    selected != null -> TrackBrowser(nas, player, selected, state, busy, art, gutter) { tracks, index, at -> play(tracks, index, listening = state.listening, position = at) }
                     discover != null -> DiscoverPage(nas, state, discover, busy, starting, gutter, short, player,
                         play = { tracks, index -> play(tracks, index, drift = discover == Discover.Picks) }, playEntry = { playEntry(discover) }, open = ::open,
                         shuffle = { if (!busy) state.batch = Random.nextLong(1, Long.MAX_VALUE) }, back = { state.discover = null })
@@ -623,7 +629,7 @@ private fun PlaylistShelf(nas: NasConnection, lists: List<Collection>, loading: 
                     }
                     if (lists.size == 1) Box(Modifier.weight(1.3f).fillMaxHeight().clip(RoundedCornerShape(13.dp)).border(1.dp, Color.White.copy(alpha = .10f), RoundedCornerShape(13.dp))
                         .padding(16.dp), contentAlignment = Alignment.CenterStart) {
-                        Text("在飞牛音乐里建的歌单会出现在这里；只用音乐文件夹时没有歌单。", color = Muted, fontSize = 14.sp)
+                        Text("在手机或网页新建歌单后，会显示在这里。", color = Muted, fontSize = 14.sp)
                     }
                 }
             } else {
@@ -816,7 +822,7 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
 @Composable
 private fun TrackBrowser(
     nas: NasConnection, player: Player, selected: Collection, state: TvBrowseState, busy: Boolean, art: android.graphics.Bitmap?,
-    gutter: Dp, start: (List<NasTrack>, Int) -> Unit,
+    gutter: Dp, start: (List<NasTrack>, Int, Long) -> Unit,
 ) {
     val tracks = state.tracks
     var currentTrackId by remember(player) { mutableStateOf(player.currentMediaItem?.identity?.toLongOrNull()) }
@@ -860,7 +866,9 @@ private fun TrackBrowser(
                 state.section == TvSection.Search -> "返回搜索"
                 else -> "返回首页"
             }, Modifier.focusRequester(back), onClick = state::closeCollection)
-            TvButton("播放全部", enabled = !tracks.isNullOrEmpty(), primary = true) { start(tracks.orEmpty(), 0) }
+            val saved = state.listening?.takeIf { it.resumeIndex >= 0 }
+            if (saved != null) TvButton("继续第 ${saved.resumeIndex + 1} 集", primary = true) { start(tracks.orEmpty(), saved.resumeIndex, saved.resumePosition) }
+            TvButton(if (saved == null) "播放全部" else "从头播放", enabled = !tracks.isNullOrEmpty(), primary = saved == null) { start(tracks.orEmpty(), 0, 0) }
         }
         if (busy) Text("正在读取…", color = Muted, fontSize = 17.sp)
         if (tracks?.isEmpty() == true && !busy) Text("没有可播放的歌曲", color = Muted, fontSize = 17.sp)
@@ -869,7 +877,7 @@ private fun TrackBrowser(
                 TvTrackRow(nas, track, Modifier.then(if (i == restore) Modifier.focusRequester(prior) else Modifier).onFocusChanged {
                     if (it.isFocused) state.trackFocus = i
                 }, index = i + 1, current = i == currentIndex, playing = i == currentIndex && playing,
-                    besides = when (selected.source) { "artist" -> selected.name.ifBlank { selected.title }; "album" -> selected.artist; else -> "" }) { state.trackFocus = i; start(tracks.orEmpty(), i) }
+                    besides = when (selected.source) { "artist" -> selected.name.ifBlank { selected.title }; "album" -> selected.artist; else -> "" }) { state.trackFocus = i; start(tracks.orEmpty(), i, 0) }
             }
         }
     }

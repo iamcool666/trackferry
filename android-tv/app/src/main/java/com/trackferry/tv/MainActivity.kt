@@ -195,8 +195,8 @@ class MainActivity : ComponentActivity() {
         page = Page.Demo
     }
 
-    private fun startNas(tracks: List<NasTrack>, index: Int, fullscreen: Boolean, drift: Boolean): Boolean {
-        if (PlaybackService.playCatalog?.invoke(tracks, index, drift || tracks.size == 1) != true) return false
+    private fun startNas(tracks: List<NasTrack>, index: Int, fullscreen: Boolean, drift: Boolean, listening: ListeningQueue?, position: Long): Boolean {
+        if (PlaybackService.playCatalog?.invoke(tracks, index, drift, listening, position) != true) return false
         if (fullscreen) page = Page.Player
         return true
     }

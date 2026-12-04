@@ -1,6 +1,7 @@
 package feiniu
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -55,10 +56,38 @@ func (g *gate) add(req *http.Request) int {
 }
 
 // gated reports an answer of the gate in place of 飞牛音乐's.
+func htmlReply(resp *http.Response) bool {
+	return strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html")
+}
+
 func gated(resp *http.Response) bool {
-	ct := resp.Header.Get("Content-Type")
-	return strings.Contains(ct, "text/html") ||
-		resp.StatusCode/100 == 3 && strings.Contains(resp.Header.Get("Location"), "access")
+	if resp.StatusCode/100 == 3 {
+		next, err := resp.Location()
+		if err != nil || next.User != nil || !strings.EqualFold(next.Host, resp.Request.URL.Host) || next.Scheme != resp.Request.URL.Scheme {
+			return false
+		}
+		switch strings.TrimRight(strings.ToLower(next.Path), "/") {
+		case "/access-code", "/access_code", "/access_code_verify":
+			return true
+		}
+		return false
+	}
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusUnauthorized, http.StatusForbidden:
+	default:
+		return false
+	}
+	if !htmlReply(resp) {
+		return false
+	}
+	prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(prefix), resp.Body), resp.Body}
+	page := strings.ToLower(string(prefix))
+	return strings.Contains(page, gatePath) || strings.Contains(page, "os-access-code") ||
+		(strings.Contains(page, "飞牛") && strings.Contains(page, "访问码"))
 }
 
 // do sends what build makes, passing the gate first when it turns out to be shut.
@@ -79,7 +108,8 @@ func (c *client) do(hc *http.Client, build func() (*http.Request, error)) (*http
 		}
 		shut := gated(resp)
 		// With a code at hand it is worth a try on other refusals, too.
-		maybe := resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode/100 == 3
+		maybe := resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
+			resp.StatusCode == http.StatusOK && htmlReply(resp)
 		if !shut && (!maybe || c.gate.code == "" || again) {
 			return resp, nil
 		}

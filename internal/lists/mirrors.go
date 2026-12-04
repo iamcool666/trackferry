@@ -50,11 +50,16 @@ func readOnly(id string) error {
 	if _, _, ok := chartID(id); ok {
 		return ErrChart
 	}
+	if _, _, _, ok := shelfID(id); ok {
+		return ErrShelf
+	}
 	return nil
 }
 
 // IsReadOnly reports a list that cannot be changed.
-func IsReadOnly(err error) bool { return errors.Is(err, ErrMirror) || errors.Is(err, ErrChart) }
+func IsReadOnly(err error) bool {
+	return errors.Is(err, ErrMirror) || errors.Is(err, ErrChart) || errors.Is(err, ErrShelf)
+}
 
 func mirrorList(l store.ListRow) List {
 	return List{ID: mirrorPrefix + strconv.FormatInt(l.ID, 10), Name: l.Name, Cover: l.Cover, Tracks: l.Count, Kind: store.ListMirror,
@@ -245,6 +250,9 @@ func (s *Service) Sync(ctx context.Context, id string) (List, error) {
 	}
 	if err != nil {
 		_ = s.St.MirrorFailed(context.WithoutCancel(ctx), n, err.Error())
+		if s.Event != nil && ctx.Err() == nil {
+			s.Event("list.sync_failed", map[string]any{"id": id, "list": row.Name, "source": "netease", "reason": "读取或保存网易云歌单失败"})
+		}
 		if s.Log != nil {
 			s.Log.Warn("列表　网易云歌单没刷新成", "歌单", row.Name, "原因", err)
 		}
@@ -260,6 +268,7 @@ func (s *Service) Run(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
+		s.refreshRandomRules(ctx)
 		rows, _ := s.St.Mirrors(ctx)
 		for _, l := range rows {
 			if time.Since(time.UnixMilli(l.SyncedMS)) < mirrorStale {

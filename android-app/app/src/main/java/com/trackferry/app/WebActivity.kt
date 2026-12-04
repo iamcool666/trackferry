@@ -9,6 +9,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,11 +24,13 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.ValueCallback
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 
 /**
@@ -73,6 +76,16 @@ class WebActivity : AppCompatActivity() {
     private val main = Handler(Looper.getMainLooper())
     private var net: ConnectivityManager.NetworkCallback? = null
     private val retry = Runnable { if (failed && started) load() }
+    private var pickedFile: ValueCallback<Array<Uri>>? = null
+    private val chooseImage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        finishFileChoice(uri)
+    }
+
+    private fun finishFileChoice(uri: Uri? = null) {
+        val choice = pickedFile
+        pickedFile = null
+        choice?.onReceiveValue(uri?.let { arrayOf(it) })
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -163,7 +176,22 @@ class WebActivity : AppCompatActivity() {
                 return true // 自己处理了，别让整个应用跟着退出
             }
         }
-        webChromeClient = WebChromeClient()
+        webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                val origin = view.url?.let(Uri::parse)
+                val server = Server.page(base)
+                if (origin == null || origin.scheme != server.scheme || origin.authority != server.authority ||
+                    params.mode != FileChooserParams.MODE_OPEN || params.acceptTypes.none { it.startsWith("image/") }) return false
+                finishFileChoice()
+                pickedFile = callback
+                try {
+                    chooseImage.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/gif"))
+                } catch (_: RuntimeException) {
+                    finishFileChoice()
+                }
+                return true
+            }
+        }
     }
 
     private fun makeDown(): View {
@@ -220,6 +248,7 @@ class WebActivity : AppCompatActivity() {
 
     /** 渲染进程没了：这个 WebView 不能再用，换一个新的重新载入。 */
     private fun rebuild() {
+        finishFileChoice()
         val old = web
         Playback.detach(old)
         root.removeView(old)
@@ -267,6 +296,7 @@ class WebActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        finishFileChoice()
         main.removeCallbacksAndMessages(null)
         net?.let { cb -> runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(cb) } }
         if (::web.isInitialized) Playback.detach(web)

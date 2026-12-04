@@ -45,7 +45,7 @@ func (s *Server) speakerSnapshot(w http.ResponseWriter, r *http.Request) {
 	if current.ID == 0 {
 		current = takeover.Item{Online: run.Song.Online, Title: run.Song.Title, Artist: run.Song.Artist}
 	}
-	queued, index := s.Dispatcher.Snapshot(d.DeviceID, current)
+	queued, index, continuation := s.Dispatcher.SnapshotContinuation(d.DeviceID, current)
 	if len(queued) > tv.MaxQueue {
 		writeError(w, 400, "large_queue", "队列超过电视支持的长度")
 		return
@@ -70,7 +70,7 @@ func (s *Server) speakerSnapshot(w http.ResponseWriter, r *http.Request) {
 		pos = min(pos, max(0, run.Song.DurationMS-100))
 	}
 	// tracks: the same queue with what this page needs to play it itself.
-	writeJSON(w, 200, map[string]any{"run_id": run.ID, "items": items, "tracks": s.tvMetadata(items), "index": index, "position_ms": max(0, pos), "mode": s.Dispatcher.PlayMode(r.Context(), d.DeviceID)})
+	writeJSON(w, 200, map[string]any{"run_id": run.ID, "items": items, "tracks": s.tvMetadata(items), "index": index, "position_ms": max(0, pos), "mode": s.Dispatcher.PlayMode(r.Context(), d.DeviceID), "list": continuation.List, "drift": continuation.Drift, "playlist_id": continuation.PlaylistID, "session_ms": continuation.SessionMS})
 }
 
 func (s *Server) speakerPauseRun(w http.ResponseWriter, r *http.Request) {
@@ -102,10 +102,15 @@ func (s *Server) speakerReceive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		TrackIDs []int64  `json:"track_ids"` // library songs only, as before
-		Items    []tv.Ref `json:"items"`
-		Index    int      `json:"index"`
-		Position int64    `json:"position_ms"`
+		TrackIDs   []int64  `json:"track_ids"` // library songs only, as before
+		Items      []tv.Ref `json:"items"`
+		Index      int      `json:"index"`
+		Position   int64    `json:"position_ms"`
+		Drift      *bool    `json:"drift"`
+		Mode       string   `json:"mode"`
+		List       string   `json:"list"`
+		PlaylistID string   `json:"playlist_id"`
+		SessionMS  int64    `json:"session_ms"`
 	}
 	if !tvJSON(w, r, &req) {
 		return
@@ -119,7 +124,8 @@ func (s *Server) speakerReceive(w http.ResponseWriter, r *http.Request) {
 			items = append(items, takeover.Item{ID: id})
 		}
 	}
-	if req.Index < 0 || req.Index >= len(items) || len(items) > tv.MaxQueue || req.Position < 0 || req.Position > 24*60*60*1000 {
+	if req.Index < 0 || req.Index >= len(items) || len(items) > tv.MaxQueue || req.Position < 0 || req.Position > (7*24*time.Hour).Milliseconds() || len(req.List) > 300 || len(req.PlaylistID) > 512 ||
+		req.Mode != "" && req.Mode != takeover.ModeLoop && req.Mode != takeover.ModeShuffle && req.Mode != takeover.ModeOne && req.Mode != takeover.ModeOrder {
 		writeError(w, 400, "bad_queue", "队列或进度无效")
 		return
 	}
@@ -135,7 +141,12 @@ func (s *Server) speakerReceive(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	me, had := s.who(r), s.Dispatcher.By(d.DeviceID)
-	run, err := s.Dispatcher.Receive(r.Context(), d, items, req.Index, time.Duration(req.Position)*time.Millisecond)
+	drift := len(items) == 1
+	if req.Drift != nil {
+		drift = *req.Drift
+	}
+	run, err := s.Dispatcher.ReceiveContinuation(r.Context(), d, items, req.Index, time.Duration(req.Position)*time.Millisecond,
+		takeover.Continuation{Drift: drift, Mode: req.Mode, List: req.List, PlaylistID: req.PlaylistID, SessionMS: req.SessionMS})
 	if err != nil {
 		writeError(w, 409, "cannot_handoff", err.Error())
 		return

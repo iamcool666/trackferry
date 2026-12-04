@@ -44,15 +44,20 @@ internal fun mediaUri(ref: String, title: String, artist: String): Uri = Uri.par
     }
 }.build()
 
-internal fun Player.modeName() = if (repeatMode == Player.REPEAT_MODE_ONE) "one" else if (shuffleModeEnabled) "shuffle" else "loop"
+internal fun Player.modeName() = if (repeatMode == Player.REPEAT_MODE_ONE) "one" else if (shuffleModeEnabled) "shuffle" else if (repeatMode == Player.REPEAT_MODE_OFF) "order" else "loop"
 internal fun Player.setMode(name: String) {
-    if (name !in listOf("loop", "one", "shuffle")) return
-    repeatMode = if (name == "one") Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
+    if (name !in listOf("loop", "one", "shuffle", "order")) return
+    repeatMode = when (name) { "one" -> Player.REPEAT_MODE_ONE; "order" -> Player.REPEAT_MODE_OFF; else -> Player.REPEAT_MODE_ALL }
     shuffleModeEnabled = name == "shuffle"
 }
 
 /** Owns the local snapshot and the remote command channel of the same ExoPlayer. */
-internal class TvRemote(private val context: Context, private val player: ExoPlayer, private val scope: CoroutineScope) : Player.Listener {
+internal class TvRemote(
+    private val context: Context,
+    private val player: ExoPlayer,
+    private val scope: CoroutineScope,
+    private val onContinuation: (Boolean) -> Unit,
+) : Player.Listener {
     private val disk = context.getSharedPreferences("tv_playback", Context.MODE_PRIVATE)
     private var link: NasConnection? = null
     private var epoch = UUID.randomUUID().toString()
@@ -70,6 +75,18 @@ internal class TvRemote(private val context: Context, private val player: ExoPla
     private var loop: Job? = null
     private var reconnect: Job? = null
     private var failures = 0
+    private var goesOn = false
+    private var queueName = ""
+    private var playlistId = ""
+    private var playlistSession = 0L
+
+    fun setContinuation(automatic: Boolean, name: String = "", playlist: String = "", session: Long = 0) {
+        goesOn = automatic
+        queueName = name
+        playlistId = playlist
+        playlistSession = session
+        onContinuation(automatic)
+    }
     private var retries = 0
     private var retryAt = 0L
 
@@ -151,6 +168,7 @@ internal class TvRemote(private val context: Context, private val player: ExoPla
             .put("position_ms", if (count == 0) 0 else player.currentPosition.coerceAtLeast(0))
             .put("duration_ms", if (count == 0) 0 else player.duration.coerceAtLeast(0))
             .put("phase", phase).put("mode", player.modeName()).put("seekable", !isDemo && player.isCurrentMediaItemSeekable)
+            .put("drift", goesOn).put("list", queueName).put("playlist_id", playlistId).put("session_ms", playlistSession)
             .put("volume", (player.volume * 100).toInt())
         if (include) out.put("queue", if (isDemo) JSONArray() else queue)
         return out
@@ -185,6 +203,7 @@ internal class TvRemote(private val context: Context, private val player: ExoPla
                 if (link !== nas || player.mediaItemCount != 0 || items.isEmpty()) return@launch
                 player.setMediaItems(items.map { it.mediaItem(true) }, data.optInt("index").coerceIn(items.indices), data.optLong("position_ms").coerceAtLeast(0))
                 player.setMode(data.optString("mode"))
+                setContinuation(data.optBoolean("drift", false), data.optString("list"), data.optString("playlist_id"), data.optLong("session_ms"))
                 player.prepare()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* A failed restore must leave the new playback queue alone. */ }
@@ -328,6 +347,7 @@ internal class TvRemote(private val context: Context, private val player: ExoPla
                     val start = if (action == "insert") 0 else index
                     player.setMediaItems(media,start,pos)
                     player.setMode(cmd.optString("mode").ifBlank { "loop" })
+                    setContinuation(cmd.optBoolean("drift", false), cmd.optString("list"), cmd.optString("playlist_id"), cmd.optLong("session_ms"))
                     player.prepare(); player.play()
                     NasPlayback.remoteSelection.value = media[start].mediaId
                     pending = Waiting(id,media[start].mediaId,"load",SystemClock.elapsedRealtime()+17_000,pos)

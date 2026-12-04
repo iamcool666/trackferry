@@ -43,6 +43,12 @@ func (s *Service) Chart(ctx context.Context, platform, key string) (List, []Entr
 		return List{}, nil, err
 	}
 	es := s.chartEntries(c)
+	// Its online songs are kept known once per reading, so their lyrics and audio can be had
+	// before anyone searched for them.
+	if at, _ := s.prepared.Load(ChartID(platform, key)); at != c.AtMS {
+		s.Prepare(context.WithoutCancel(ctx), es)
+		s.prepared.Store(ChartID(platform, key), c.AtMS)
+	}
 	l := chartList(c.Chart, len(es))
 	l.Library, l.SyncedMS = Count(es).Library, c.AtMS
 	return l, es, nil
@@ -159,10 +165,7 @@ func (s *Service) SaveChart(ctx context.Context, platform, key, name string) (Li
 
 // saveAs puts songs into a new playlist kept here.
 func (s *Service) saveAs(ctx context.Context, name string, es []Entry) (List, int, error) {
-	if !s.local() {
-		return List{}, 0, ErrReadOnly
-	}
-	p, err := s.Create(ctx, name)
+	p, err := s.CreateLocal(ctx, name)
 	if err != nil {
 		return List{}, 0, err
 	}

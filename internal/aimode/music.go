@@ -58,6 +58,26 @@ func yes(text string) bool {
 	return false
 }
 
+// confirmMusic accepts the short ways people agree once a candidate is waiting, so "要播放" does not go back to the model.
+// Every character must come from agreement words; anything naming a song, a device or a doubt is left to the normal path.
+func confirmMusic(text string) bool {
+	if yes(text) {
+		return true
+	}
+	q := strings.ReplaceAll(names.Norm(text), "没错", "对")
+	if q == "" || len([]rune(q)) > 10 || strings.Contains(q, "下一首") {
+		return false
+	}
+	for _, r := range q {
+		if !strings.ContainsRune(agreeRunes, r) {
+			return false
+		}
+	}
+	return mentions(q, "要", "好", "放", "播", "行", "嗯", "可以", "对", "开始")
+}
+
+const agreeRunes = "要好放播行嗯可以对的吧呀啊了一下这首个就它是呗哈开始给我帮快点"
+
 func onlineAnswer(text string) (confirm, refuse bool) {
 	q := names.Norm(text)
 	if mentions(q, "不要查在线", "别查在线", "别搜在线", "不要去网上", "别去网上", "不搜在线") {
@@ -182,7 +202,8 @@ func (s *Service) musicTurn(ctx context.Context, p Provider, prompt string, hist
 			*state = musicState{}
 			return musicTurn{MusicPreview: MusicPreview{Text: "好，先不放。"}}, nil
 		}
-		if state.pending != nil && yes(latest) {
+		confirmed := confirmMusic(latest)
+		if state.pending != nil && confirmed {
 			return action(*state.pending), nil
 		}
 		if state.offerOnline {
@@ -197,7 +218,7 @@ func (s *Service) musicTurn(ctx context.Context, p Provider, prompt string, hist
 				return musicTurn{MusicPreview: MusicPreview{Tool: lookupName, Text: "好，只查曲库。你还记得另一句歌词吗？"}}, nil
 			}
 		}
-		if yes(latest) && state.useHere {
+		if confirmed && state.useHere {
 			state.outputHint, state.useHere = "", false
 			return s.searchMusic(ctx, source, state.request, state, true, step), nil
 		}

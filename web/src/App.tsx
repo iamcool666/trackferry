@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, setUnauthorizedHandler, type Account as AccountT, type Device, type Session, type SyncInfo } from './api';
-import { href, morph, readPlace, type Page, type Place } from './nav';
+import { href, isLibraryCatalog, morph, readPlace, type Page, type Place } from './nav';
 import { Stage } from './stage/Stage';
 import { Login, Setup } from './pages/Auth';
 import { Home } from './pages/Home';
@@ -82,7 +82,13 @@ function Inner() {
   useEffect(() => {
     setUnauthorizedHandler(() => setSession((s) => (s ? { ...s, authenticated: false } : s)));
     loadSession();
-    const onPop = () => { const p = readPlace(); ready(p?.page ?? 'home').then(() => morph(() => setPlace(p))); };
+    const onPop = () => {
+      const p = readPlace();
+      ready(p?.page ?? 'home').then(() => {
+        if (isLibraryCatalog(p)) setPlace(p);
+        else morph(() => setPlace(p));
+      });
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [loadSession]);
@@ -103,13 +109,17 @@ function Inner() {
   }, [session?.authenticated, loadData]);
 
   const navigate = useCallback((p: Place, from?: Element | null, scan = false) => {
-    const go = () => ready(p.page).then(() => morph(() => {
+    const direct = !from && (isLibraryCatalog(p) || isLibraryCatalog(readPlace()));
+    const change = () => {
       setScanOnAccount(scan);
       setPlace(p);
       scrollTo(0, 0);
-    }, from));
+    };
     if (location.hash !== href(p)) history.pushState(null, '', href(p));
-    go();
+    void ready(p.page).then(() => {
+      if (direct) change();
+      else morph(change, from);
+    });
   }, []);
   useEffect(() => {
     if (!data) return;

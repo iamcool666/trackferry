@@ -83,15 +83,19 @@ func (s *Server) subsonicDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.subsonicServers())
 }
 
-// subsonicKeep turns keeping a server's songs here on or off: {"keep": true}.
+// subsonicKeep turns keeping a server's songs here on or off, and chooses how they are kept:
+// {"keep": true} and/or {"mp3": false}.
 func (s *Server) subsonicKeep(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Keep bool `json:"keep"`
+		Keep    *bool `json:"keep"`
+		MP3     *bool `json:"mp3"`
+		CastMP3 *bool `json:"cast_mp3"`
 	}
 	if !readJSON(w, r, &b) {
 		return
 	}
-	if _, err := s.Subsonic.SetKeep(r.PathValue("id"), b.Keep); errors.Is(err, subsonic.ErrNoServer) {
+	_, err := s.Subsonic.SetAudioPrefs(r.PathValue("id"), b.Keep, b.MP3, b.CastMP3)
+	if errors.Is(err, subsonic.ErrNoServer) {
 		writeError(w, http.StatusNotFound, "no_server", err.Error())
 		return
 	} else if err != nil {

@@ -614,6 +614,18 @@ func (j *Jellyfin) PlaylistSongs(ctx context.Context, id string) ([]library.Remo
 	return j.remoteSongs(all), err
 }
 
+func (j *Jellyfin) CreatePlaylist(ctx context.Context, name string, _ []byte) (string, error) {
+	a, err := j.account()
+	if err != nil {
+		return "", err
+	}
+	var created struct{ ID string }
+	params := url.Values{"name": {name}, "userId": {a.UserID}, "mediaType": {"Audio"}}
+	err = j.call(ctx, a, http.MethodPost, "/Playlists", params, nil, &created)
+	j.note(err)
+	return created.ID, err
+}
+
 // PutInPlaylist adds a song to a playlist, or takes every copy of it out.
 func (j *Jellyfin) PutInPlaylist(ctx context.Context, playlist, guid string, on bool) (bool, error) {
 	all, err := j.playlist(ctx, playlist)

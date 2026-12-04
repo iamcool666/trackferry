@@ -57,6 +57,16 @@ func (s *Server) onlineLyrics(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
+	if title, artist, ok := online.ByName(key); ok { // a song known by its names only: wherever has them
+		text, from := s.lyricsByName(ctx, title, artist, 0, "")
+		if text == "" && ctx.Err() != nil {
+			writeError(w, http.StatusBadGateway, "no_lyrics", "歌词暂时读不到")
+			return
+		}
+		_ = s.Store.KeepOnlineLyrics(context.WithoutCancel(ctx), key, text, from)
+		writeJSON(w, http.StatusOK, map[string]any{"lyrics": text, "from": from})
+		return
+	}
 	text, err := s.Router.Online.Lyrics(ctx, key)
 	from := source
 	switch {
@@ -85,15 +95,29 @@ func (s *Server) lyricsElsewhere(ctx context.Context, key, source string) (text,
 	if !ok {
 		return "", ""
 	}
-	if t, ok := s.Library.Locate(c.Title, c.Artist); ok {
+	return s.lyricsByName(ctx, c.Title, c.Artist, c.Duration.Milliseconds(), source)
+}
+
+// lyricsByName finds a song's lyrics by its title and singer: the library's copy, then the
+// platforms (but skip, where the song came from). from is "library" or the platform.
+func (s *Server) lyricsByName(ctx context.Context, title, artist string, ms int64, skip string) (text, from string) {
+	if t, ok := s.Library.Locate(title, artist); ok {
 		if text, err := s.trackLyrics(ctx, t); err == nil && strings.TrimSpace(text) != "" {
 			return text, "library"
 		}
 	}
-	if s.Fill == nil || !s.Fill.On(ctx) {
+	if s.Fill != nil && s.Fill.On(ctx) {
+		return s.Fill.LookLyrics(ctx, title, artist, ms, skip)
+	}
+	// Filling the library's lyrics is off: the platforms are still asked for this one song.
+	c, ok := s.Router.Online.Lookup(ctx, title, artist, ms, func(src string) bool { return src == skip }, func(online.Candidate) bool { return true })
+	if !ok {
 		return "", ""
 	}
-	return s.Fill.LookLyrics(ctx, c.Title, c.Artist, c.Duration.Milliseconds(), source)
+	if text, err := s.Router.Online.LyricsOf(ctx, c); err == nil && strings.TrimSpace(text) != "" {
+		return text, c.Source
+	}
+	return "", ""
 }
 
 // elsewhere is where lyrics came from when not from the song's own platform, else "".
@@ -106,21 +130,21 @@ func elsewhere(from, source string) string {
 
 // findCover is the cover a song shows when where it came from has none, by its names:
 // ?title=&artist=&album=&duration_ms=, and quick=1 to only look at what is already known (the
-// library, covers found before), as lists do. It sends the picture's own address, or 404.
+// library, covers found before), as lists do. It sends the picture's own address, or 204.
 func (s *Server) findCover(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	title, artist := q.Get("title"), q.Get("artist")
 	if title == "" || artist == "" || len(title)+len(artist)+len(q.Get("album")) > 600 || s.Fill == nil {
-		writeError(w, http.StatusNotFound, "no_cover", "没有这张封面")
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	ms, _ := strconv.ParseInt(q.Get("duration_ms"), 10, 64)
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	id := s.Fill.SongCover(ctx, title, artist, q.Get("album"), ms, q.Get("quick") == "1")
-	if id == "" {
+	if id == "" { // no content rather than not found: a page asks for many, and a browser logs every 404
 		w.Header().Set("Cache-Control", "private, max-age=300")
-		writeError(w, http.StatusNotFound, "no_cover", "没有这张封面")
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	size := q.Get("size")

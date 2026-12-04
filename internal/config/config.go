@@ -18,6 +18,7 @@ type Config struct {
 	Listen        string `yaml:"listen"`
 	TVListen      string `yaml:"tv_listen"`
 	PublicBaseURL string `yaml:"public_base_url"`
+	FeiniuURL     string `yaml:"feiniu_url"`
 	DataDir       string `yaml:"data_dir"`
 	MusicDir      string `yaml:"music_dir"`
 	// TakeoverSpeakers are (parts of) the names of speakers that may be taken over; "*" = all.
@@ -59,6 +60,7 @@ func (c *Config) fromEnv() {
 	set("TRACKFERRY_LISTEN", &c.Listen)
 	set("TRACKFERRY_TV_LISTEN", &c.TVListen)
 	set("TRACKFERRY_URL", &c.PublicBaseURL)
+	set("TRACKFERRY_FEINIU_URL", &c.FeiniuURL)
 	set("TRACKFERRY_MUSIC_DIR", &c.MusicDir)
 	set("TRACKFERRY_FFMPEG", &c.FFmpeg)
 	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("TRACKFERRY_MP3_CACHE_MB"))); err == nil && n > 0 {
@@ -140,6 +142,16 @@ func (c Config) Validate() error {
 	}
 	if u, err := url.Parse(c.PublicBaseURL); c.PublicBaseURL != "" && (err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "") {
 		errs = append(errs, fmt.Errorf("TRACKFERRY_URL %q: want something like http://192.168.1.10:18561", c.PublicBaseURL))
+	}
+	if c.FeiniuURL != "" {
+		u, err := url.Parse(c.FeiniuURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || strings.HasSuffix(u.Host, ":") {
+			errs = append(errs, errors.New("TRACKFERRY_FEINIU_URL: want an HTTP or HTTPS address like https://192.168.1.10:8443"))
+		} else if u.Port() != "" {
+			if _, err := ListenPort(u.Host); err != nil {
+				errs = append(errs, fmt.Errorf("TRACKFERRY_FEINIU_URL: %w", err))
+			}
+		}
 	}
 	if c.DataDir == "" {
 		errs = append(errs, errors.New("data_dir is required"))

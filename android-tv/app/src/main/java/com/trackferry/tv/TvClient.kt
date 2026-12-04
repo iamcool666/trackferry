@@ -32,10 +32,20 @@ internal data class PairAttempt(val server: Server, val id: String, val seed: St
     val code get() = pairCode(server.pin, id, seed, sha256(token))
 }
 internal data class NasTrack(val id: Long, val title: String, val artist: String, val album: String, val albumId: String, val duration: Long,
-                             val cover: String = "", val online: String = "", val source: String = "", val restricted: Boolean = false, val note: String = "")
+                             val cover: String = "", val online: String = "", val source: String = "", val restricted: Boolean = false, val note: String = "", val dead: String = "")
+internal data class ListeningQueue(val tracks: List<NasTrack>, val playlist: String = "", val title: String = "", val ordered: Boolean = false,
+                                   val resumeIndex: Int = -1, val resumePosition: Long = 0)
 internal data class SearchResults(val tracks: List<NasTrack>, val unavailable: List<String> = emptyList())
 internal data class Collection(val title: String, val source: String, val id: String = "", val name: String = "", val artist: String = "", val cover: String = "", val count: Int = 0)
 internal data class Shelf(val picks: List<NasTrack>, val collections: List<Collection>)
+/** 在线搜到的一张专辑或一位歌手：和网页一样当只读歌单打开、放，编号是「album:酷我:1287」这样的。 */
+internal data class OnlineShelf(val kind: String, val id: String, val source: String, val name: String, val artist: String,
+                                val cover: String, val songs: Int, val albums: Int, val released: Long) {
+    val list get() = "$kind:$source:$id"
+    val collection get() = Collection(name, "playlist", list, artist = if (kind == "album") artist else "", cover = cover, count = songs)
+}
+/** 一页在线专辑或歌手，more 是后面还有。 */
+internal data class OnlinePage(val items: List<OnlineShelf>, val total: Int, val more: Boolean, val page: Int)
 /** What a song really plays as: "FLAC 16bit 44.1kHz", "MP3 128k". */
 internal data class TvTech(val label: String, val tier: String, val known: Boolean) {
     val shown get() = when (tier) { "hires" -> "高解析 $label"; "lossless" -> "无损 $label"; else -> label }
@@ -197,12 +207,20 @@ internal class NasConnection(val link: TvLink) {
         sourceLabels()
         val tracks = result.optJSONArray("songs").objects().map {
             NasTrack(0, it.getString("title"), it.optString("artist"), it.optString("album"), "", it.optLong("duration_ms"),
-                cover = it.optString("cover"), online = it.getString("key"), source = it.optString("source"), restricted = it.optBoolean("restricted"), note = it.optString("note"))
+                cover = it.optString("cover"), online = it.getString("key"), source = it.optString("source"), restricted = it.optBoolean("restricted") || it.optString("dead").isNotEmpty(), note = it.optString("note"), dead = it.optString("dead"))
         }
         val unavailable = result.optJSONArray("sources").objects()
             .filter { it.optString("state") in setOf("error", "timeout", "open") }
             .map { it.getString("source") }.distinct()
         return SearchResults(tracks, unavailable)
+    }
+    /** 在线的专辑（kind = "album"）或歌手（"artist"），一页 20 个，与网页搜索页同一份。 */
+    fun onlineShelves(kind: String, q: String, page: Int = 1): OnlinePage {
+        val r = get("online/${kind}s", "q" to q, "page" to page.toString())
+        return OnlinePage(r.optJSONArray("items").objects().map {
+            OnlineShelf(it.optString("kind", kind), it.getString("id"), it.getString("source"), it.optString("name"), it.optString("artist"),
+                it.optString("cover"), it.optInt("songs"), it.optInt("albums"), it.optLong("released_ms"))
+        }, r.optInt("total"), r.optBoolean("more"), r.optInt("page", page))
     }
     fun charts() = get("charts").optJSONArray("platforms").objects().map { p ->
         ChartPlatform(p.getString("key"), p.optString("name"), p.optBoolean("plays", true),
@@ -227,8 +245,9 @@ internal class NasConnection(val link: TvLink) {
         val r = post("charts/$platform/$key/save", JSONObject().put("name", ""))
         return (r.optJSONObject("list")?.optString("name").orEmpty()) to r.optInt("added")
     }
-    fun playlists() = get("playlists").optJSONArray("playlists").objects().map {
-        Collection(it.getString("name"), "playlist", it.getString("guid"), cover = it.optString("coverId").takeUnless { value -> value == "null" }.orEmpty(), count = it.optInt("trackCount"))
+    fun playlists() = get("playlists", "source" to "all").optJSONArray("playlists").objects().map {
+        Collection(it.getString("name"), "playlist", it.getString("guid"), artist = it.optString("from"),
+            cover = it.optString("coverId").takeUnless { value -> value == "null" }.orEmpty(), count = it.optInt("trackCount"))
     }
     fun favorite(id: Long) = get("tracks/$id/favorite").getBoolean("favorite")
     fun setFavorite(id: Long, on: Boolean) = write("PUT", "tracks/$id/favorite", JSONObject().put("on", on)).getBoolean("favorite")
@@ -245,7 +264,18 @@ internal class NasConnection(val link: TvLink) {
     fun sync(data: JSONObject) = post("sync",data)
     fun resolve(refs: JSONArray) = post("resolve",JSONObject().put("items",refs)).optJSONArray("tracks").tracks()
     fun pending(id: String) = get("pending", "command" to id).optBoolean("pending")
-    fun queue(item: Collection) = get("queue", "source" to item.source, "id" to item.id, "name" to item.name).optJSONArray("tracks").tracks()
+    fun queue(item: Collection) = listeningQueue(item).tracks
+    fun listeningQueue(item: Collection): ListeningQueue {
+        val data = get("queue", "source" to item.source, "id" to item.id, "name" to item.name)
+        val tracks = data.optJSONArray("tracks").tracks()
+        val rules = data.optJSONObject("listening")
+        val resume = data.optJSONObject("resume")
+        val selected = resume?.let { saved -> tracks.indexOfFirst { track ->
+            if (track.id > 0) track.id == saved.optLong("track_id") else track.online == saved.optString("online")
+        } } ?: -1
+        return ListeningQueue(tracks, data.optString("playlist_id").takeIf { rules?.optBoolean("remember") == true }.orEmpty(),
+            data.optString("name"), rules?.optBoolean("ordered") == true, selected, resume?.optLong("position_ms") ?: 0)
+    }
     /** Songs to go on with after one put on alone, as the browser does. */
     fun drift() = get("queue", "source" to "random").optJSONArray("tracks").tracks()
     /** Keeps this song's lyric offset on the server, for every end alike. */

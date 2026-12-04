@@ -6,13 +6,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,40 +68,66 @@ func NewManager(path string) (*Manager, error) {
 	return m, nil
 }
 
-// Base normalises what the user typed into a NAS address. Plain HTTP is refused except on
-// loopback: the NAS redirects to HTTPS anyway.
+// Base normalises the address of the NAS entry point.
 func Base(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "", errors.New("请填飞牛地址")
 	}
-	if !strings.Contains(s, "://") {
+	implicitScheme := !strings.Contains(s, "://")
+	if implicitScheme {
+		if addr, err := netip.ParseAddr(s); err == nil {
+			return httpsBase(addr.String(), defaultHTTPSPort), nil
+		}
 		s = "https://" + s
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Hostname() == "" || u.User != nil {
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.HasSuffix(u.Host, ":") ||
+		strings.Count(u.Host, ":") > 1 && !strings.HasPrefix(u.Host, "[") {
 		return "", errors.New("飞牛地址不对，例如 https://192.168.1.10:5667")
 	}
-	local := u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"
-	if u.Scheme == "http" && !local {
-		// The desktop's plain port redirects to its HTTPS neighbour.
-		if u.Port() == "5666" || u.Port() == "" {
-			u.Host = u.Hostname() + ":5667"
+	host, port := u.Hostname(), u.Port()
+	if implicitScheme && (port == "80" || port == "5666") {
+		u.Scheme = "http"
+	}
+	switch u.Scheme {
+	case "https":
+		if port == "" {
+			port = "443"
+			if implicitScheme {
+				port = defaultHTTPSPort
+			}
 		}
-		u.Scheme = "https"
+	case "http":
+		if port == "" {
+			port = "80"
+		}
+	default:
+		return "", errors.New("飞牛地址只支持 HTTP 或 HTTPS")
 	}
-	if u.Scheme != "https" && u.Scheme != "http" {
-		return "", errors.New("飞牛地址只支持 https")
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return "", errors.New("飞牛的端口须在 1 到 65535 之间")
 	}
-	if u.Scheme == "https" && u.Port() == "" {
-		u.Host += ":5667"
+	return (&url.URL{Scheme: u.Scheme, Host: net.JoinHostPort(host, port)}).String(), nil
+}
+
+func localHTTP(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "http" {
+		return false
 	}
-	return u.Scheme + "://" + u.Host, nil
+	if strings.EqualFold(u.Hostname(), "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	return err == nil && (ip.Unmap().IsPrivate() || ip.Unmap().IsLoopback())
 }
 
 // Login links an account. The password is used once and not kept; the access code, where
 // 飞牛 asks for one, is.
 func (m *Manager) Login(ctx context.Context, base, user, password, code string) error {
+	rawBase := strings.TrimSpace(base)
 	base, err := Base(base)
 	if err != nil {
 		return err
@@ -106,28 +136,81 @@ func (m *Manager) Login(ctx context.Context, base, user, password, code string) 
 	if user == "" || password == "" {
 		return errors.New("请填飞牛音乐的用户名和密码")
 	}
+	inspect := func(at string, timeout time.Duration) (string, systemConfig, string, error) {
+		requestCtx := ctx
+		if timeout > 0 {
+			bounded, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			requestCtx = bounded
+		}
+		probe := newClient(at, "", "")
+		defer probe.http.CloseIdleConnections()
+		probe.seen = new(string)
+		info, _, err := probe.inspectSystem(requestCtx, true)
+		return probe.base, info, *probe.seen, err
+	}
+	var fallback string
+	var timeout time.Duration
+	if u, err := url.Parse(rawBase); err == nil && u.Scheme == "https" && u.Port() == "" {
+		fallback = httpsBase(u.Hostname(), defaultHTTPSPort)
+		timeout = 5 * time.Second
+	} else if !strings.Contains(rawBase, "://") {
+		bare, parseErr := url.Parse("//" + rawBase)
+		if _, ipErr := netip.ParseAddr(rawBase); ipErr == nil || parseErr == nil && bare.Port() == "" {
+			entry, _ := url.Parse(base)
+			fallback = (&url.URL{Scheme: "http", Host: net.JoinHostPort(entry.Hostname(), "80")}).String()
+			timeout = 5 * time.Second
+		}
+	}
+	base, info, pin, err := inspect(base, timeout)
+	if fallback != "" && err != nil && !errors.Is(err, ErrGate) && ctx.Err() == nil {
+		otherBase, otherInfo, otherPin, otherErr := inspect(fallback, timeout)
+		if otherErr == nil || errors.Is(otherErr, ErrGate) {
+			base, info, pin, err = otherBase, otherInfo, otherPin, otherErr
+		} else if strings.HasPrefix(fallback, "http://") {
+			return fmt.Errorf("默认 HTTPS 和 HTTP 80 都没连上。请填写浏览器打开飞牛音乐时使用的完整地址（HTTP 入口：%v）", otherErr)
+		}
+	}
+	if strings.HasPrefix(base, "http://") {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil && !errors.Is(err, ErrGate) && !errors.Is(err, ErrAuth) &&
+			!errors.Is(err, errHTMLReply) && !errors.Is(err, errForbidden) {
+			return err
+		}
+		if !localHTTP(base) {
+			return errors.New("这个地址只提供 HTTP。请使用飞牛的 HTTPS 地址，或用局域网 IP 填写 HTTP 地址")
+		}
+		if err == nil && !info.identified() {
+			return errors.New("这个 HTTP 地址没有返回可识别的飞牛音乐信息，请核对端口")
+		}
+		if !strings.HasPrefix(strings.ToLower(rawBase), "http://") {
+			return errors.New("这个端口提供的是 HTTP。确认在可信局域网后，请在地址开头明确填写 http:// 再连接")
+		}
+	}
 	m.mu.RLock()
-	if code == "" && m.ses != nil && m.ses.Base == base {
-		code = m.ses.Code
+	if code == "" && m.ses != nil {
+		if saved, err := Base(m.ses.Base); err == nil && saved == base {
+			code = m.ses.Code
+		}
 	}
 	m.mu.RUnlock()
-	probe := newClient(base, "", "")
-	probe.seen = new(string)
-	// The certificate is not known yet, so the code waits: whoever answers here could be anyone.
-	name, version, err := probe.system(ctx)
-	if errors.Is(err, ErrAuth) { // nobody has to sign in for this
-		err = ErrGate
-	}
-	if errors.Is(err, ErrGate) && strings.TrimSpace(code) != "" {
-		err = nil
-	}
 	if err != nil {
-		return err
+		switch {
+		case strings.TrimSpace(code) != "" && (errors.Is(err, ErrGate) || errors.Is(err, ErrAuth) ||
+			errors.Is(err, errHTMLReply) || errors.Is(err, errForbidden)):
+		case errors.Is(err, ErrAuth):
+			return errors.New("这个地址要求验证。请核对飞牛的地址和端口，开启了访问码就填上再连接")
+		default:
+			return err
+		}
 	}
-	pin := *probe.seen
 	// From here on only the certificate just seen is accepted.
 	c := newClient(base, "", pin)
+	defer c.http.CloseIdleConnections()
 	c.gate = newGate(code)
+	name, version := info.Name, info.Version
 	if name == "" && version == "" {
 		if name, version, err = c.system(ctx); err != nil {
 			return err
@@ -136,9 +219,6 @@ func (m *Manager) Login(ctx context.Context, base, user, password, code string) 
 	b := make([]byte, 16)
 	crand.Read(b)
 	s := Session{Base: base, User: user, DeviceID: hex.EncodeToString(b), Cert: pin, LinkedAt: time.Now().UTC(), Server: name, Version: version}
-	if c.gate.n > 0 { // it did ask
-		s.Code = c.gate.code
-	}
 	if s.Token, err = c.login(ctx, user, password, s.DeviceID); err != nil {
 		return err
 	}
@@ -146,6 +226,9 @@ func (m *Manager) Login(ctx context.Context, base, user, password, code string) 
 	cl.gate = c.gate
 	if _, err := cl.songs(ctx, 1, 1); err != nil {
 		return err
+	}
+	if c.gate.n > 0 {
+		s.Code = c.gate.code
 	}
 	raw, _ := json.Marshal(s)
 	if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {

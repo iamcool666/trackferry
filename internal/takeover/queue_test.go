@@ -338,3 +338,50 @@ func TestOnlineListPlaysInItsOrderFromTheSongPicked(t *testing.T) {
 		t.Fatal("a song outside the list was taken", err)
 	}
 }
+
+func TestMixedListKeepsItsOrderAndFallsBackByName(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{ModeLoop, ModeShuffle} {
+		t.Run(mode, func(t *testing.T) {
+			d, _, _, _ := queueSetup(t)
+			var keys []string
+			d.Online = func(_ context.Context, key string) (*routing.Route, error) {
+				keys = append(keys, key)
+				if key == "qq:gone" {
+					return nil, errors.New("会员歌")
+				}
+				return routing.ForTest("歌", "人"), nil
+			}
+			dev, _ := d.Store.Device(ctx, "d1")
+			if err := d.Store.SetSetting(ctx, settingMode+dev.DeviceID, mode); err != nil {
+				t.Fatal(err)
+			}
+			items := []Item{{ID: 1}, {Online: "qq:gone", Title: "晴天", Artist: "周杰伦"}, {ID: 4}, {Online: "kw:b", Title: "稻香"}}
+			if _, err := d.PlayItems(ctx, dev, "热歌榜", items, 1); err != nil {
+				t.Fatal(err)
+			}
+			q := d.queued(dev.DeviceID)
+			if len(keys) != 2 || keys[0] != "qq:gone" || keys[1] != online.NameKey("晴天", "周杰伦") {
+				t.Fatal("no fallback by name", keys)
+			}
+			if q.ids[q.pos] != -2 || q.outside[-2].Online != "qq:gone" || len(q.ids) != 4 {
+				t.Fatal(q.ids, q.pos, q.outside)
+			}
+			if mode == ModeLoop && !slices.Equal(q.ids, []int64{1, -2, 4, -4}) {
+				t.Fatal("chart order lost", q.ids)
+			}
+		})
+	}
+}
+
+func TestProgressKeepsTheListsOwnSong(t *testing.T) {
+	d, _, _, _ := queueSetup(t)
+	var got store.PlaylistProgress
+	d.RecordProgress = func(_ context.Context, _ string, p store.PlaylistProgress) error { got = p; return nil }
+	q := &queue{dev: "d1", ids: []int64{-1}, outside: map[int64]Item{-1: {Online: "netease:7", Title: "第一集"}}, playlistID: "p", sessionMS: 1}
+	rt := routing.ForTest("第一集", "") // found on another platform this time
+	d.progressOf(q, rt)(1000, false)
+	if got.Online != "netease:7" || got.TrackID != 0 || got.Position != 1000 {
+		t.Fatalf("%+v", got)
+	}
+}

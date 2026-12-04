@@ -1,12 +1,37 @@
 import { flushSync } from 'react-dom';
 
 export type Page = 'welcome' | 'home' | 'search' | 'flow' | 'say' | 'library' | 'speakers' | 'account' | 'more' | 'tv' | 'charts';
-export interface Place { page: Page; kind?: 'album' | 'artist' | 'playlist' | 'favorites' | 'playlists' | 'missing'; id?: string }
+export type CatalogKind = 'artists' | 'albums';
+export type CatalogSort = 'name' | 'tracks' | 'added';
+export interface Place {
+  page: Page;
+  kind?: 'album' | 'artist' | CatalogKind | 'playlist' | 'favorites' | 'playlists' | 'missing';
+  id?: string;
+  catalogPage?: number;
+  sort?: CatalogSort;
+}
+
+export function catalogSort(kind: CatalogKind, sort?: string): CatalogSort {
+  return sort === 'name' || sort === 'tracks' ? sort : kind === 'artists' ? 'tracks' : 'added';
+}
+
+export function isLibraryCatalog(place: Place | null) {
+  return place?.page === 'library' && (place.kind === 'artists' || place.kind === 'albums');
+}
 
 const pages: Page[] = ['welcome', 'home', 'search', 'flow', 'say', 'library', 'speakers', 'account', 'more', 'tv', 'charts'];
 
 export function readPlace(): Place | null {
-  const [p, kind, ...rest] = location.hash.replace(/^#\/?/, '').split('/');
+  const hash = location.hash.replace(/^#\/?/, '');
+  const catalog = /^library\/(artists|albums)(?:\?(.*))?$/.exec(hash);
+  if (catalog) {
+    const kind = catalog[1] as CatalogKind;
+    const query = new URLSearchParams(catalog[2]);
+    const rawPage = query.get('page') ?? '';
+    const page = Number(rawPage);
+    return { page: 'library', kind, catalogPage: /^\d+$/.test(rawPage) && Number.isSafeInteger(page) && page > 0 ? page : 1, sort: catalogSort(kind, query.get('sort') ?? undefined) };
+  }
+  const [p, kind, ...rest] = hash.split('/');
   const page = p === 'commands' ? 'home' : (p as Page);
   if (!pages.includes(page)) return null;
   // 榜单 had been under 曲库: those links still lead there.
@@ -27,6 +52,13 @@ export function readPlace(): Place | null {
 export function href(p: Place) {
   if (p.page === 'flow' && p.id) return `#/flow/${p.id}`;
   if (p.page === 'charts' && p.id) return `#/charts/${p.id}`; // 平台/榜单，都是小写字母
+  if (p.page === 'library' && (p.kind === 'artists' || p.kind === 'albums')) {
+    const query = new URLSearchParams();
+    const sort = catalogSort(p.kind, p.sort);
+    if (sort !== catalogSort(p.kind)) query.set('sort', sort);
+    if (p.catalogPage && p.catalogPage > 1) query.set('page', String(p.catalogPage));
+    return `#/library/${p.kind}${query.size ? `?${query}` : ''}`;
+  }
   return `#/${p.page}${p.kind ? `/${p.kind}${p.id ? `/${encodeURIComponent(p.id)}` : ''}` : ''}`;
 }
 

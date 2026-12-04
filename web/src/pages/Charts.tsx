@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { api, ApiError, type ChartPlatform, type ChartView, type Device, type ListEntry, type ListInfo, type ListSummary, type OnlineSong, type Track } from '../api';
-import { onlineHere } from '../here';
+import { api, ApiError, type ChartPlatform, type ChartView, type Collection, type Device, type ListEntry, type ListInfo, type ListSummary, type Track } from '../api';
+import { EntryMenu } from '../components/EntryMenu';
 import { Cover } from '../components/Cover';
 import { More, useGrow } from '../components/More';
 import { Notice } from '../components/Notice';
-import { Play } from '../components/Play';
+import { Play, usePlayOn } from '../components/Play';
 import { length, singer, singers } from '../copy';
 import { Singers } from '../components/Singers';
 import { href, type Place } from '../nav';
@@ -13,7 +13,7 @@ import { lookFor } from './Search';
 
 type Nav = (p: Place, from?: Element | null) => void;
 type Detail = { list: ListInfo; entries: ListEntry[]; tracks: Track[]; summary: ListSummary };
-type Show = 'all' | 'library' | 'plays';
+type Show = 'all' | 'library';
 
 const LAST = 'trackferry.charts';
 
@@ -30,43 +30,42 @@ function start(at?: string): [string, string] {
   return [p || 'netease', k || ''];
 }
 
-const word = (e: ListEntry) => e.state === 'library' ? '曲库有' : e.state === 'online' ? (e.by_name ? '按歌名找' : '在线') : '放不了';
 const coverOf = (e: ListEntry) => e.track?.cover ?? e.cover;
 const two = (n: number) => String(n).padStart(2, '0');
+const search = (e: ListEntry, navigate: Nav) => { lookFor(`${e.title} ${e.artist}`.trim()); navigate({ page: 'search' }); };
 
-function onlineOf(e: ListEntry): OnlineSong | null {
-  return e.state === 'online' && e.key ? { key: e.key, source: (e.source ?? 'kuwo') as OnlineSong['source'], title: e.title, artist: e.artist, album: e.album, duration_ms: e.duration_ms ?? 0, restricted: false, cover: e.cover } : null;
-}
-
-/** The button a song has: play it from the library or online, or go and look for it. */
-function Act({ e, id, devices, navigate }: { e: ListEntry; id: string; devices: Device[]; navigate: Nav }) {
-  const o = onlineOf(e);
-  if (e.track) return <Play what={{ collection: { source: 'playlist', id }, start: e.track.id }} title={e.title} devices={devices} />;
-  if (o) return <Play what={{ single: { source: 'online', id: o.key, title: e.title, artist: e.artist }, song: onlineHere(o) }} title={e.title} devices={devices} />;
+/** The big button of the song in focus: the chart from it, or a search for one no platform has. */
+function Act({ e, from, devices, navigate }: { e: ListEntry; from: Collection; devices: Device[]; navigate: Nav }) {
+  if (e.state !== 'missing') return <Play what={{ collection: from, ref: e.ref }} title={e.title} devices={devices} />;
   return (
-    <button type="button" className="play-btn bd-find" aria-label={`去搜${e.title}`} title="去搜一下" onClick={() => { lookFor(`${e.title} ${e.artist}`.trim()); navigate({ page: 'search' }); }}>
+    <button type="button" className="play-btn bd-find" aria-label={`去搜${e.title}`} title="去搜一下" onClick={() => search(e, navigate)}>
       <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M13 13l5 5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
     </button>
   );
 }
 
 function Who({ e, navigate }: { e: ListEntry; navigate: Nav }) {
-  if (!singer(e.artist) || !e.track) return <span className="bd-who">{singers(e.artist).join(' / ') || '没有歌手信息'}</span>;
+  if (!singer(e.artist) || !e.track) return <span className="bd-who">{singers(e.artist).join(' / ') || '没有歌手信息'}{e.why && <em className="why"> · {e.why}，放的时候跳过</em>}</span>;
   return <Singers className="bd-who" name={e.artist} to={(a) => href({ page: 'library', kind: 'artist', id: a })} go={(a) => navigate({ page: 'library', kind: 'artist', id: a })} />;
 }
 
-/** A title; one the library has is gone over with the marker. */
-const Title = ({ e }: { e: ListEntry }) => <b className="bd-title">{e.state === 'library' ? <mark>{e.title}</mark> : e.title}</b>;
+const Title = ({ e }: { e: ListEntry }) => <b className="bd-title">{e.title}</b>;
 
-function Row({ e, rank, id, devices, navigate, onLook }: { e: ListEntry; rank: number; id: string; devices: Device[]; navigate: Nav; onLook: () => void }) {
+/** A song of the chart: a tap plays the chart from it; one no platform has goes to a search. */
+function Row({ e, rank, from, devices, navigate, onLook, onPlay, busy, failed }: { e: ListEntry; rank: number; from: Collection; devices: Device[]; navigate: Nav; onLook: () => void; onPlay: () => void; busy: boolean; failed: boolean }) {
+  const state = failed || e.why ? 'failed' : e.state;
+  const tap = (x: React.MouseEvent) => {
+    if ((x.target as Element).closest('a, button')) return;
+    if (e.state === 'missing') search(e, navigate); else onPlay();
+  };
   return (
-    <li className={`bd-row is-${e.state} ${rank <= 3 ? `bd-top bd-top${rank}` : ''}`} style={{ '--d': `${Math.min(rank, 14) * 35}ms` } as CSSProperties} onMouseEnter={onLook} onFocus={onLook}>
-      <span className="bd-rank num">{two(rank)}</span>
+    <li className={`bd-row is-${state} ${busy ? 'is-busy' : ''} ${rank <= 3 ? `bd-top bd-top${rank}` : ''}`} style={{ '--d': `${Math.min(rank, 14) * 35}ms` } as CSSProperties} onMouseEnter={onLook} onClick={tap}>
+      <span className="bd-rank num">{busy ? <span className="spinner spinner-tiny" /> : two(rank)}</span>
       <Cover cover={coverOf(e)} title={e.title} artist={e.artist} />
-      <span className="bd-name"><Title e={e} /><Who e={e} navigate={navigate} /></span>
-      <span className={`bd-state bd-st-${e.state}`}>{word(e)}</span>
+      <button type="button" className="bd-name" onClick={() => { onLook(); if (e.state === 'missing') search(e, navigate); else onPlay(); }} aria-label={`从《${e.title}》开始放`}><Title e={e} /><span className="bd-who">{singers(e.artist).join(' / ') || '没有歌手信息'}</span></button>
+      <span className={`bd-state bd-st-${state}`} title={e.why}>{state === 'library' ? '曲库' : state === 'missing' ? '没找到' : state === 'failed' ? '放不了' : ''}</span>
       <span className="num bd-len">{length(e.track?.duration_ms ?? e.duration_ms)}</span>
-      <Act e={e} id={id} devices={devices} navigate={navigate} />
+      <EntryMenu e={e} from={e.state === 'missing' ? null : { collection: from, ref: e.ref }} devices={devices} navigate={navigate} />
     </li>
   );
 }
@@ -84,6 +83,9 @@ export function Charts({ at, devices, navigate }: { at?: string; devices: Device
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; to?: Place } | null>(null);
   const { shown, grow } = useGrow();
+  const player = usePlayOn(devices);
+  const [pressed, setPressed] = useState('');
+  const [failed, setFailed] = useState<Set<string>>(new Set());
 
   useEffect(() => { api.charts().then((r) => setPs(r.platforms)).catch((e) => setError((e as ApiError).message)); }, []);
   const p = ps?.find((x) => x.key === plat) ?? ps?.[0];
@@ -100,7 +102,7 @@ export function Charts({ at, devices, navigate }: { at?: string; devices: Device
   useEffect(() => {
     if (!id) return;
     let live = true;
-    setD(null); setError(null); setSaid(null); setShow('all'); setLook(0);
+    setD(null); setError(null); setSaid(null); setShow('all'); setLook(0); setFailed(new Set());
     api.listDetail(id).then((r) => { if (live) setD(r); }).catch((e) => { if (live) setError((e as ApiError).message); });
     const there = `${p!.key}/${k}`;
     history.replaceState(null, '', href({ page: 'charts', id: there }));
@@ -113,9 +115,7 @@ export function Charts({ at, devices, navigate }: { at?: string; devices: Device
 
   const rows = useMemo(() => {
     const all = (d?.entries ?? []).map((e, i) => ({ e, rank: i + 1 }));
-    if (show === 'library') return all.filter(({ e }) => e.state === 'library');
-    if (show === 'plays') return all.filter(({ e }) => e.state !== 'missing');
-    return all;
+    return show === 'library' ? all.filter(({ e }) => e.state === 'library') : all;
   }, [d, show]);
 
   const save = async () => {
@@ -131,6 +131,16 @@ export function Charts({ at, devices, navigate }: { at?: string; devices: Device
   const s = d?.summary;
   const counts = views[p?.key ?? ''];
   const f = d?.entries[look];
+  const from: Collection = show === 'library' ? { source: 'playlist', id, only: 'library' } : { source: 'playlist', id };
+  const plays = s ? s.library + s.online : 0;
+  const dead = d ? d.entries.filter((e) => e.why).length : 0;
+  const playFrom = async (e: ListEntry) => {
+    if (player.busy) return;
+    setPressed(e.ref);
+    const ok = await player.go({ collection: from, ref: e.ref });
+    setPressed('');
+    if (!ok) setFailed((x) => new Set(x).add(e.ref));
+  };
 
   return (
     <article className="board">
@@ -147,7 +157,7 @@ export function Charts({ at, devices, navigate }: { at?: string; devices: Device
               const mine = v && !v.error ? v.summary.library : 0;
               return (
                 <button key={c.key} type="button" aria-pressed={c.key === k} onClick={() => setKey(c.key)}>
-                  {c.title}{mine > 0 && <sup className="num" title={`曲库有 ${mine} 首`}>{mine}</sup>}
+                  {c.title}{mine > 0 && <small className="num" title={`曲库有 ${mine} 首`}>{mine}</small>}
                 </button>
               );
             })}
@@ -169,31 +179,38 @@ export function Charts({ at, devices, navigate }: { at?: string; devices: Device
                 </figure>
                 <div className="bd-focus-say">
                   <span className="bd-name"><Title e={f} /><Who e={f} navigate={navigate} /></span>
-                  <Act e={f} id={id} devices={devices} navigate={navigate} />
+                  <Act e={f} from={from} devices={devices} navigate={navigate} />
                 </div>
               </div>
             )}
-            <p className="bd-lede">这 {s.total} 首里，你的曲库有 <mark className="num">{s.library}</mark> 首{s.online > 0 && <>，另有 {s.online} 首在线能放</>}。</p>
+            <dl className="bd-stats num">
+              <div><dt>在榜</dt><dd>{s.total}</dd></div>
+              <div className="bd-stat-mine"><dt>曲库有</dt><dd>{s.library}</dd></div>
+              {s.online > 0 && <div><dt>在线能放</dt><dd>{s.online}</dd></div>}
+              {s.total - plays > 0 && <div className="bd-stat-none"><dt>放不了</dt><dd>{s.total - plays}</dd></div>}
+            </dl>
             <div className="bd-acts">
-              {s.library > 0 && <Play what={{ collection: { source: 'playlist', id }, snapshot: { list: `${p?.name}${title}`, tracks: d.tracks } }} title={`${title}里曲库有的歌`} devices={devices} label={`按名次放曲库里的 ${s.library} 首`} />}
-              <button type="button" className="bd-link" disabled={busy} onClick={save}>{busy ? '正在存…' : '存成歌单'}</button>
-              {s.library < s.total && <a className="bd-link" href={`/api/lists/${encodeURIComponent(id)}/missing.csv`} download>导出曲库没有的</a>}
+              {plays > 0 && <Play what={{ collection: from }} title={show === 'library' ? `${title}里曲库有的歌` : title} devices={devices} label={show === 'library' ? `播放这 ${s.library} 首` : plays < s.total ? `播放能放的 ${plays} 首` : `播放全榜 ${plays} 首`} ordered="按名次" />}
+              <button type="button" className="btn btn-small btn-line" disabled={busy} onClick={save}>{busy ? '正在存…' : '存成歌单'}</button>
             </div>
-            <p className="bd-when num">{p?.name} · {ago(d.list.synced_ms)}读的 · 每半小时一读</p>
+            <p className="bd-when num">{p?.name} · {ago(d.list.synced_ms)}更新{s.library < s.total && <> · <a href={`/api/lists/${encodeURIComponent(id)}/missing.csv`} download>导出曲库没有的</a></>}</p>
             {p && !p.plays && <p className="bd-when">QQ 音乐的歌这里放不了：曲库没有的，按歌名到开着的平台上找。</p>}
+            {dead > 0 && <p className="bd-when">{dead} 首刚试过放不了（多是会员歌，别家也没有），放的时候自动跳过，半天后再试；点一下去搜别的版本。</p>}
+            {s.total - plays - dead > 0 && <p className="bd-when">{s.total - plays - dead} 首在开着的平台上都没找到，放的时候跳过；点一下去搜。</p>}
             {said && <Notice tone="info" title={said.text}>{said.to && <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate(said.to!)}>去看看</button></div>}</Notice>}
           </aside>
 
           <section className="bd-main">
             <div className="bd-filter">
-              {([['all', '全榜'], ['library', '只看曲库有的'], ['plays', '只看能放的']] as [Show, string][]).map(([v, l]) => (
+              {([['all', '全榜'], ['library', '只看曲库有的']] as [Show, string][]).map(([v, l]) => (
                 <button key={v} type="button" aria-pressed={show === v} onClick={() => setShow(v)}>{l}</button>
               ))}
             </div>
             <ol key={id + show} className="bd-list">
-              {rows.slice(0, shown).map(({ e, rank }) => <Row key={rank} e={e} rank={rank} id={id} devices={devices} navigate={navigate} onLook={() => setLook(rank - 1)} />)}
+              {rows.slice(0, shown).map(({ e, rank }) => <Row key={rank} e={e} rank={rank} from={from} devices={devices} navigate={navigate} onLook={() => setLook(rank - 1)} onPlay={() => playFrom(e)} busy={pressed === e.ref} failed={failed.has(e.ref)} />)}
             </ol>
             {shown < rows.length && <More onMore={grow} />}
+            {player.toast}
             {!rows.length && <p className="muted bd-none">{show === 'library' ? '这张榜上的歌，曲库里一首都还没有。' : '没有。'}</p>}
           </section>
         </div>

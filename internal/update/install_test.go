@@ -26,6 +26,8 @@ type world struct {
 	body string // the binary on offer
 	sig  string
 	file string // its name in the release
+	// packaged: a system package's build, as the 飞牛 app is
+	packaged bool
 }
 
 func newWorld(t *testing.T) *world {
@@ -61,6 +63,7 @@ func (w *world) sign(version, body string) string {
 func (w *world) install() string {
 	done := make(chan struct{})
 	c := New("madrays/trackferry", "1.0.0", true, slog.New(slog.DiscardHandler))
+	c.Packaged = w.packaged
 	c.Installer = &Installer{Data: w.data, Restart: func() { close(done) },
 		Backup: func(_ context.Context, p string) error { return os.WriteFile(p, []byte("backup"), 0o600) },
 		Try:    func(context.Context, string) (string, error) { return "trackferry 1.2.0 (abc)\n", nil }}
@@ -221,5 +224,51 @@ func TestAssetNames(t *testing.T) {
 	}
 	if got := TVAssets("1.9.0", "armeabi-v7a"); len(got) != 1 || got[0] != "trackferry-tv-1.9.0-android-armeabi-v7a.apk" {
 		t.Error(got)
+	}
+}
+
+// A package's build installs only once early updates are on, and marks what it installed so
+// the package's start script keeps it.
+func TestPackagedInstallsOnlyEarly(t *testing.T) {
+	w := newWorld(t)
+	w.packaged = true
+	c := New("madrays/trackferry", "1.0.0", true, slog.New(slog.DiscardHandler))
+	c.Packaged = true
+	c.Installer = &Installer{Data: w.data}
+	c.remember(&release{Tag: "v1.2.0", URL: "https://github.com/x"}, nil)
+	if st := c.Status(); st.Installable || st.Early {
+		t.Fatalf("installable before early updates: %+v", st)
+	}
+	if err := c.Install(context.Background()); !errors.Is(err, ErrPackaged) {
+		t.Fatalf("installed with early updates off: %v", err)
+	}
+	if err := c.SetEarly(true); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.Status(); !st.Installable || !st.Early {
+		t.Fatalf("early updates on: %+v", st)
+	}
+	if e := w.install(); e != "" {
+		t.Fatal(e)
+	}
+	if !w.record().Early {
+		t.Fatal("not marked as installed early")
+	}
+	// Off stops what is to come; what was installed early runs on.
+	if err := c.SetEarly(false); err != nil || EarlyOn(w.data) {
+		t.Fatal("still on", err)
+	}
+	if p, _ := w.launch("1.0.0", true); filepath.Base(p) != "trackferry-1.2.0" {
+		t.Fatal("the version installed early was dropped:", p)
+	}
+	// The package catches up: its own program runs again.
+	if p, _ := w.launch("1.2.0", true); p != "" || w.record().Version != "" {
+		t.Fatal("did not go back to the package's program:", p)
+	}
+	// Not a package's build: there is no switch.
+	plain := New("madrays/trackferry", "1.0.0", true, slog.New(slog.DiscardHandler))
+	plain.Installer = &Installer{Data: w.data}
+	if plain.SetEarly(true) == nil {
+		t.Fatal("switched early updates on for an image")
 	}
 }

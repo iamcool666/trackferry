@@ -122,9 +122,17 @@ export function tally(routes: (Route | null)[]) {
 }
 
 /** A song sent from the library, as if it had been asked for. */
+/** The platform an online song is from: what it says, or else the start of its key (netease:…).
+ *  A song found by name says nothing until it is played. */
+export function onlineFrom(key?: string, source?: string): string | undefined {
+  if (source) return source;
+  const [p] = (key ?? '').split(':');
+  return key?.includes(':') && p !== 'name' ? p : undefined;
+}
+
 export function pushed(run?: TakeoverRun | null): Route | null {
   const s = run?.song;
-  return s ? { preview: false, decision: 'local', source: 'library', ms: 0, layers: [], track_id: s.track_id, list: s.list, title: s.title, artist: s.artist, album: s.album, cover: s.cover, duration_ms: s.duration_ms } as unknown as Route : null;
+  return s ? { preview: false, decision: 'local', source: s.online ? onlineFrom(s.online, s.source) : 'library', ms: 0, layers: [], track_id: s.track_id, list: s.list, title: s.title, artist: s.artist, album: s.album, cover: s.cover, duration_ms: s.duration_ms } as unknown as Route : null;
 }
 
 /** What played, in words the page can show: 洛雪's songs name the platform they came from. */

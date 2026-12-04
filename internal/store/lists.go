@@ -341,7 +341,7 @@ func (s *Store) RemoveListItem(ctx context.Context, id int64, it ListItem) (bool
 // FavoriteTracks are the songs of the library marked as favourites in the database, whatever
 // source they belong to.
 func (s *Store) FavoriteTracks(ctx context.Context) ([]TrackRow, error) {
-	rows, err := s.rd.QueryContext(ctx, `SELECT path, title, artist, album, duration_ms FROM tracks WHERE favorite = 1 ORDER BY id`)
+	rows, err := s.rd.QueryContext(ctx, `SELECT path, title, artist, album, duration_ms, guid FROM tracks WHERE favorite = 1 ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +349,7 @@ func (s *Store) FavoriteTracks(ctx context.Context) ([]TrackRow, error) {
 	var out []TrackRow
 	for rows.Next() {
 		var t TrackRow
-		if err := rows.Scan(&t.Path, &t.Title, &t.Artist, &t.Album, &t.DurationMS); err != nil {
+		if err := rows.Scan(&t.Path, &t.Title, &t.Artist, &t.Album, &t.DurationMS, &t.GUID); err != nil {
 			return nil, err
 		}
 		out = append(out, t)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, ApiError, reportOf, songsIn, type FeiniuInfo, type FeiniuServer, type LibraryStatus } from '../api';
+import { api, ApiError, reportOf, songsIn, type FeiniuDiscovery, type FeiniuInfo, type LibraryStatus } from '../api';
 import { Notice } from './Notice';
 import { Pick } from './Pick';
 import { Setting, type Light } from './Setting';
@@ -15,10 +15,9 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
   const [info, setInfo] = useState<FeiniuInfo | null>(null);
   const [lib, setLib] = useState<LibraryStatus | null>(null);
   const [editing, setEditing] = useState(false);
-  const [base, setBase] = useState('');
-  const [found, setFound] = useState<{ servers: FeiniuServer[]; blocked: string[]; relay: boolean } | null>(null);
-  const [looking, setLooking] = useState(false);
-  const [manual, setManual] = useState(false);
+  const [address, setAddress] = useState<string | null>(null);
+  const [search, setSearch] = useState<FeiniuDiscovery | 'looking' | 'failed'>('looking');
+  const [searchTurn, setSearchTurn] = useState(0);
   const [user, setUser] = useState('');
   const [pw, setPw] = useState('');
   const [code, setCode] = useState('');
@@ -30,6 +29,11 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
   // 开关的乐观值：点下去立刻动，服务器回话后以服务器为准。
   const [flip, setFlip] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const found = typeof search === 'object' ? search : null;
+  const servers = found?.servers ?? [];
+  const httpBase = found?.http_base;
+  const base = address ?? (info?.feiniu.base || (servers.length === 1 ? servers[0].base : ''));
+  const target = base.trim();
 
   const load = useCallback(async () => {
     try {
@@ -68,26 +72,42 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (await act(() => api.linkFeiniu(base.trim() || info!.feiniu.base || '', user.trim(), pw, code.trim()))) { setEditing(false); setConnecting(false); setCode(''); sourcesChanged(); }
-    setPw('');
+    if (!target || busy) return;
+    if (await act(() => api.linkFeiniu(target, user.trim(), pw, code.trim()))) {
+      closeForm();
+      sourcesChanged();
+    }
   };
 
-  // Open the form and 飞牛音乐 is looked for; nobody should have to type an address.
+  const closeForm = () => {
+    setEditing(false);
+    setConnecting(false);
+    setAddress(null);
+    setPw('');
+    setCode('');
+    setGate(false);
+    setError(null);
+    setSearch('looking');
+  };
+  const chooseAddress = (next: string) => {
+    if (next === base) return;
+    setAddress(next);
+    setGate(false);
+    setCode('');
+    setError(null);
+  };
+
   const wantsForm = !!info && (editing || connecting || info.feiniu.expired);
-  const look = useCallback(async () => {
-    setLooking(true);
-    try {
-      const d = await api.discoverFeiniu();
-      setFound(d);
-      setBase((b) => b || d.servers[0]?.base || '');
-    } catch (e) {
-      setFound({ servers: [], blocked: [], relay: true });
-      setError((e as ApiError).message);
-    } finally {
-      setLooking(false);
-    }
-  }, []);
-  useEffect(() => { if (wantsForm) look(); }, [wantsForm, look]);
+  useEffect(() => {
+    if (!wantsForm) return;
+    const controller = new AbortController();
+    setSearch('looking');
+    api.discoverFeiniu(controller.signal).then(
+      (result) => { if (!controller.signal.aborted) setSearch(result); },
+      () => { if (!controller.signal.aborted) setSearch('failed'); },
+    );
+    return () => controller.abort();
+  }, [wantsForm, searchTurn]);
 
   const every = async (h: number) => {
     setLib((x) => x && { ...x, every_minutes: h });
@@ -100,8 +120,15 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
   if (!info || !lib) return <Setting id="feiniu" icon={<SourceIcon name="feiniu" />} title="飞牛音乐">{error ? <Notice tone="error" title={error} /> : <span className="spinner" />}</Setting>;
   const f = info.feiniu;
   const on = flip ?? (serving || connecting);
-  const form = editing || connecting || f.expired;
-  const asksCode = gate || f.code || !!code || !!found?.servers.some((s) => s.gate && s.base === base);
+  const savedCode = f.code && target === f.base;
+  const asksCode = gate || savedCode || !!code || servers.some((s) => s.gate && s.base === target);
+  const searchMessage = search === 'looking' ? '正在查找飞牛音乐，也可以直接填地址。'
+    : search === 'failed' ? '自动查找失败，可以直接填地址连接。'
+    : httpBase ? '发现了局域网 HTTP 地址。确认网络可信后，可以用它连接。'
+    : found?.reason === 'unavailable' ? '有地址响应了，但音乐接口暂时不可用。请确认飞牛音乐已启动。'
+    : found?.reason === 'unexpected' ? '收到的响应无法确认是飞牛音乐。请核对飞牛系统的地址和端口。'
+    : found?.relay ? '通过中转也没找到飞牛音乐。可以试试填写 NAS 的局域网地址。'
+    : '未自动找到飞牛音乐。确认应用已启动后，可以填写 NAS 的地址。';
   const n = (v: number) => v.toLocaleString('zh-CN');
   const last = reportOf(lib.last, 'feiniu');
   // 不止一个来源开着时，这张卡只数飞牛自己读进来的歌（几处都有的歌合并前的数）。
@@ -111,7 +138,7 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
   const toggle = async (next: boolean) => {
     setError(null);
     if (next && !f.linked) { setConnecting(true); return; } // 还没连：先连，连上就是开
-    if (!next && connecting && !f.linked) { setConnecting(false); return; }
+    if (!next && connecting && !f.linked) { closeForm(); return; }
     setFlip(next);
     setBusy(true);
     try {
@@ -132,16 +159,16 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
     : !serving ? '已关，账号还连着'
     : running ? '正在同步'
     : `${n(own)} 首`;
-  const says = connecting && !f.linked ? '选一台飞牛音乐，用飞牛音乐里的账号登录'
+  const says = connecting && !f.linked ? '选一台飞牛或填写地址，再用飞牛音乐里的账号登录'
     : f.linked ? <>{f.server || '飞牛'} · {f.user}{!serving && '。关着时曲库不从这里读，再打开不用重新登录'}</>
     : '打开后它的歌、封面、歌词、收藏和歌单都进曲库；可以和别的曲库一起开';
 
   return (
     <Setting id="feiniu" icon={<SourceIcon name="feiniu" />} title="飞牛音乐" light={light ?? 'off'} state={state} says={says}
-      toggle={{ on, onToggle: toggle, busy: busy && flip !== null, label: on ? '关掉飞牛音乐' : '用飞牛音乐当曲库', expand: form }}
-      actions={f.linked && serving && !form ? <><button className="btn" disabled={running || busy} onClick={() => act(api.scanLibrary)}>{running ? <><span className="spinner spinner-tiny" />正在同步</> : '立即同步'}</button><button className="btn btn-quiet" onClick={() => setEditing(true)}>换个用户</button><button className="btn btn-quiet" onClick={() => setConfirm(true)}>断开</button></> : undefined}>
+      toggle={{ on, onToggle: toggle, busy, label: on ? '关掉飞牛音乐' : '用飞牛音乐当曲库', expand: wantsForm }}
+      actions={f.linked && serving && !wantsForm ? <><button className="btn" disabled={running || busy} onClick={() => act(api.scanLibrary)}>{running ? <><span className="spinner spinner-tiny" />正在同步</> : '立即同步'}</button><button className="btn btn-quiet" onClick={() => setEditing(true)}>换个用户</button><button className="btn btn-quiet" onClick={() => setConfirm(true)}>断开</button></> : undefined}>
         {f.expired && <Notice tone="error" title="飞牛音乐的登录已失效"><p>重新登录后继续使用，曲库不用重建。</p></Notice>}
-        {f.linked && serving && !form && (
+        {f.linked && serving && !wantsForm && (
           <>
             <dl className="tally">
               <div><dd className="num">{n(running ? seen : own)}</dd><dt>{running ? '首已读' : '首歌'}</dt></div>
@@ -161,31 +188,32 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
             </dl>
           </>
         )}
-        {confirm && !form && (
+        {confirm && !wantsForm && (
           <div className="confirm">
             <p>断开后删除保存的登录，飞牛音乐的开关随之关上，曲库里只来自它的歌下次同步时清掉；别的曲库照常。飞牛音乐里的内容不受影响。</p>
             <div className="card-actions"><button className="btn btn-danger" disabled={busy} onClick={async () => { if (await act(api.unlinkFeiniu)) { setConfirm(false); sourcesChanged(); } }}>确认断开</button><button className="btn btn-quiet" onClick={() => setConfirm(false)}>取消</button></div>
           </div>
         )}
-        {form && (
+        {wantsForm && (
           <form className="form" onSubmit={submit}>
-            <div className="finder" aria-live="polite">
-              {looking ? <p><span className="radar" aria-hidden="true" />正在找飞牛音乐</p> : found && found.servers.length > 0 ? (
-                <ul>{found.servers.map((s) => (
-                  <li key={s.base}><button type="button" aria-pressed={!manual && base === s.base} onClick={() => { setManual(false); setBase(s.base); }}><b>{s.name || '飞牛'}</b><span>{s.gate ? '开了访问码' : `飞牛音乐 ${s.version}`}</span><small>{s.base.includes('127.0.0.1') ? '就在这台 NAS 上' : s.base.replace('https://', '')}</small></button></li>
+            <div className="finder">
+              {servers.length > 0 ? (
+                <ul aria-label="找到的飞牛音乐">{servers.map((s) => (
+                  <li key={s.base}><button type="button" disabled={busy} aria-pressed={target === s.base} onClick={() => chooseAddress(s.base)}><b>{s.name || '飞牛音乐'}</b><span>{s.gate ? '需要访问码' : s.version}</span><small>{s.base}</small></button></li>
                 ))}</ul>
-              ) : found && (
-                found.relay ? <p>NAS 上的飞牛音乐没有应答，确认它已安装并启动。</p> : found.blocked.length ? <div className="blocked"><p>容器连不到这台 NAS。在 compose.yaml 里用 host 网络，再执行：</p><pre>docker compose up -d</pre></div> : <p>附近没有找到飞牛音乐，确认它已安装并启动。</p>
-              )}
-              {!looking && found && <span className="finder-act"><button type="button" className="link" onClick={look}>重新找</button>{!manual && <button type="button" className="link" onClick={() => setManual(true)}>手动填地址</button>}</span>}
+              ) : <p role="status">{search === 'looking' && <span className="radar" aria-hidden="true" />}{searchMessage}</p>}
+              {search !== 'looking' && <span className="finder-act"><button type="button" className="link" disabled={busy} onClick={() => setSearchTurn((turn) => turn + 1)}>重新查找</button>
+                {httpBase && target !== httpBase ? <button type="button" className="link" disabled={busy} onClick={() => chooseAddress(httpBase)}>填入局域网 HTTP 地址</button>
+                  : !target && info.suggested && <button type="button" className="link" disabled={busy} onClick={() => chooseAddress(info.suggested)}>填入建议地址</button>}</span>}
             </div>
-            {manual && <label className="field"><span>地址</span><input value={base} onChange={(e) => setBase(e.target.value)} placeholder={f.base || info.suggested || 'https://NAS 的地址:5667'} autoCapitalize="off" spellCheck={false} /></label>}
+            <label className="field"><span>飞牛地址</span><input value={base} onChange={(e) => chooseAddress(e.target.value)} placeholder="https://192.168.1.10:8443" inputMode="url" autoCapitalize="off" spellCheck={false} aria-describedby="feiniu-address-hint" disabled={busy} required /></label>
+            <p id="feiniu-address-hint" className="hint">{/^http:\/\//i.test(target) ? '如果飞牛没有跳转到 HTTPS，登录凭据和会话会通过未加密的连接传输。请只在可信局域网使用。' : '粘贴打开飞牛音乐的完整地址。使用 HTTP 80 端口时，可填 http://192.168.1.10:80。'}</p>
             <label className="field"><span>用户名</span><input value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false} required /></label>
             <label className="field"><span>密码</span><input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="off" required /></label>
             {asksCode
-              ? <label className="field"><span>访问码</span><input type="password" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" placeholder={f.code ? '没改过就留空' : '飞牛设置的访问码'} /></label>
-              : <p className="hint"><button type="button" className="link" onClick={() => setGate(true)}>飞牛开了访问码</button></p>}
-            <div className="card-actions"><button className="btn btn-primary" disabled={busy || looking || !(base.trim() || f.base) || !user.trim() || !pw}>{busy ? <><span className="spinner spinner-tiny" />正在连接</> : '连接'}</button>{(editing || connecting) && <button type="button" className="btn btn-quiet" onClick={() => { setEditing(false); setConnecting(false); setError(null); }}>取消</button>}</div>
+              ? <label className="field"><span>访问码</span><input type="password" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" placeholder={savedCode ? '没改过就留空' : '飞牛设置的访问码'} /></label>
+              : <p className="hint"><button type="button" className="link" disabled={busy} onClick={() => setGate(true)}>填写访问码</button></p>}
+            <div className="card-actions"><button className="btn btn-primary" disabled={busy || !target || !user.trim() || !pw}>{busy ? <><span className="spinner spinner-tiny" />正在连接</> : '连接'}</button>{(editing || connecting) && <button type="button" className="btn btn-quiet" disabled={busy} onClick={closeForm}>取消</button>}</div>
             <p className="hint">密码只用于登录，不保存。{asksCode && '访问码存在这台飞牛上，通行过期后自动再验。'}平时用飞牛账号授权登录的用户，要先在飞牛音乐里设过密码。</p>
           </form>
         )}

@@ -270,6 +270,15 @@ func (n *Navidrome) PlaylistSongs(ctx context.Context, id string) ([]library.Rem
 	return remoteSongs(p.Entry), n.done(err)
 }
 
+func (n *Navidrome) CreatePlaylist(ctx context.Context, name string, _ []byte) (string, error) {
+	c, err := n.client()
+	if err != nil {
+		return "", err
+	}
+	id, err := c.CreatePlaylist(ctx, name)
+	return id, n.done(err)
+}
+
 func (n *Navidrome) PutInPlaylist(ctx context.Context, playlist, guid string, on bool) (bool, error) {
 	c, err := n.client()
 	if err != nil {

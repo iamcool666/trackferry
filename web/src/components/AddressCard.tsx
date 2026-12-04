@@ -2,13 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError, type PublicURL, type PublicURLCheck } from '../api';
 import { LinkIcon, Setting, type Light } from './Setting';
 
-import { localURL as local } from '../publicurl';
+import { localURL as local, mobileAddressUI } from '../publicurl';
 
 /**
  * 音箱从哪里取歌：TrackFerry 交给音箱的取歌链接都以这个地址开头。
  *
  * 浏览器是唯一确知"用户从哪个地址进来"的一方，所以首次打开时拿它填好；
- * 「试一下」让 NAS 用这个地址回连自己的取歌路径（/stream/），
+ * 「保存并试一下」先存、读回确认存上了，再让 NAS 用这个地址回连自己的取歌路径（/stream/），
  * 能确认地址和前面的反向代理都把音频带到了，而不只是网页。
  */
 export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
@@ -17,13 +17,16 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
   const [busy, setBusy] = useState<'save' | 'check' | 'clear' | null>(null);
   const [check, setCheck] = useState<PublicURLCheck | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [kept, setKept] = useState(false); // saved just now, and read back the same
   const here = typeof window !== 'undefined' ? window.location.origin : '';
   const hereUsable = !!here && !local(here);
+  const phone = mobileAddressUI();
+  const readAddress = () => api.publicURL(phone);
 
   useEffect(() => {
-    api.publicURL().then((r) => {
+    readAddress().then((r) => {
       setCur(r);
-      setDraft(r.url || (hereUsable ? here : ''));
+      setDraft(r.url || (!phone && hereUsable ? here : ''));
     }).catch((e) => setError((e as ApiError).message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -36,18 +39,27 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
     setError(null);
     try { setCheck(await api.checkPublicURL(u)); } catch (e) { setCheck(null); setError((e as ApiError).message); } finally { setBusy(null); }
   };
+  /** Always saved first, then read back to be sure it is the one kept, then tried. */
   const save = async (u: string) => {
     setBusy('save');
     setError(null);
     setCheck(null);
+    setKept(false);
     try {
       const r = await api.setPublicURL(u);
-      setCur(r);
-      setDraft(r.url);
+      const back = await readAddress();
+      setCur(back);
+      setDraft(back.url);
+      if (back.from !== 'page' || back.url !== r.url) {
+        setError(`没存上：服务器现在用的还是 ${back.url || '空的'}。再点一次保存，还不行就看看服务器日志。`);
+        setBusy(null);
+        return;
+      }
+      setKept(true);
       setBusy(null);
-      await test(r.url); // 存完顺手试一次，结果就在输入框下面
+      await test(back.url);
     } catch (e) {
-      setError((e as ApiError).message);
+      setError(`没存上：${(e as ApiError).message}`);
       setBusy(null);
     }
   };
@@ -58,14 +70,14 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
     try {
       const r = await api.clearPublicURL();
       setCur(r);
-      setDraft(r.url || (hereUsable ? here : ''));
+      setDraft(r.url || (!phone && hereUsable ? here : ''));
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
       setBusy(null);
     }
   };
-  const submit = (e: FormEvent) => { e.preventDefault(); if (local(draft)) return; if (dirty) save(draft); else if (draft.trim()) test(draft); };
+  const submit = (e: FormEvent) => { e.preventDefault(); if (local(draft) || !draft.trim() || busy) return; save(draft); };
 
   const saved = cur?.url ?? '';
   const dirty = !!draft.trim() && draft.trim().replace(/\/+$/, '') !== saved;
@@ -78,21 +90,22 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
         <div className="addr-field">
           <input
             value={draft}
-            onChange={(e) => { setDraft(e.target.value); setError(null); setCheck(null); }}
+            onChange={(e) => { setDraft(e.target.value); setError(null); setCheck(null); setKept(false); }}
             placeholder="http://192.168.1.10:18561"
             spellCheck={false} autoCapitalize="off" autoComplete="off" inputMode="url"
             aria-label="音箱能打开的地址" aria-invalid={!!error || undefined}
           />
-          {dirty
-            ? <button className="btn btn-primary" disabled={!!busy || local(draft)}>{busy === 'save' ? <><span className="spinner spinner-tiny" />保存中</> : '保存'}</button>
-            : <button className="btn" disabled={!!busy || !draft.trim()}>{busy === 'check' ? <><span className="spinner spinner-tiny" />正在试</> : '试一下'}</button>}
+          <button className={`btn ${dirty || !saved ? 'btn-primary' : ''}`} disabled={!!busy || !draft.trim() || local(draft)}>
+            {busy === 'save' ? <><span className="spinner spinner-tiny" />保存中</> : busy === 'check' ? <><span className="spinner spinner-tiny" />正在试</> : '保存并试一下'}
+          </button>
         </div>
 
-        {(error || check || (dirty && local(draft))) && (
+        {!saved && !dirty && draft.trim() && !busy && !error && <p className="addr-note muted">这是当前访问的地址，还没保存，点「保存并试一下」才生效。</p>}
+        {(error || check || kept || (dirty && local(draft))) && (
           <div className={`addr-result ${error || (check && !check.ok) || local(draft) ? 'bad' : 'ok'}`} role="status">
             {error ? error
               : dirty && local(draft) ? '127.0.0.1 和 localhost 指的是音箱自己，要填这台 NAS 在局域网里的地址。'
-              : check ? <Verdict c={check} /> : null}
+              : <>{kept && <>已保存。</>}{check ? <Verdict c={check} /> : kept && busy === 'check' ? '正在试…' : null}</>}
           </div>
         )}
 

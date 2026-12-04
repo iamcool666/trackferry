@@ -16,9 +16,9 @@ grep -Eq "^## \[${v//./\\.}\] " CHANGELOG.md || {
 }
 printf '%s\n' "$v" > VERSION
 sed -i.bak "s/^version=.*/version=$v/" fnos-app/manifest && rm -f fnos-app/manifest.bak
-grep -q "^changelog=$v：" fnos-app/manifest || {
-  echo "再写一句飞牛应用中心里显示的更新说明：fnos-app/manifest 的 changelog=$v：……" >&2
-  echo "（用户看得懂的一两句，300 字以内；写好后重跑 scripts/release.sh $v）" >&2
+grep -q "^changelog=${v}：" fnos-app/manifest || {
+  echo "再写一句飞牛应用中心里显示的更新说明：fnos-app/manifest 的 changelog=${v}：……" >&2
+  echo "（用户看得懂的一两句，300 字以内；写好后重跑 scripts/release.sh ${v}）" >&2
   exit 2
 }
 (cd web && npm version "$v" --no-git-tag-version --allow-same-version >/dev/null)
@@ -32,7 +32,7 @@ msg="$(git rev-parse --git-path RELEASE_MSG)"
 cat > "$msg" <<MSG
 发布：$v
 
-版本号和更新记录统一为 $v。
+版本号和更新记录统一为 ${v}。
 这一版的改动见 CHANGELOG.md 的对应小节。
 MSG
 

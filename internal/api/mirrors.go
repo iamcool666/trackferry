@@ -26,7 +26,7 @@ func (s *Server) listDetail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"list": l, "entries": es, "tracks": tracksOf(es), "summary": lists.Count(es)})
+	writeJSON(w, http.StatusOK, map[string]any{"list": l, "entries": es, "tracks": tracksOf(es), "summary": lists.Count(es), "random_excluded": s.Lists.RandomExcluded(ctx, l.ID)})
 }
 
 func (s *Server) listOf(ctx context.Context, w http.ResponseWriter, id string) (lists.List, []lists.Entry, bool) {

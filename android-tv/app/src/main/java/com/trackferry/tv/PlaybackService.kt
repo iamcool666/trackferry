@@ -27,7 +27,7 @@ import androidx.media3.session.MediaSessionService
 class PlaybackService : MediaSessionService() {
     companion object {
         // Activity and service share a process. Large catalogs stay out of Binder bundles.
-        internal var playCatalog: ((List<NasTrack>, Int, Boolean) -> Boolean)? = null
+        internal var playCatalog: ((List<NasTrack>, Int, Boolean, ListeningQueue?, Long) -> Boolean)? = null
             private set
         internal var stopPlayback: (() -> Unit)? = null
             private set
@@ -48,20 +48,26 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
-        remote = TvRemote(applicationContext,player,scope).also { it.begin() }
+        remote = TvRemote(applicationContext, player, scope) { automatic ->
+            drift?.cancel()
+            val nas = NasPlayback.connection
+            if (automatic && nas != null && player.mediaItemCount > 0) {
+                val first = player.getMediaItemAt(0).mediaId
+                drift = scope.launch { goOn(player, nas, first) }
+            }
+        }.also { it.begin() }
         session = MediaSession.Builder(this, player).setCallback(Controls()).build()
         stopPlayback = { player.pause(); player.stop() }
-        playCatalog = { tracks, index, goesOn ->
+        playCatalog = { tracks, index, goesOn, listening, position ->
             val nas = NasPlayback.connection
             if (nas == null || tracks.size > MAX_QUEUE || index !in tracks.indices) false
             else {
                 val media = tracks.map { it.mediaItem(true) }
-                player.setMediaItems(media, index, 0)
+                player.setMediaItems(media, index, position)
+                if (listening?.ordered == true) player.setMode("order")
+                remote?.setContinuation(goesOn, listening?.title.orEmpty(), listening?.playlist.orEmpty(), System.currentTimeMillis())
                 player.prepare()
                 player.play()
-                drift?.cancel()
-                // What was not picked as a whole goes on with random songs, as everywhere else, not into silence.
-                if (goesOn) drift = scope.launch { goOn(player, nas, media.first().mediaId) }
                 true
             }
         }
@@ -79,7 +85,12 @@ class PlaybackService : MediaSessionService() {
                 if (player.mediaItemCount == 0 || player.getMediaItemAt(0).mediaId != first) return
                 val had = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId.split('/').getOrNull(1) }
                 val add = more.map { it.mediaItem(true) }.filter { had.add(it.mediaId.split('/').getOrNull(1)) }
-                if (add.isNotEmpty()) player.addMediaItems(add.take(MAX_QUEUE - player.mediaItemCount))
+                if (add.isNotEmpty()) {
+                    if (player.repeatMode == Player.REPEAT_MODE_OFF) player.setMode("loop")
+                    player.addMediaItems(add.take(MAX_QUEUE - player.mediaItemCount))
+                } else if (more.isEmpty() && player.repeatMode != Player.REPEAT_MODE_ONE) {
+                    player.repeatMode = Player.REPEAT_MODE_OFF
+                }
                 fails = 0
                 delay(if (add.isEmpty()) 30_000L else 1_000L) // a library smaller than the draw has nothing new
             } catch (e: CancellationException) { throw e }

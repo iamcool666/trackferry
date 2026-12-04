@@ -3,6 +3,7 @@ package names
 
 import (
 	_ "embed"
+	"iter"
 	"strings"
 	"unicode"
 
@@ -72,22 +73,32 @@ func SplitTitle(s string) (plain, extra string) {
 // Artists splits an artist credit into normalised names.
 func Artists(s string) []string {
 	var out []string
-	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("/&、,，;；|+×", r) }) {
-		for _, p := range splitFeat(part) {
-			if n := Norm(p); n != "" {
-				out = append(out, n)
-			}
-			// "陈奕迅 (Eason Chan)" is also known by its plain part.
-			if plain, extra := SplitTitle(p); extra != "" {
-				for _, x := range []string{plain, extra} {
-					if n := Norm(x); n != "" {
-						out = append(out, n)
-					}
+	for p := range ArtistCredits(s) {
+		if n := Norm(p); n != "" {
+			out = append(out, n)
+		}
+		// "陈奕迅 (Eason Chan)" is also known by its plain part.
+		if plain, extra := SplitTitle(p); extra != "" {
+			for _, x := range []string{plain, extra} {
+				if n := Norm(x); n != "" {
+					out = append(out, n)
 				}
 			}
 		}
 	}
 	return out
+}
+
+func ArtistCredits(s string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, part := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("/&、,，;；|+×", r) }) {
+			for _, credit := range splitFeat(part) {
+				if credit = strings.TrimSpace(credit); credit != "" && !yield(credit) {
+					return
+				}
+			}
+		}
+	}
 }
 
 func splitFeat(s string) []string {

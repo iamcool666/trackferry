@@ -13,7 +13,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"trackferry/internal/lists"
 	"trackferry/internal/store"
+	"trackferry/internal/takeover"
 	"trackferry/internal/tv"
 )
 
@@ -30,6 +32,10 @@ func (s *Server) TVHandler() http.Handler {
 	read("/shelf", s.tvShelf)
 	read("/search", s.tvSearch)
 	read("/online", s.librarySearchOnline)
+	// 在线的专辑和歌手，与网页搜索页同一份：搜、翻页、歌手的专辑
+	read("/online/albums", s.onlineShelves("album"))
+	read("/online/artists", s.onlineShelves("artist"))
+	read("/online/artists/{source}/{id}/albums", s.onlineArtistAlbums)
 	read("/pending", s.tvPending)
 	mux.Handle("POST "+tvAPI+"/sync", s.tvAuth(http.HandlerFunc(s.tvSync)))
 	mux.Handle("POST "+tvAPI+"/resolve", s.tvAuth(http.HandlerFunc(s.tvResolve)))
@@ -259,22 +265,45 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 		picks = append(picks, id)
 	}
 	var name string
-	var ids []int64
+	var songs []listSong
 	if q.Get("source") == "random" { // what comes after a song that was put on alone, as in the browser
-		name, ids = "接着随机放", s.following(fullList)
+		name = "接着随机放"
+		for _, id := range s.following(fullList) {
+			if t, ok := s.Library.Track(id); ok {
+				songs = append(songs, listSong{Item: takeover.Item{ID: t.ID}})
+			}
+		}
 	} else {
 		var ok bool
-		if name, ids, ok = s.collect(w, r, q.Get("source"), q.Get("id"), q.Get("name"), picks); !ok {
+		if name, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), picks, q.Get("only")); !ok {
 			return
 		}
 	}
-	rows := make([]store.TrackRow, 0, len(ids))
-	for _, id := range ids {
-		if t, ok := s.Library.Track(id); ok {
-			rows = append(rows, t)
+	out := make([]tvTrack, 0, len(songs))
+	for _, x := range songs {
+		if x.ID > 0 {
+			if t, ok := s.Library.Track(x.ID); ok {
+				out = append(out, tvTrackFrom(t))
+			}
+			continue
 		}
+		out = append(out, tvTrack{Online: x.Online, Title: x.Title, Artist: x.Artist, Album: x.Album, DurationMS: x.DurationMS, Cover: x.Cover})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": name, "tracks": tvTracks(rows)})
+	key, rules := s.playlistScope(r, q.Get("source"), q.Get("id"))
+	var resume *lists.Resume
+	if key != "" && rules.Remember {
+		entries := make([]lists.Entry, 0, len(songs))
+		for _, song := range songs {
+			e := lists.Entry{Ref: song.Ref, Title: song.Title, Key: song.Online, State: lists.StateOnline}
+			if song.ID > 0 {
+				e.State = lists.StateLibrary
+				e.Track = &store.TrackRow{ID: song.ID, DurationMS: song.DurationMS}
+			}
+			entries = append(entries, e)
+		}
+		resume = s.Lists.ResumePlaylist(r.Context(), key, entries)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "tracks": out, "playlist_id": key, "listening": rules, "resume": resume})
 }
 
 func (s *Server) tvLyrics(w http.ResponseWriter, r *http.Request) {

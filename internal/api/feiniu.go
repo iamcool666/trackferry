@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,29 +24,28 @@ func (s *Server) feiniuStatus(w http.ResponseWriter, r *http.Request) {
 		"use": s.Library.Sources(r.Context())})
 }
 
-// suggestedFeiniu guesses the NAS address: TrackFerry runs on it.
 func (s *Server) suggestedFeiniu(ctx context.Context) string {
-	pub := s.publicURL(ctx) // what the page saved counts at once, no restart
-	if pub == "" {
-		return ""
+	if base, err := feiniu.Base(s.Config.FeiniuURL); err == nil {
+		return base
 	}
-	b, err := feiniu.Base(strings.Replace(pub, "http://", "https://", 1))
-	if err != nil {
-		return ""
+	for _, raw := range []string{s.deployURL(), s.publicURL(ctx)} {
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			return (&url.URL{Scheme: "https", Host: net.JoinHostPort(u.Hostname(), "5667")}).String()
+		}
 	}
-	if i := strings.LastIndexByte(b, ':'); i > len("https:") {
-		b = b[:i]
-	}
-	return b + ":5667"
+	return "https://127.0.0.1:5667"
 }
 
 // feiniuDiscover looks for 飞牛音乐 around this machine.
 func (s *Server) feiniuDiscover(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	var hosts []string
-	if u, err := url.Parse(s.publicURL(r.Context())); err == nil && u.Hostname() != "" {
-		hosts = append(hosts, u.Hostname())
+	for _, raw := range []string{s.deployURL(), s.publicURL(ctx)} {
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			hosts = append(hosts, u.Hostname())
+		}
 	}
-	writeJSON(w, http.StatusOK, feiniu.Discover(r.Context(), hosts))
+	writeJSON(w, http.StatusOK, feiniu.Discover(ctx, hosts, s.Feiniu.Status().Base, s.Config.FeiniuURL))
 }
 
 func (s *Server) feiniuLogin(w http.ResponseWriter, r *http.Request) {

@@ -30,6 +30,7 @@ type tvTestLists struct {
 }
 
 func (*tvTestLists) Linked() bool { return true }
+func (*tvTestLists) Ready() bool  { return true }
 func (*tvTestLists) Cover(context.Context, string, string) (*http.Response, error) {
 	return nil, errors.New("no cover")
 }

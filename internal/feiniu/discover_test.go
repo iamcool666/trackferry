@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -57,14 +58,86 @@ func TestProbeTellsSilenceFromRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	old := discoverPort
-	discoverPort = port
-	defer func() { discoverPort = old }()
-	if s, late := probe(context.Background(), "127.0.0.1", 150*time.Millisecond); s != nil || !late {
-		t.Fatalf("silence: %v %v", s, late)
+	if got := probe(context.Background(), httpsBase("127.0.0.1", port), 150*time.Millisecond, true); got.server != nil || !got.timedOut {
+		t.Fatalf("silence: %+v", got)
 	}
 	ln.Close()
-	if s, late := probe(context.Background(), "127.0.0.1", time.Second); s != nil || late {
-		t.Fatalf("refusal: %v %v", s, late)
+	if got := probe(context.Background(), httpsBase("127.0.0.1", port), time.Second, true); got.server != nil || got.timedOut {
+		t.Fatalf("refusal: %+v", got)
+	}
+}
+
+func TestDiscoverUsesRememberedHTTPSPort(t *testing.T) {
+	nas := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != apiPath+systemPath || len(r.Cookies()) != 0 || r.Header.Get("x-access-code") != "" {
+			t.Errorf("unexpected probe %s", r.URL.Path)
+		}
+		w.Write([]byte(`{"code":0,"data":{"serverName":"Test NAS"}}`))
+	}))
+	defer nas.Close()
+	d := Discover(context.Background(), nil, nas.URL+"/music")
+	if len(d.Servers) != 1 || d.Servers[0].Base != nas.URL || d.Servers[0].Name != "Test NAS" || d.Reason != "" {
+		t.Fatalf("custom port: %+v", d)
+	}
+}
+
+func TestProbeFollowsSameHostToCustomHTTPSPort(t *testing.T) {
+	tlsNAS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != apiPath+systemPath || r.URL.RawQuery != "" {
+			t.Errorf("expected a fresh music probe, got %s", r.URL)
+		}
+		w.Write([]byte(`{"code":0,"data":{"serverGUID":"custom-port"}}`))
+	}))
+	defer tlsNAS.Close()
+	httpNAS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, tlsNAS.URL+"/other-path?key=ignored", http.StatusMovedPermanently)
+	}))
+	defer httpNAS.Close()
+	got := probe(context.Background(), httpNAS.URL, time.Second, true)
+	if got.server == nil || got.server.Base != tlsNAS.URL {
+		t.Fatalf("custom redirect: %+v", got)
+	}
+}
+
+func TestProbeRejectsCrossHostRedirect(t *testing.T) {
+	var contacted atomic.Bool
+	tlsNAS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contacted.Store(true)
+		w.Write([]byte(`{"code":0,"data":{"serverGUID":"other"}}`))
+	}))
+	defer tlsNAS.Close()
+	u, _ := url.Parse(tlsNAS.URL)
+	httpNAS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://localhost:"+u.Port(), http.StatusFound)
+	}))
+	defer httpNAS.Close()
+	if got := probe(context.Background(), httpNAS.URL, time.Second, true); got.server != nil || contacted.Load() {
+		t.Fatalf("cross-host redirect followed: %+v", got)
+	}
+}
+
+func TestProbeDistinguishesGateAndWrongResponse(t *testing.T) {
+	for _, test := range []struct {
+		name, body, reason string
+		status             int
+		gate               bool
+	}{
+		{"502 HTML", "<html>Bad Gateway</html>", "unavailable", http.StatusBadGateway, false},
+		{"404 HTML", "<html>Not Found</html>", "unexpected", http.StatusNotFound, false},
+		{"desktop HTML", "<title>飞牛 fnOS</title>", "unexpected", http.StatusOK, false},
+		{"access code HTML", `<form action="/access_code_verify"></form>`, "", http.StatusOK, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			nas := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(test.status)
+				w.Write([]byte(test.body))
+			}))
+			defer nas.Close()
+			got := probe(context.Background(), nas.URL, time.Second, true)
+			if (got.server != nil) != test.gate || got.server != nil && !got.server.Gate || got.reason != test.reason {
+				t.Fatalf("HTTP %d: %+v", test.status, got)
+			}
+		})
 	}
 }

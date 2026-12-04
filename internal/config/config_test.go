@@ -37,10 +37,11 @@ func TestLegacyDevicesListIsIgnored(t *testing.T) {
 
 func TestValidationErrors(t *testing.T) {
 	cases := map[string]string{
-		"bad listen":     "listen: localhost\n",
-		"port range":     "listen: ':70000'\n",
-		"empty data dir": "data_dir: ''\n",
-		"unknown yaml":   "listen: [\n",
+		"bad listen":      "listen: localhost\n",
+		"port range":      "listen: ':70000'\n",
+		"empty data dir":  "data_dir: ''\n",
+		"unknown yaml":    "listen: [\n",
+		"bad feiniu port": "feiniu_url: 'https://nas:65536'\n",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -59,13 +60,15 @@ func TestListenPort(t *testing.T) {
 
 func TestEnvironmentWins(t *testing.T) {
 	t.Setenv("TRACKFERRY_URL", "http://192.0.2.1:18561/")
+	t.Setenv("TRACKFERRY_FEINIU_URL", "https://[fd00::1]:8443/music")
 	t.Setenv("TRACKFERRY_TAKEOVER", "书房，客厅, ")
 	t.Setenv("TRACKFERRY_UPDATE_CHECK", "off")
-	cfg, err := Load(write(t, "public_base_url: http://192.0.2.9:1\ntakeover_speakers: [\"*\"]\n"))
+	cfg, err := Load(write(t, "public_base_url: http://192.0.2.9:1\nfeiniu_url: https://nas:5667\ntakeover_speakers: [\"*\"]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PublicBaseURL != "http://192.0.2.1:18561" || len(cfg.TakeoverSpeakers) != 2 || cfg.TakeoverAllowed("主卧") || !cfg.TakeoverAllowed("书房音箱") || cfg.UpdateCheck {
+	if cfg.PublicBaseURL != "http://192.0.2.1:18561" || cfg.FeiniuURL != "https://[fd00::1]:8443/music" ||
+		len(cfg.TakeoverSpeakers) != 2 || cfg.TakeoverAllowed("主卧") || !cfg.TakeoverAllowed("书房音箱") || cfg.UpdateCheck {
 		t.Fatalf("%+v", cfg)
 	}
 	t.Setenv("TRACKFERRY_URL", "192.0.2.1:18561")

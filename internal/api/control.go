@@ -32,7 +32,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case takeover.ControlMode:
-		if req.Mode != takeover.ModeLoop && req.Mode != takeover.ModeShuffle && req.Mode != takeover.ModeOne {
+		if req.Mode != takeover.ModeLoop && req.Mode != takeover.ModeShuffle && req.Mode != takeover.ModeOne && req.Mode != takeover.ModeOrder {
 			writeError(w, http.StatusBadRequest, "bad_mode", "mode 只能是 loop、shuffle 或 one")
 			return
 		}

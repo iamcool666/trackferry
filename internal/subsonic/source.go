@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"trackferry/internal/online"
 )
@@ -56,7 +57,7 @@ func (s *Source) Search(ctx context.Context, q string) ([]online.Candidate, erro
 		}
 		d := Seconds(x.Duration)
 		out = append(out, online.Candidate{Source: s.name, ID: x.ID, Title: x.Title, Artist: x.Artist, Album: x.Album,
-			Duration: d, DurationMS: d.Milliseconds(), Note: note(x), Format: format(x),
+			Duration: d, DurationMS: d.Milliseconds(), Note: note(x), Format: format(x), File: online.Tech{Kbps: x.BitRate, SampleRate: x.SamplingRate, Bits: x.BitDepth},
 			Cover: coverID(strings.TrimPrefix(s.name, Prefix), x.CoverArt)})
 	}
 	return out, nil
@@ -75,26 +76,8 @@ func format(x Song) string {
 // lossless are the formats that keep everything; speakers vary in whether they take them.
 var lossless = map[string]bool{"flac": true, "wav": true, "alac": true, "ape": true, "aiff": true, "aif": true, "wv": true, "dsf": true, "dff": true}
 
-// Formats every speaker and browser takes as they are, and the lossless ones each takes when it
-// takes lossless at all. Anything else, the server converts to MP3.
-var (
-	everywhere      = map[string]bool{"mp3": true, "m4a": true, "aac": true}
-	speakerLossless = map[string]bool{"flac": true, "wav": true}
-	browserLossless = map[string]bool{"flac": true, "wav": true}
-)
-
 // takes reports whether p plays a file of format f as it is.
-func takes(p online.Player, f string) bool {
-	switch {
-	case everywhere[f]:
-		return true
-	case p.Browser:
-		return browserLossless[f]
-	case p.Lossless:
-		return speakerLossless[f]
-	}
-	return false
-}
+func takes(p online.Player, f string) bool { return p.Takes(f) }
 
 // note says what the file is, when the server says: FLAC 无损, MP3 320k.
 func note(x Song) string {
@@ -120,6 +103,28 @@ func (s *Source) Resolve(ctx context.Context, c online.Candidate) (string, error
 	return s.c.Stream(c.ID, kbps(ctx)), nil
 }
 
+// Trust implements online.Trusted. The server said how long the song is, so its MP3 is not
+// probed: that would have it convert the start of the song, whoever plays it. A first byte of
+// the file as kept shows the server is there and lets this account have it; when it does not,
+// the MP3 address is probed as with any platform.
+func (s *Source) Trust(ctx context.Context, u string, c online.Candidate) (online.Stream, bool) {
+	if c.Duration <= 0 {
+		return online.Stream{}, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	resp, err := s.c.Get(ctx, s.c.Original(c.ID), "bytes=0-0")
+	if err != nil {
+		return online.Stream{}, false
+	}
+	resp.Body.Close()
+	ctype := strings.ToLower(resp.Header.Get("Content-Type"))
+	if resp.StatusCode >= 300 || strings.Contains(ctype, "json") || strings.Contains(ctype, "xml") || strings.HasPrefix(ctype, "text/") {
+		return online.Stream{}, false
+	}
+	return online.Stream{URL: u, Duration: c.Duration, Type: "audio/mpeg", Kbps: kbps(ctx), SampleRate: 44100}, true
+}
+
 func kbps(ctx context.Context) int {
 	if online.QualityOf(ctx) == online.Standard {
 		return 128
@@ -132,6 +137,18 @@ func kbps(ctx context.Context) int {
 // only let chosen users download), the MP3 is next.
 // A song whose format the server did not say is played as MP3.
 func (s *Source) Addresses(u string, c online.Candidate, p online.Player) []string {
+	if p.Format == "mp3" {
+		if p.Original && c.Format == "mp3" {
+			return []string{s.c.Original(c.ID)}
+		}
+		return []string{u}
+	}
+	if p.Format != "" {
+		if p.Format != c.Format {
+			return nil
+		}
+		return []string{s.c.Original(c.ID)}
+	}
 	if c.Format == "" || !takes(p, c.Format) {
 		return []string{u}
 	}

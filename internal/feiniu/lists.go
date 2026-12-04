@@ -1,9 +1,14 @@
 package feiniu
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strconv"
 )
@@ -33,6 +38,68 @@ func (m *Manager) Playlists(ctx context.Context) ([]Playlist, error) {
 	err = c.call(ctx, http.MethodGet, "/playlist/list", nil, nil, &out)
 	m.note(c, err)
 	return out.List, err
+}
+
+// CreatePlaylist uploads TrackFerry's default cover and creates the list in 飞牛音乐.
+func (m *Manager) CreatePlaylist(ctx context.Context, name string, cover []byte) (string, error) {
+	c, err := m.client()
+	if err != nil {
+		return "", err
+	}
+	if len(cover) == 0 {
+		return "", errors.New("没有可用的歌单封面")
+	}
+	var body bytes.Buffer
+	mp := multipart.NewWriter(&body)
+	part, err := mp.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {`form-data; name="file"; filename="trackferry.png"`},
+		"Content-Type":        {"image/png"},
+	})
+	if err == nil {
+		_, err = part.Write(cover)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := mp.Close(); err != nil {
+		return "", err
+	}
+	resp, err := c.do(c.http, func() (*http.Request, error) {
+		req, err := c.request(ctx, http.MethodPost, "/static/cover/playlist", nil, nil)
+		if err == nil {
+			req.Header.Set("Content-Type", mp.FormDataContentType())
+			req.Body = io.NopCloser(bytes.NewReader(body.Bytes()))
+			req.ContentLength = int64(body.Len())
+		}
+		return req, err
+	})
+	if err != nil {
+		m.note(c, err)
+		return "", err
+	}
+	var uploaded struct {
+		CoverID string `json:"coverId"`
+	}
+	err = readAPIResponse(resp, &uploaded)
+	resp.Body.Close()
+	if err != nil {
+		return "", err
+	}
+	if uploaded.CoverID == "" {
+		return "", errors.New("飞牛音乐没有返回封面标识")
+	}
+	var raw json.RawMessage
+	err = c.call(ctx, http.MethodPost, "/playlist/create", nil, map[string]string{"name": name, "coverId": uploaded.CoverID}, &raw)
+	if err != nil {
+		return "", err
+	}
+	var p Playlist
+	if json.Unmarshal(raw, &p) == nil && p.GUID != "" {
+		return p.GUID, nil
+	}
+	var id string
+	_ = json.Unmarshal(raw, &id)
+	return id, nil
 }
 
 // PlaylistSongs reads a playlist.

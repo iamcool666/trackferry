@@ -7,9 +7,10 @@
 !dist/amd64/trackferry
 !dist/arm64/trackferry
 !dist/arm/trackferry
-!build/run/
+!dist/run/
 !cmd/
 !internal/
+!funding/
 !web/
 web/node_modules
 web/dist

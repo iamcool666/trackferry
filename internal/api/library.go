@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +22,42 @@ import (
 func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"library": s.Library.Status(), "sources": s.Router.Online.Health(),
 		"every_minutes": s.Library.Every(r.Context()), "quality": s.Router.Quality(), "folder": s.folder(),
-		"use": s.Library.Sources(r.Context()), "fill": s.fillStatus(r.Context())})
+		"use": s.Library.Sources(r.Context()), "fill": s.fillStatus(r.Context()),
+		// ffmpeg is there: every song can be made smaller. Without it only library servers convert their own.
+		"ffmpeg": s.Stream != nil && s.Stream.FFmpeg(), "server_mp3": s.serverMP3(), "cast_mp3": s.castMP3(r.Context())})
+}
+
+// CastMP3Setting holds whether lossless songs of the library go to a TV as MP3 ("1") rather
+// than as they are: for TVs and DLNA players that do not play FLAC.
+const CastMP3Setting = "cast.library_mp3"
+
+func (s *Server) castMP3(ctx context.Context) bool {
+	v, _ := s.Store.Setting(ctx, CastMP3Setting)
+	return v == "1"
+}
+
+// castUpdate chooses how lossless songs of the library are cast: {"mp3": true}.
+func (s *Server) castUpdate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MP3 bool `json:"mp3"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.MP3 && !s.canMP3() {
+		writeError(w, http.StatusConflict, "no_ffmpeg", "没找到 ffmpeg，也没连上曲库服务器，转不了 MP3")
+		return
+	}
+	v := ""
+	if req.MP3 {
+		v = "1"
+	}
+	if err := s.Store.SetSetting(r.Context(), CastMP3Setting, v); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.Log.Info("投屏　改了曲库无损歌的格式", "转MP3", req.MP3)
+	writeJSON(w, http.StatusOK, map[string]any{"cast_mp3": req.MP3})
 }
 
 // libraryEvery sets how often the library is read again.
@@ -59,6 +96,17 @@ func (s *Server) librarySearch(w http.ResponseWriter, r *http.Request) {
 	}
 	artists, albums := s.Library.FindNamed(q, 60)
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": s.Library.Find(q, 200), "artists": artists, "albums": albums})
+}
+
+func (s *Server) libraryCatalog(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	page, _ := strconv.Atoi(query.Get("page"))
+	sort := query.Get("sort")
+	if r.URL.Path == "/api/library/artists" {
+		writeJSON(w, http.StatusOK, s.Library.CatalogArtists(page, sort))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Library.CatalogAlbums(page, sort))
 }
 
 // routeTry answers "who would play this" without touching a speaker.

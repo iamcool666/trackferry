@@ -13,7 +13,7 @@ import (
 )
 
 // shut puts a gate before a NAS. Its cookie ends when pass changes.
-func shut(t *testing.T) (*httptest.Server, *atomic.Value, *atomic.Int32) {
+func shut(t *testing.T, marked bool) (*httptest.Server, *atomic.Value, *atomic.Int32) {
 	valid := true
 	inner := nas(t, &valid)
 	var pass atomic.Value
@@ -32,7 +32,12 @@ func shut(t *testing.T) (*httptest.Server, *atomic.Value, *atomic.Int32) {
 		}
 		if k, err := r.Cookie("os-access-code"); err != nil || k.Value != pass.Load() {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Write([]byte("<title>飞牛 fnOS</title>"))
+			if marked {
+				w.Write([]byte(`<title>飞牛 fnOS</title><form action="/access_code_verify"></form>`))
+			} else {
+				w.WriteHeader(http.StatusForbidden)
+				w.Write([]byte(`<title>飞牛 fnOS</title>`))
+			}
 			return
 		}
 		inner.Config.Handler.ServeHTTP(w, r)
@@ -43,7 +48,7 @@ func shut(t *testing.T) (*httptest.Server, *atomic.Value, *atomic.Int32) {
 
 func TestAccessCode(t *testing.T) {
 	ctx := context.Background()
-	s, pass, asked := shut(t)
+	s, pass, asked := shut(t, true)
 	path := filepath.Join(t.TempDir(), "f.json")
 	m, _ := NewManager(path)
 	if err := m.Login(ctx, s.URL, "me", "pw", ""); !errors.Is(err, ErrGate) {
@@ -78,7 +83,7 @@ func TestAccessCode(t *testing.T) {
 }
 
 func TestRefusedAccessCodeIsNotTriedOver(t *testing.T) {
-	s, _, asked := shut(t)
+	s, _, asked := shut(t, true)
 	c := newClient(s.URL, "", "")
 	c.gate = newGate("9999")
 	for range 3 {
@@ -88,6 +93,21 @@ func TestRefusedAccessCodeIsNotTriedOver(t *testing.T) {
 	}
 	if asked.Load() != 1 {
 		t.Fatal(asked.Load())
+	}
+}
+
+func TestManuallyEnteredCodeWorksWithUnidentifiedGate(t *testing.T) {
+	s, _, asked := shut(t, false)
+	m, err := NewManager(filepath.Join(t.TempDir(), "f.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := m.Login(ctx, s.URL, "me", "pw", ""); !errors.Is(err, errForbidden) || asked.Load() != 0 {
+		t.Fatalf("without access code: %v, %d verifications", err, asked.Load())
+	}
+	if err := m.Login(ctx, s.URL, "me", "pw", "1234"); err != nil || !m.Status().Code || asked.Load() != 1 {
+		t.Fatalf("with access code: %v, %d verifications", err, asked.Load())
 	}
 }
 
@@ -103,6 +123,7 @@ func TestAccessCodeGoesNowhereElse(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<form action="/access_code_verify"></form>`))
 	}))
 	defer s.Close()
 	c := newClient(s.URL, "", "")

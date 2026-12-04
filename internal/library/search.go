@@ -19,9 +19,10 @@ type index struct {
 	byArtist map[string][]int
 	byPath   map[string]int
 	byID     map[int64]int
-	hay      []string                   // normalised title, artist and album, for Find
-	albums   []Album                    // newest first
-	artists  []Artist                   // most songs first
+	hay      []string // normalised title, artist and album, for Find
+	albums   []Album  // newest first
+	artists  []Artist // most songs first
+	catalog  func() catalog
 	covers   map[string]bool            // local cover IDs some song uses
 	twins    map[int64][]store.TrackRow // by the ID of a song shown, its copies in other sources (see twin)
 }
@@ -85,6 +86,7 @@ func newIndex(rows []store.TrackRow) *index {
 		}
 	}
 	x.group()
+	x.catalog = catalogFor(x.albums, x.artists, rows, x.byArtist)
 	return x
 }
 
@@ -266,14 +268,8 @@ func (x *index) artist(name string) []int {
 
 // Random returns any song.
 func (l *Library) Random() (Match, int) {
-	l.mu.RLock()
-	x := l.idx
-	l.mu.RUnlock()
-	all := make([]int, len(x.rows))
-	for i := range all {
-		all[i] = i
-	}
-	return x.pick(all)
+	x := l.index()
+	return x.pick(l.randomMusic(x))
 }
 
 // pick prefers ordinary songs: 1–12 minutes, no karaoke versions, easily decoded.

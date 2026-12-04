@@ -421,3 +421,29 @@ func TestTXTNamesAreUnescaped(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderOnceStopsAtABadLastSong(t *testing.T) {
+	fast(t)
+	remote := tv.NewRemote()
+	f := &fakeRenderer{state: Stopped, fail: map[string]bool{"坏": true}}
+	prepare := func(_ context.Context, ref tv.Ref) (Media, error) {
+		return Media{URL: "u/" + ref.Title, Title: ref.Title}, nil
+	}
+	p := newPlayer("dlna-y", "音响", f, remote, prepare, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go p.run(ctx)
+	waitFor(t, "online", func() bool { _, on := remote.State("dlna-y", false); return on })
+	items := []tv.Ref{{Online: "kuwo:1", Title: "一"}, {Online: "kuwo:2", Title: "坏"}}
+	r, err := remote.Submit("dlna-y", tv.Command{Action: "load", Items: items, Mode: "order"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "load done", func() bool { return remote.Status("dlna-y", r.ID).State == "done" })
+	f.set(Stopped)
+	waitFor(t, "tries 坏", func() bool { return strings.Join(f.titles(), ",") == "一,坏" })
+	time.Sleep(200 * time.Millisecond)
+	if got := strings.Join(f.titles(), ","); got != "一,坏" {
+		t.Fatalf("played on after the end: %s", got)
+	}
+}

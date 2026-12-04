@@ -21,6 +21,7 @@ COPY go.mod go.sum VERSION ./
 RUN go mod download && go mod verify
 COPY cmd ./cmd
 COPY internal ./internal
+COPY funding ./funding
 COPY --from=web /src/internal/webui/dist ./internal/webui/dist
 RUN go build -ldflags "-s -w -X main.version=${VERSION:-$(cat VERSION)} -X main.commit=${COMMIT}" -o /out/trackferry ./cmd/trackferry && mkdir -p /out/run
 

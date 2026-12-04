@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -9,6 +10,13 @@ import (
 
 	"trackferry/internal/store"
 )
+
+var ErrPlaylistCreate = errors.New("这个曲库不支持创建歌单")
+
+// PlaylistCreator is an optional capability of a library server.
+type PlaylistCreator interface {
+	CreatePlaylist(ctx context.Context, name string, cover []byte) (id string, err error)
+}
 
 // Server is a music server the library can mirror: 飞牛音乐, Navidrome, Jellyfin or Emby. One
 // of them at a time provides the library (or the music folder does). Its songs are indexed

@@ -40,5 +40,7 @@ test('往下走：单曲循环只在放完时重复，只有一首时放完就�
   assert.equal(step(3, 1, 1, 'one', false), 1);
   assert.equal(step(3, 1, 1, 'one', true), 2);
   assert.equal(step(1, 0, 1, 'loop', false), null);
+  assert.equal(step(3, 1, 1, 'order', false), 2);
+  assert.equal(step(3, 2, 1, 'order', false), null);
   assert.equal(step(0, 0, 1, 'loop', true), null);
 });

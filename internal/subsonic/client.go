@@ -36,6 +36,7 @@ var (
 	ErrNotSubsonic = errors.New("这个地址回答的不是 Subsonic 接口")
 	ErrSignIn      = errors.New("用户名或密码不对")
 	ErrTooOld      = errors.New("服务器的接口版本太旧")
+	ErrNotFound    = errors.New("服务器上没有它")
 )
 
 // ServerError is what the server itself said went wrong.
@@ -151,8 +152,12 @@ type response struct {
 			Message string `json:"message"`
 		} `json:"error"`
 		SearchResult3 *struct {
-			Song []Song `json:"song"`
+			Song   []Song   `json:"song"`
+			Album  []Album  `json:"album"`
+			Artist []Artist `json:"artist"`
 		} `json:"searchResult3"`
+		Album    *Album  `json:"album"`
+		Artist   *Artist `json:"artist"`
 		Starred2 *struct {
 			Song []Song `json:"song"`
 		} `json:"starred2"`
@@ -285,6 +290,27 @@ type Song struct {
 	IsLocal bool `json:"isLocal"`
 }
 
+// Album is an album as the server keeps it; Song is filled when it is read whole.
+type Album struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Artist    string `json:"artist"`
+	ArtistID  string `json:"artistId"`
+	CoverArt  string `json:"coverArt"`
+	SongCount int    `json:"songCount"`
+	Year      int    `json:"year"`
+	Song      []Song `json:"song"`
+}
+
+// Artist is an artist as the server keeps them; Album is filled when they are read whole.
+type Artist struct {
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	CoverArt   string  `json:"coverArt"`
+	AlbumCount int     `json:"albumCount"`
+	Album      []Album `json:"album"`
+}
+
 // Playlist is one of the account's playlists; Entry is filled when it is read whole.
 type Playlist struct {
 	ID        string `json:"id"`
@@ -306,6 +332,52 @@ func (c *Client) Search(ctx context.Context, query string, count, offset int) ([
 		return nil, nil
 	}
 	return r.Body.SearchResult3.Song, nil
+}
+
+// SearchAlbums finds albums, size of them after offset.
+func (c *Client) SearchAlbums(ctx context.Context, query string, size, offset int) ([]Album, error) {
+	q := url.Values{"query": {query}, "artistCount": {"0"}, "songCount": {"0"},
+		"albumCount": {strconv.Itoa(size)}, "albumOffset": {strconv.Itoa(offset)}}
+	var r response
+	if err := c.call(ctx, "search3", q, &r); err != nil || r.Body.SearchResult3 == nil {
+		return nil, err
+	}
+	return r.Body.SearchResult3.Album, nil
+}
+
+// SearchArtists finds artists, size of them after offset.
+func (c *Client) SearchArtists(ctx context.Context, query string, size, offset int) ([]Artist, error) {
+	q := url.Values{"query": {query}, "albumCount": {"0"}, "songCount": {"0"},
+		"artistCount": {strconv.Itoa(size)}, "artistOffset": {strconv.Itoa(offset)}}
+	var r response
+	if err := c.call(ctx, "search3", q, &r); err != nil || r.Body.SearchResult3 == nil {
+		return nil, err
+	}
+	return r.Body.SearchResult3.Artist, nil
+}
+
+// Album reads an album with its songs.
+func (c *Client) Album(ctx context.Context, id string) (Album, error) {
+	var r response
+	if err := c.call(ctx, "getAlbum", url.Values{"id": {id}}, &r); err != nil {
+		return Album{}, err
+	}
+	if r.Body.Album == nil {
+		return Album{}, ErrNotFound
+	}
+	return *r.Body.Album, nil
+}
+
+// Artist reads an artist with their albums, without the songs.
+func (c *Client) Artist(ctx context.Context, id string) (Artist, error) {
+	var r response
+	if err := c.call(ctx, "getArtist", url.Values{"id": {id}}, &r); err != nil {
+		return Artist{}, err
+	}
+	if r.Body.Artist == nil {
+		return Artist{}, ErrNotFound
+	}
+	return *r.Body.Artist, nil
 }
 
 // Stream is the address of a song as MP3 at most kbps, the one format every speaker plays.
@@ -354,6 +426,17 @@ func (c *Client) Playlists(ctx context.Context) ([]Playlist, error) {
 		return nil, nil
 	}
 	return r.Body.Playlists.Playlist, nil
+}
+
+func (c *Client) CreatePlaylist(ctx context.Context, name string) (string, error) {
+	var r response
+	if err := c.call(ctx, "createPlaylist", url.Values{"name": {name}}, &r); err != nil {
+		return "", err
+	}
+	if r.Body.Playlist != nil {
+		return r.Body.Playlist.ID, nil
+	}
+	return "", nil
 }
 
 // Playlist reads a playlist whole.

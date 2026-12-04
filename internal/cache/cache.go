@@ -46,6 +46,17 @@ type entry struct {
 	File   string       `json:"file"`  // its name; before 1.2.1 it was the key
 	Size   int64        `json:"size"`
 	UsedMS int64        `json:"used_ms"`
+	// Form is the file's format (flac, mp3…), Type what it is sent as. Empty before 1.17: MP3.
+	Form string `json:"form,omitempty"`
+	Type string `json:"type,omitempty"`
+}
+
+// form is the format of the file kept.
+func (e *entry) form() string {
+	if e.Form == "" {
+		return "mp3"
+	}
+	return e.Form
 }
 
 // Status is what the settings page shows.
@@ -85,7 +96,7 @@ func Reason(err error) string {
 type Cache struct {
 	dir   string // the index, kept apart from the audio: a sleeping disk must not slow a request
 	audio string
-	read  func(key, rng string) (*http.Response, error)
+	read  func(f pinned, rng string) (*http.Response, error)
 	log   *slog.Logger
 	free  func(dir string) (int64, error)
 
@@ -100,6 +111,43 @@ type Cache struct {
 	gen      int // raised by Clear: what is being downloaded is no longer wanted
 	fallback string
 	last     *Outcome
+	using    map[string]time.Time // files being played, when last read: a replaced one waits
+}
+
+// pinned is the file one play reads from start to end: a song kept again in another format
+// meanwhile is another file, and a player half through the old one must not get its bytes.
+type pinned struct{ path, ctype string }
+
+// pin is the file key is in now. The caller holds the lock.
+func (c *Cache) pin(key string) pinned {
+	f := pinned{c.file(key), "audio/mpeg"}
+	if e := c.songs[key]; e != nil && e.Type != "" {
+		f.ctype = e.Type
+	}
+	return f
+}
+
+// inUse is how long after its last read a replaced file is kept for the play reading it.
+const inUse = 15 * time.Minute
+
+// retire removes a file that was replaced, once no play has read it for a while. The caller
+// holds the lock.
+func (c *Cache) retire(path string) {
+	if at, ok := c.using[path]; ok && time.Since(at) < inUse {
+		time.AfterFunc(inUse-time.Since(at)+time.Second, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.retire(path)
+		})
+		return
+	}
+	delete(c.using, path)
+	for k := range c.songs {
+		if c.file(k) == path { // taken again meanwhile
+			return
+		}
+	}
+	os.Remove(path)
 }
 
 // Open reads the cache in dir. The audio is in there too, or in mount if there is one; then
@@ -190,7 +238,7 @@ func (c *Cache) rename() {
 	for k, e := range c.songs {
 		if e.File == "" {
 			old[k] = c.file(k)
-			e.File = freeName(c.audio, e.Song, e.Size, ".mp3", c.taken)
+			e.File = freeName(c.audio, e.Song, e.Size, c.taken, ".mp3")
 		}
 	}
 	if len(old) == 0 {
@@ -232,7 +280,8 @@ func (c *Cache) index() string {
 func (c *Cache) sweep(dir string) {
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
-		k, song := strings.CutSuffix(f.Name(), ".mp3")
+		ext := filepath.Ext(f.Name())
+		k, song := strings.TrimSuffix(f.Name(), ext), audioExt[ext]
 		if song && len(k) == 64 && c.songs[k] == nil || strings.HasSuffix(f.Name(), ".part") {
 			os.Remove(filepath.Join(dir, f.Name()))
 		}
@@ -263,20 +312,52 @@ func (c *Cache) Find(asked string) *online.Found {
 	return best.Song.Found()
 }
 
-// Opener opens a song from the cache, or with remote when it is not there.
-func (c *Cache) Opener(f *online.Found, remote Opener) Opener {
+// FindKey returns a retained copy of the precise platform result selected by a player.
+func (c *Cache) FindKey(key string) *online.Found {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.on {
+		return nil
+	}
+	for _, e := range c.songs {
+		if e.Song.Source+":"+e.Song.ID == key {
+			return e.Song.Found()
+		}
+	}
+	return nil
+}
+
+// Opener opens a song from the cache, or with remote when it is not there. A player that does
+// not take the file kept (a lossless one, for a speaker that plays no lossless) has it from
+// remote first, and from here only when remote fails.
+func (c *Cache) Opener(f *online.Found, p online.Player, remote Opener) Opener {
 	key := keyOf(online.Save(f))
 	c.mu.Lock()
 	e := c.songs[key]
+	var pin pinned
 	if e != nil && c.on {
 		e.UsedMS = time.Now().UnixMilli()
 		c.save()
+		pin = c.pin(key)
 	} else {
 		e = nil
 	}
 	c.mu.Unlock()
 	if e == nil {
 		return remote
+	}
+	if p.Format != "" && e.form() != p.Format {
+		// Another form was asked for (MP3 to save data): from remote. The file kept here only
+		// when remote fails and the player itself takes it; a cast says its type beforehand.
+		own := p
+		own.Format, own.Original = "", false
+		if own.Takes(e.form()) {
+			return c.elsewhere(f, pin, remote)
+		}
+		return remote
+	}
+	if !p.Takes(e.form()) {
+		return c.elsewhere(f, pin, remote)
 	}
 	// One play takes all its bytes from one place: the platform's may be another file.
 	var local, away atomic.Bool
@@ -288,19 +369,75 @@ func (c *Cache) Opener(f *online.Found, remote Opener) Opener {
 		if local.Load() {
 			wait = time.Minute
 		}
-		resp, err := c.awake(key, rng, wait)
+		resp, err := c.awake(pin, rng, wait)
 		if err == nil {
 			local.Store(true)
 			return resp, nil
+		}
+		if local.Load() && errors.Is(err, errAsleep) {
+			return nil, err
 		}
 		away.Store(true)
 		if errors.Is(err, errAsleep) {
 			c.log.Info("缓存　硬盘还没转起来，这次从音源取", "音频", f.Candidate.Title)
 		} else {
 			c.log.Warn("缓存　文件读不出来，改从音源取", "音频", f.Candidate.Title)
-			c.drop(key)
+			c.dropFile(key, pin.path)
 		}
 		return remote(ctx, rng)
+	}
+}
+
+// PreferRemote uses the server first when a compatible local copy is only an MP3.
+func (c *Cache) PreferRemote(f *online.Found, p online.Player, remote Opener) Opener {
+	key := keyOf(online.Save(f))
+	c.mu.Lock()
+	e := c.songs[key]
+	mp3 := c.on && e != nil && e.form() == "mp3"
+	var pin pinned
+	if mp3 {
+		e.UsedMS = time.Now().UnixMilli()
+		c.save()
+		pin = c.pin(key)
+	}
+	c.mu.Unlock()
+	if mp3 {
+		return c.elsewhere(f, pin, remote)
+	}
+	return c.Opener(f, p, remote)
+}
+
+// elsewhere opens a song from remote, which converts it, and falls back on the file kept here.
+func (c *Cache) elsewhere(f *online.Found, pin pinned, remote Opener) Opener {
+	var mu sync.Mutex
+	var selected Opener
+	local := func(_ context.Context, rng string) (*http.Response, error) {
+		return c.awake(pin, rng, time.Minute)
+	}
+	return func(ctx context.Context, rng string) (*http.Response, error) {
+		mu.Lock()
+		if selected != nil {
+			open := selected
+			mu.Unlock()
+			return open(ctx, rng)
+		}
+		defer mu.Unlock()
+		resp, err := remote(ctx, rng)
+		if err == nil {
+			if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+				selected = remote
+			}
+			return resp, nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		c.log.Info("缓存　没从服务器取到规格，改放存下的文件", "音频", f.Candidate.Title)
+		resp, err = local(ctx, rng)
+		if err == nil {
+			selected = local
+		}
+		return resp, err
 	}
 }
 
@@ -310,14 +447,14 @@ const wakeLimit = 2500 * time.Millisecond
 var errAsleep = errors.New("the disk does not answer")
 
 // awake serves the file if the disk hands over its first bytes in time.
-func (c *Cache) awake(key, rng string, wait time.Duration) (*http.Response, error) {
+func (c *Cache) awake(pin pinned, rng string, wait time.Duration) (*http.Response, error) {
 	type answer struct {
 		resp *http.Response
 		err  error
 	}
 	got := make(chan answer, 1)
 	go func() {
-		resp, err := c.read(key, rng)
+		resp, err := c.read(pin, rng)
 		if err == nil && resp.Body != http.NoBody {
 			b := bufio.NewReaderSize(resp.Body, 64<<10)
 			if _, err = b.Peek(1); err != nil {
@@ -348,9 +485,13 @@ type section struct {
 	io.Closer
 }
 
-func (c *Cache) serve(key, rng string) (*http.Response, error) {
+func (c *Cache) serve(pin pinned, rng string) (*http.Response, error) {
+	path, ctype := pin.path, pin.ctype
 	c.mu.Lock()
-	path := c.file(key)
+	if c.using == nil {
+		c.using = map[string]time.Time{}
+	}
+	c.using[path] = time.Now()
 	c.mu.Unlock()
 	f, err := os.Open(path)
 	if err != nil {
@@ -362,7 +503,7 @@ func (c *Cache) serve(key, rng string) (*http.Response, error) {
 		return nil, err
 	}
 	size := fi.Size()
-	h := http.Header{"Content-Type": {"audio/mpeg"}, "Accept-Ranges": {"bytes"}}
+	h := http.Header{"Content-Type": {ctype}, "Accept-Ranges": {"bytes"}}
 	from, to, ok := span(rng, size)
 	if !ok {
 		f.Close()
@@ -408,8 +549,10 @@ func span(rng string, size int64) (from, to int64, ok bool) {
 	return from, to, true
 }
 
-// Keep stores a song that was played, and that it answered asked.
-func (c *Cache) Keep(ctx context.Context, f *online.Found, asked string, remote Opener) error {
+// Keep stores a song that was played, and that it answered asked. form is the format remote
+// gives (flac, mp3…): a song kept in another form is kept again in this one. Empty: MP3, and
+// whatever is kept already stays.
+func (c *Cache) Keep(ctx context.Context, f *online.Found, asked string, remote Opener, form string) error {
 	s := online.Save(f)
 	if s.ID == "" {
 		return nil
@@ -424,14 +567,17 @@ func (c *Cache) Keep(ctx context.Context, f *online.Found, asked string, remote 
 		c.save()
 	}
 	c.mu.Unlock()
-	if !on || e != nil {
+	if !on || e != nil && (form == "" || e.form() == form) {
 		return nil
+	}
+	if form == "" {
+		form = "mp3"
 	}
 	tmp := filepath.Join(c.audio, key+".part")
 	defer os.Remove(tmp)
-	n, ext, err := c.download(ctx, tmp, maxSong, remote)
+	n, saved, err := c.download(ctx, tmp, maxSong, remote, form)
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && e == nil {
 			c.note(s.Title, false, Reason(err))
 		}
 		return err
@@ -441,15 +587,34 @@ func (c *Cache) Keep(ctx context.Context, f *online.Found, asked string, remote 
 	if c.gen != gen || !c.on { // cleared or switched off meanwhile
 		return nil
 	}
-	e = &entry{Song: s, File: freeName(c.audio, s, n, ext, c.taken), Size: n, UsedMS: time.Now().UnixMilli()}
-	c.answer(e, asked)
-	c.songs[key] = e
+	was := c.songs[key]
+	old := ""
+	if was != nil {
+		old = c.file(key)
+		delete(c.songs, key) // its name is free for the new file
+	}
+	ne := &entry{Song: s, File: freeName(c.audio, s, n, c.taken, extOf(saved)), Size: n, UsedMS: time.Now().UnixMilli(), Type: typeOf(saved)}
+	if saved != "mp3" {
+		ne.Form = saved
+	}
+	if e != nil {
+		ne.Asked = e.Asked
+	}
+	c.answer(ne, asked)
+	c.songs[key] = ne
 	c.save() // first, so that no crash leaves a file nobody knows
 	if err := os.Rename(tmp, c.file(key)); err != nil {
-		delete(c.songs, key)
+		if was != nil {
+			c.songs[key] = was
+		} else {
+			delete(c.songs, key)
+		}
 		c.save()
 		c.last = &Outcome{AtMS: time.Now().UnixMilli(), Title: s.Title, Reason: ErrWrite.Error()}
 		return fmt.Errorf("%w：%v", ErrWrite, err)
+	}
+	if old != "" && old != c.file(key) {
+		c.retire(old) // a play half through it keeps reading it
 	}
 	c.last = &Outcome{AtMS: time.Now().UnixMilli(), OK: true, Title: s.Title}
 	if c.Grew != nil {
@@ -463,6 +628,7 @@ var (
 	ErrFetch    = errors.New("从平台取音频失败")
 	ErrNotAudio = errors.New("平台没有给出音频")
 	ErrNotMP3   = errors.New("平台给的不是 MP3")
+	ErrNotForm  = errors.New("服务器给的文件和它说的格式对不上")
 	ErrTooSmall = errors.New("不到 100 KB，不像整首歌")
 	ErrTooBig   = errors.New("超过单首能存的大小")
 	ErrShort    = errors.New("没有取完整，连接中途断了")
@@ -470,7 +636,13 @@ var (
 	ErrWrite    = errors.New("写不进缓存目录")
 )
 
-func (c *Cache) download(ctx context.Context, to string, most int64, remote Opener) (int64, string, error) {
+func (c *Cache) download(ctx context.Context, to string, most int64, remote Opener, form string) (int64, string, error) {
+	// The second value is the format the bytes really are, which may differ from the
+	// form asked for: a 洛雪 song asked as MP3 is usually FLAC.
+	return c.fetch(ctx, to, most, remote, form)
+}
+
+func (c *Cache) fetch(ctx context.Context, to string, most int64, remote Opener, form string) (int64, string, error) {
 	resp, err := remote(ctx, "")
 	if err != nil {
 		return 0, "", ErrFetch
@@ -508,10 +680,16 @@ func (c *Cache) download(ctx context.Context, to string, most int64, remote Open
 		}
 		return 0, "", ErrTooSmall
 	}
+	// A form was asked for: the bytes must look like it. MP3 asks for nothing in
+	// particular — the bytes decide what the file really is.
+	if form != "mp3" && !looksLike(head[:], form) {
+		return 0, "", ErrNotForm
+	}
 	if !online.AudioHead(head[:]) {
 		return 0, "", ErrNotMP3
 	}
-	ext = audioExt(head[:])
+	ext = sniffExt(head[:])
+	saved := strings.TrimPrefix(ext, ".") // the format the bytes really are
 	f, err := os.OpenFile(to, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, "", fmt.Errorf("%w：%v", ErrWrite, err)
@@ -527,15 +705,15 @@ func (c *Cache) download(ctx context.Context, to string, most int64, remote Open
 	}
 	switch {
 	case w.err != nil:
-		return n, ext, fmt.Errorf("%w：%v", ErrWrite, w.err)
+		return n, "", fmt.Errorf("%w：%v", ErrWrite, w.err)
 	case err != nil || size >= 0 && n != size:
-		return n, ext, ErrShort
+		return n, "", ErrShort
 	case n > most:
-		return n, ext, ErrTooBig
+		return n, "", ErrTooBig
 	case n < minSong:
-		return n, ext, ErrTooSmall
+		return n, "", ErrTooSmall
 	}
-	return n, ext, nil
+	return n, saved, nil
 }
 
 // writeErr tells a full disk from a broken connection.
@@ -561,6 +739,16 @@ func (c *Cache) answer(e *entry, asked string) {
 	if asked != "" && !slices.Contains(e.Asked, asked) {
 		e.Asked = append(e.Asked, asked)
 		e.Asked = e.Asked[max(0, len(e.Asked)-maxAsked):]
+	}
+}
+
+// dropFile drops key when path is still its file: one replaced meanwhile is a newer one.
+func (c *Cache) dropFile(key, path string) {
+	c.mu.Lock()
+	now := c.file(key)
+	c.mu.Unlock()
+	if now == path {
+		c.drop(key)
 	}
 }
 
@@ -633,11 +821,11 @@ func (c *Cache) Status() Status {
 // Tech is what a kept song really is, read from its file: an old entry does not record it.
 func (c *Cache) Tech(source, id string) (online.Tech, bool) {
 	c.mu.Lock()
-	var key string
+	var key, form string
 	var song online.Saved
 	for k, e := range c.songs {
 		if e.Song.Source == source && e.Song.ID == id {
-			key, song = k, e.Song
+			key, song, form = k, e.Song, e.form()
 			break
 		}
 	}
@@ -648,6 +836,14 @@ func (c *Cache) Tech(source, id string) (online.Tech, bool) {
 	c.mu.Unlock()
 	if key == "" {
 		return online.Tech{}, false
+	}
+	if form != "mp3" { // the file the server has, as it said when found
+		t := online.Tech{Format: form}
+		if song.File != nil {
+			t = *song.File
+			t.Format = form
+		}
+		return t, true
 	}
 	if song.Kbps > 0 {
 		return online.Tech{Format: "mp3", Kbps: song.Kbps, SampleRate: song.SampleRate, Bits: 16}, true

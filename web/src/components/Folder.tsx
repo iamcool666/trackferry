@@ -1,11 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, reportOf, songsIn, type LibrarySources, type LibraryStatus, type MusicFolder } from '../api';
+import { api, ApiError, reportOf, songsIn, type LibrarySources, type LibraryStatus, type MusicFolder, type RootReport } from '../api';
 import { SOURCES_CHANGED, sourcesChanged } from './Feiniu';
 import { Notice } from './Notice';
 import { Pick } from './Pick';
 import { Setting, type Light } from './Setting';
 import { SourceIcon } from './SourceIcon';
 import { clock, day } from '../copy';
+
+const n = (value: number) => value.toLocaleString('zh-CN');
+const scanIntervals = [
+  { value: 15, label: '每 15 分钟' },
+  { value: 30, label: '每 30 分钟' },
+  { value: 60, label: '每 1 小时' },
+  { value: 180, label: '每 3 小时' },
+  { value: 360, label: '每 6 小时' },
+  { value: 720, label: '每 12 小时' },
+  { value: 1440, label: '每 24 小时' },
+  { value: 0, label: '关' },
+];
 
 /** The mounted music folder: a source of the library, alone or with music servers. */
 export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
@@ -47,15 +59,16 @@ export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
   const report = running && reportOf(lib?.progress, 'files') || last;
   const many = (use?.order.length ?? 0) > 1;
   const own = many ? songsIn(last) : lib?.tracks ?? 0;
-  const problems = (report?.roots ?? []).reduce((a, r) => a + r.unreadable + (r.error ? 1 : 0), 0);
+  const roots = report?.roots ?? [];
+  const affected = roots.filter((root) => root.unreadable > 0 || root.damaged > 0 || root.error).length;
   const light: Light | null = !lib || !use ? null
-    : !serving || missing || empty ? 'off'
+    : !serving ? 'off'
+    : missing || empty ? 'warn'
     : !folder!.readable ? 'bad'
-    : problems > 0 || !folder!.read_only ? 'warn' : 'ok';
+    : affected > 0 || !folder!.read_only ? 'warn' : 'ok';
   useEffect(() => { if (light) onLight(light); }, [light, onLight]);
 
   if (!lib || !use) return <Setting id="folder" icon={<SourceIcon name="folder" />} title="音乐文件夹">{error ? <Notice tone="error" title={error} /> : <span className="spinner" />}</Setting>;
-  const n = (v: number) => v.toLocaleString('zh-CN');
   const scan = async () => {
     setBusy(true);
     try { await api.scanLibrary(); await load(); } catch (e) { setError((e as ApiError).message); } finally { setBusy(false); }
@@ -101,13 +114,12 @@ export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
     : !serving ? '打开后扫描挂进来的音乐目录，读标签、封面和歌词'
     : !folder!.readable ? '目录在，但程序没有读取权限'
     : empty ? '已经挂上，放歌进去就会扫到'
-    : '读标签、内嵌封面、同目录的 cover.jpg 和 .lrc 歌词';
+    : undefined;
   const none = use.order.length === 0;
 
   return (
     <Setting id="folder" icon={<SourceIcon name="folder" />} title="音乐文件夹" light={light ?? 'off'} state={state} says={says}
       toggle={{ on, onToggle: toggle, disabled: locked && !on, busy: busy && flip !== null, label: on ? '关掉音乐文件夹' : '用音乐文件夹当曲库' }}
-      actions={serving && !empty && folder?.readable ? <button className="btn" disabled={running || busy} onClick={scan}>{running ? <><span className="spinner spinner-tiny" />正在扫描</> : '立即扫描'}</button> : undefined}
       aside={<>
         {missing && !packaged && !notDocker && (
           <details className="howto howto-fold">
@@ -130,37 +142,85 @@ export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
         <>
           {!folder.readable && <Notice tone="error" title="程序读不了这个文件夹"><p>{folder.error}。确认挂载的目录对容器的运行身份（PUID/PGID）可读。</p></Notice>}
           {folder.readable && !folder.read_only && <Notice tone="warn" title="挂载成了可写"><p>TrackFerry 不会改动你的音乐，但建议在挂载路径末尾加上 :ro。</p></Notice>}
-          <dl className="tally">
-            <div><dd className="num">{n(running ? (many ? songsIn(report) : lib.seen) : own)}</dd><dt>{running ? '首已读' : '首歌'}</dt></div>
-            <div><dd className="num">{n(lib.artists)}</dd><dt>位歌手</dt></div>
-            {!running && last?.finished_ms ? <div><dd className="num">{clock(last.finished_ms).slice(0, 5)}</dd><dt>{day(last.finished_ms)}扫描</dt></div> : null}
-            {!running && last && last.added > 0 ? <div><dd className="num">{n(last.added)}</dd><dt>首新读到</dt></div> : null}
-          </dl>
-          {report && report.roots.length > 0 && (
-            <ul className="roots">
-              {report.roots.map((r) => (
-                <li key={r.name}>
-                  <b>{r.name || '根目录'}</b>
-                  <span className="num">{n(r.tracks)} 首</span>
-                  {r.by_name > 0 && <small>{n(r.by_name)} 首没有标签，按文件名认</small>}
-                  {r.unreadable > 0 && <small className="warn">{n(r.unreadable)} 个没有读取权限</small>}
-                  {r.damaged > 0 && <small className="warn">{n(r.damaged)} 个内容认不出</small>}
-                  {r.error && <small className="bad">{r.error}</small>}
-                  {r.samples.length > 0 && <details><summary>看看是哪些</summary><ul>{r.samples.map((p) => <li key={p} className="mono">{p}</li>)}</ul></details>}
-                </li>
-              ))}
-            </ul>
-          )}
+          <div className="folder-scan">
+            <div className="folder-toolbar">
+              <div className="folder-interval">
+                <span>自动扫描</span>
+                <Pick label="自动扫描" value={lib.every_minutes ?? 360} choices={scanIntervals} onPick={every} />
+              </div>
+              {folder.readable && (
+                <button type="button" className="btn" disabled={running || busy} onClick={scan}>
+                  {running ? <><span className="spinner spinner-tiny" />正在扫描</> : '立即扫描'}
+                </button>
+              )}
+            </div>
+            <div className="folder-meta num">
+              {running && <span>已读 {n(many ? songsIn(report) : lib.seen)} 首</span>}
+              <span>{many ? '合并曲库共 ' : ''}{n(lib.artists)} 位歌手</span>
+              {!running && last?.finished_ms ? <span>最近扫描 {day(last.finished_ms)} {clock(last.finished_ms).slice(0, 5)}</span> : null}
+              {!running && last && last.added > 0 ? <span>新读到 {n(last.added)} 首</span> : null}
+            </div>
+          </div>
           {last?.error && <p className="field-error">{last.error}</p>}
-          <div className="kept"><div><b>自动扫描</b><small>只读新增或改过的文件，没变化时几乎不费资源；有读不了的目录时，那个目录里的歌不会被删</small></div>
-            <Pick label="自动扫描" value={lib.every_minutes ?? 360} choices={[15, 30, 60, 180, 360, 720, 1440].map((m) => ({ value: m, label: m < 60 ? `每 ${m} 分钟` : `每 ${m / 60} 小时` })).concat({ value: 0, label: '关' })} onPick={every} /></div>
-          <dl className="kv">
-            <div><dt>容器里的路径</dt><dd className="mono">{folder.path}</dd></div>
-            <div><dt>认得的格式</dt><dd>MP3、FLAC、M4A、AAC、OGG、WAV</dd></div>
-            <div><dt>专辑</dt><dd>按专辑名分；同名专辑看专辑艺术家，没写就看是否在同一个文件夹</dd></div>
-          </dl>
+          <div className="folder-details">
+            {roots.length > 0 && <ScanDetails roots={roots} affected={affected} />}
+            <details className="st-more">
+              <summary>文件夹信息</summary>
+              <dl className="kv">
+                <div><dt>容器里的路径</dt><dd className="mono">{folder.path}</dd></div>
+                <div><dt>读取内容</dt><dd>曲目标签、内嵌封面、同目录的封面图片和 .lrc 歌词</dd></div>
+                <div><dt>支持格式</dt><dd>MP3、FLAC、M4A、AAC、OGG、WAV</dd></div>
+                <div><dt>专辑分组</dt><dd>按专辑名分。同名专辑看专辑艺术家，没写就看是否在同一文件夹。</dd></div>
+                <div><dt>自动扫描</dt><dd>只读新增或改过的文件。目录读不了时，会保留该目录已收录的歌曲。</dd></div>
+              </dl>
+            </details>
+          </div>
         </>
       )}
     </Setting>
+  );
+}
+
+function ScanDetails({ roots, affected }: { roots: RootReport[]; affected: number }) {
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
+  const filtered = term ? roots.filter((root) => (root.name || '根目录').toLowerCase().includes(term)) : roots;
+
+  return (
+    <details className="st-more">
+      <summary>
+        <span>扫描明细</span>
+        <small>{n(roots.length)} 个目录</small>
+        {affected > 0 && <small className="folder-warning">{n(affected)} 个需检查</small>}
+      </summary>
+      {roots.length > 8 && (
+        <input className="folder-search" type="search" aria-label="搜索目录" placeholder="搜索目录"
+          value={query} onChange={(event) => setQuery(event.target.value)} />
+      )}
+      {filtered.length > 0 ? (
+        <div className="folder-roots" role="region" aria-label="已扫描目录" tabIndex={0} key={term}>
+          <ul role="list">
+            {filtered.map((root) => (
+              <li key={root.name}>
+                <div className="folder-root">
+                  <b>{root.name || '根目录'}</b>
+                  <span className="num">{n(root.tracks)} 首</span>
+                </div>
+                {root.by_name > 0 && <small>{n(root.by_name)} 首没有标签，按文件名认</small>}
+                {root.unreadable > 0 && <small className="folder-warning">{n(root.unreadable)} 个没有读取权限</small>}
+                {root.damaged > 0 && <small className="folder-warning">{n(root.damaged)} 个内容认不出</small>}
+                {root.error && <small className="folder-warning">{root.error}</small>}
+                {!!root.samples?.length && (
+                  <details className="folder-samples">
+                    <summary>查看问题路径</summary>
+                    <ul>{root.samples.map((path) => <li key={path} className="mono">{path}</li>)}</ul>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : <p role="status">没有匹配的目录</p>}
+    </details>
   );
 }

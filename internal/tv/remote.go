@@ -16,33 +16,41 @@ type Ref struct {
 }
 
 type Playback struct {
-	Revision string `json:"revision"`
-	Entry    string `json:"entry"`
-	Current  Ref    `json:"current"`
-	Index    int    `json:"index"`
-	Count    int    `json:"count"`
-	Position int64  `json:"position_ms"`
-	Duration int64  `json:"duration_ms"`
-	Phase    string `json:"phase"`
-	Mode     string `json:"mode"`
-	Seekable bool   `json:"seekable"`
-	Volume   *int   `json:"volume,omitempty"`
-	At       int64  `json:"at_ms"`
-	Queue    []Ref  `json:"queue,omitempty"`
+	Revision   string `json:"revision"`
+	Entry      string `json:"entry"`
+	Current    Ref    `json:"current"`
+	Index      int    `json:"index"`
+	Count      int    `json:"count"`
+	Position   int64  `json:"position_ms"`
+	Duration   int64  `json:"duration_ms"`
+	Phase      string `json:"phase"`
+	Mode       string `json:"mode"`
+	Seekable   bool   `json:"seekable"`
+	Volume     *int   `json:"volume,omitempty"`
+	At         int64  `json:"at_ms"`
+	Queue      []Ref  `json:"queue,omitempty"`
+	Drift      *bool  `json:"drift,omitempty"`
+	List       string `json:"list,omitempty"`
+	PlaylistID string `json:"playlist_id,omitempty"`
+	SessionMS  int64  `json:"session_ms,omitempty"`
 }
 
 type Command struct {
-	ID        string `json:"id"`
-	Action    string `json:"action"`
-	Items     []Ref  `json:"items,omitempty"`
-	Index     int    `json:"index,omitempty"`
-	Position  int64  `json:"position_ms,omitempty"`
-	Mode      string `json:"mode,omitempty"`
-	Revision  string `json:"revision,omitempty"`
-	Entry     string `json:"entry,omitempty"`
-	QueueMode string `json:"queue_mode,omitempty"`
-	Volume    *int   `json:"volume,omitempty"`
-	Expires   int64  `json:"expires_ms"`
+	ID         string `json:"id"`
+	Action     string `json:"action"`
+	Items      []Ref  `json:"items,omitempty"`
+	Index      int    `json:"index,omitempty"`
+	Position   int64  `json:"position_ms,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Revision   string `json:"revision,omitempty"`
+	Entry      string `json:"entry,omitempty"`
+	QueueMode  string `json:"queue_mode,omitempty"`
+	Volume     *int   `json:"volume,omitempty"`
+	Expires    int64  `json:"expires_ms"`
+	Drift      *bool  `json:"drift,omitempty"`
+	List       string `json:"list,omitempty"`
+	PlaylistID string `json:"playlist_id,omitempty"`
+	SessionMS  int64  `json:"session_ms,omitempty"`
 }
 
 type Result struct {
@@ -63,6 +71,7 @@ type Update struct {
 	NeedQueue      bool     `json:"need_queue"`
 	ResultAccepted bool     `json:"result_accepted"`
 	ResultNew      bool     `json:"-"`
+	PlaybackNew    bool     `json:"-"`
 }
 
 var (
@@ -142,7 +151,8 @@ func (r *Remote) Sync(id string, h Heartbeat) Update {
 	}
 	r.expire(d)
 	resultNew := false
-	if h.Sequence > d.sequence {
+	newPlayback := h.Sequence > d.sequence
+	if newPlayback {
 		if h.Playback.Revision == d.playback.Revision && h.Playback.Queue == nil {
 			h.Playback.Queue = d.playback.Queue
 		}
@@ -158,6 +168,7 @@ func (r *Remote) Sync(id string, h Heartbeat) Update {
 		NeedQueue:      d.playback.Count > 0 && len(d.playback.Queue) != d.playback.Count,
 		ResultAccepted: h.Result != nil && d.result(h.Result.ID) == *h.Result,
 		ResultNew:      resultNew,
+		PlaybackNew:    newPlayback,
 	}
 }
 

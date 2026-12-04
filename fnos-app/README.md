@@ -284,6 +284,10 @@ sudo -u trackferry env TRACKFERRY_CONFIG=/var/apps/trackferry/var/data/config.ya
 **「设置 → 曲库」里音乐文件夹打不开**
 正常。应用包不挂载音乐文件夹，这一项一直是关的。曲库用飞牛音乐，或 Navidrome、Jellyfin、Emby，可以同时开几个。
 
+**自动找不到飞牛音乐**
+
+确认飞牛音乐已在应用中心启动。在 TrackFerry 的「设置 → 曲库 → 飞牛音乐」里，粘贴打开飞牛音乐用的完整地址，例如 `https://192.168.1.10:8443`。如果飞牛用 HTTP 80 端口，填 `http://192.168.1.10:80`，TrackFerry 会先探测并尝试同一台飞牛返回的 HTTPS 跳转。只在可信局域网使用 HTTP。
+
 **和 Docker 版能不能共存**
 不能同时跑——都占 18561。换过来时先 `docker stop trackferry && docker rm trackferry`。
 数据不会自动搬：要保留就先备份 Docker 那边的 `data/`，装好后复制到

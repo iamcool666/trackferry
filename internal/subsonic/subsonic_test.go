@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"trackferry/internal/online"
 )
@@ -23,6 +24,9 @@ import (
 // rawRefused makes the fake answer a request for an original file the way servers that only let
 // chosen users download do: 200 OK and an error.
 var rawRefused atomic.Bool
+
+// mp3Asked counts the times the fake was asked to convert.
+var mp3Asked atomic.Int64
 
 func fake(t *testing.T, noToken bool) *httptest.Server {
 	t.Helper()
@@ -51,17 +55,34 @@ func fake(t *testing.T, noToken bool) *httptest.Server {
 			fail(40, "Wrong username or password")
 			return
 		}
-		switch r.URL.Path {
-		case "/music/rest/ping.view":
+		switch {
+		case r.URL.Path == "/music/rest/ping.view":
 			reply("")
-		case "/music/rest/getScanStatus.view":
+		case r.URL.Path == "/music/rest/getScanStatus.view":
 			reply(`,"scanStatus":{"scanning":false,"count":12345}`)
-		case "/music/rest/search3.view":
+		case r.URL.Path == "/music/rest/search3.view" && q.Get("songCount") == "0":
+			if q.Get("albumCount") != "0" {
+				reply(`,"searchResult3":{"album":[{"id":"al1","name":"叶惠美","artist":"周杰伦","artistId":"ar1","coverArt":"al-1","songCount":2,"year":2003}]}`)
+			} else {
+				reply(`,"searchResult3":{"artist":[{"id":"ar1","name":"周杰伦","albumCount":2}]}`)
+			}
+		case r.URL.Path == "/music/rest/getAlbum.view":
+			switch q.Get("id") {
+			case "al1":
+				reply(`,"album":{"id":"al1","name":"叶惠美","artist":"周杰伦","coverArt":"al-1","year":2003,"song":[{"id":"a1","title":"晴天","artist":"周杰伦","album":"叶惠美","duration":269,"suffix":"flac"},{"id":"a4","title":"以父之名","artist":"周杰伦","album":"叶惠美","duration":342,"suffix":"flac"}]}`)
+			case "al2":
+				reply(`,"album":{"id":"al2","name":"七里香","artist":"周杰伦","year":2004,"song":[{"id":"a2","title":"七里香","artist":"周杰伦","album":"七里香","duration":299,"suffix":"mp3"}]}`)
+			default:
+				fail(70, "Album not found")
+			}
+		case r.URL.Path == "/music/rest/getArtist.view":
+			reply(`,"artist":{"id":"ar1","name":"周杰伦","albumCount":2,"album":[{"id":"al1","name":"叶惠美","artist":"周杰伦","year":2003},{"id":"al2","name":"七里香","artist":"周杰伦","year":2004}]}`)
+		case r.URL.Path == "/music/rest/search3.view":
 			if q.Get("artistCount") != "0" || q.Get("albumCount") != "0" {
 				t.Errorf("search3 asked for more than songs: %v", q)
 			}
 			reply(`,"searchResult3":{"song":[{"id":"a1","title":"晴天","artist":"周杰伦","album":"叶惠美","duration":269,"suffix":"flac","bitRate":900},{"id":"a2","title":"七里香","artist":"周杰伦","duration":299,"suffix":"mp3","bitRate":320},{"id":"a3","title":"晴天","artist":"周杰伦","duration":269,"suffix":"flac","isLocal":true}]}`)
-		case "/music/rest/stream.view":
+		case r.URL.Path == "/music/rest/stream.view":
 			if q.Get("format") == "raw" {
 				if rawRefused.Load() {
 					fail(50, "User is not authorized to download")
@@ -71,6 +92,7 @@ func fake(t *testing.T, noToken bool) *httptest.Server {
 				io.WriteString(w, "RAW "+q.Get("id"))
 				return
 			}
+			mp3Asked.Add(1)
 			w.Header().Set("Content-Type", "audio/mpeg")
 			io.WriteString(w, "MP3 "+q.Get("id")+" "+q.Get("maxBitRate"))
 		default:
@@ -274,6 +296,10 @@ func TestPlayersGetTheirForm(t *testing.T) {
 		{flac, browser, online.High, "RAW a1"},
 		{flac, browser, online.Standard, "MP3 a1 128"},
 		{mp3, speaker, online.High, "RAW a2"},
+		{flac, online.Player{Format: "flac"}, online.High, "RAW a1"},
+		{flac, online.Player{Format: "mp3"}, online.High, "MP3 a1 320"},
+		{mp3, online.Player{Format: "mp3", Original: true}, online.High, "RAW a2"},
+		{mp3, online.Player{Format: "mp3"}, online.High, "MP3 a2 320"},
 	} {
 		if got := body(c.c, c.p, c.q); got != c.want {
 			t.Errorf("%s for %+v at %s = %q, want %q", c.c.ID, c.p, c.q, got, c.want)
@@ -303,5 +329,56 @@ func TestCoverIDKeepsSignInOff(t *testing.T) {
 	m := &Manager{}
 	if _, err := m.Cover(context.Background(), id, 160); err == nil {
 		t.Fatal("a server not kept gave a cover")
+	}
+}
+
+// Getting a song of the server ready does not have it convert anything, and what shows as the
+// song's quality is the form that was sent.
+func TestServerSongIsNotConvertedToBeProbed(t *testing.T) {
+	srv := fake(t, false)
+	svc := online.New(slog.New(slog.DiscardHandler), online.Client())
+	m, err := Open(filepath.Join(t.TempDir(), "subsonic.json"), svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, _, err := m.Save(ctx, "", Draft{URL: srv.URL + "/music", User: "alice", Password: "s3cret"}); err != nil {
+		t.Fatal(err)
+	}
+	cands, _ := svc.Search(ctx, "周杰伦")
+	mp3Asked.Store(0)
+	f, err := svc.Take(ctx, cands[0].Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := mp3Asked.Load(); n != 0 {
+		t.Fatalf("the server converted %d times to get the song ready", n)
+	}
+	if f.Stream.Duration != 269*time.Second {
+		t.Fatalf("duration = %v", f.Stream.Duration)
+	}
+	play := func(p online.Player) online.Tech {
+		t.Helper()
+		resp, err := svc.OpenerFor(f, p)(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		tech, _ := svc.TechOf(cands[0].Source + ":" + cands[0].ID)
+		return tech
+	}
+	if tech := play(online.Player{Browser: true}); tech.Format != "flac" || tech.Kbps != 900 {
+		t.Fatalf("original shows as %+v", tech)
+	}
+	if tech := play(online.Player{}); tech.Format != "mp3" {
+		t.Fatalf("converted shows as %+v", tech)
+	}
+	// The original refused: the MP3 is probed as before.
+	rawRefused.Store(true)
+	defer rawRefused.Store(false)
+	mp3Asked.Store(0)
+	_, _ = svc.Take(ctx, cands[0].Key) // the fake's MP3 is not real audio: only the asking counts here
+	if mp3Asked.Load() == 0 {
+		t.Fatal("refused original: the MP3 was not probed")
 	}
 }

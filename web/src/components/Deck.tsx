@@ -11,7 +11,8 @@ export const icons = {
   list: draw('M4 6.5h16M4 12h10M4 17.5h10M17.5 11.5v6.2M17.5 11.5l3 1.4M17.5 17.8a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0', false),
 };
 export const playModes: Record<PlayMode, { name: string; icon: ReactNode; next: PlayMode }> = {
-  shuffle: { name: '随机播放', next: 'loop', icon: draw('M4 7h2.6c1.5 0 2.6.8 3.5 2.2l3.8 5.6c.9 1.4 2 2.2 3.5 2.2H20M4 17h2.6c1.5 0 2.6-.8 3.5-2.2M13.9 9.2C14.8 7.8 15.9 7 17.4 7H20M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5', false) },
+  order: { name: '顺序播放', next: 'loop', icon: draw('M4 7h16M4 12h16M4 17h10', false) },
+  shuffle: { name: '随机播放', next: 'order', icon: draw('M4 7h2.6c1.5 0 2.6.8 3.5 2.2l3.8 5.6c.9 1.4 2 2.2 3.5 2.2H20M4 17h2.6c1.5 0 2.6-.8 3.5-2.2M13.9 9.2C14.8 7.8 15.9 7 17.4 7H20M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5', false) },
   loop: { name: '顺序循环', next: 'one', icon: draw('M4.5 11.5V10A3.5 3.5 0 0 1 8 6.5h11.5M17 4l2.5 2.5L17 9M19.5 12.5V14a3.5 3.5 0 0 1-3.5 3.5H4.5M7 15l-2.5 2.5L7 20', false) },
   one: { name: '单曲循环', next: 'shuffle', icon: draw('M4.5 11.5V10A3.5 3.5 0 0 1 8 6.5h11.5M17 4l2.5 2.5L17 9M19.5 12.5V14a3.5 3.5 0 0 1-3.5 3.5H4.5M7 15l-2.5 2.5L7 20M11 10.6l1.4-.9v4.8', false) },
 };

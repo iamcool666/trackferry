@@ -91,8 +91,8 @@ func (m *MP3) pathOf(key string) string {
 	return filepath.Join(m.Dir, hex.EncodeToString(sum[:16])+".mp3")
 }
 
-// ErrNoConverter means nothing here can convert the song: no ffmpeg, and it is not one 飞牛
-// converts. It is played as it is.
+// ErrNoConverter means nothing here can convert the song: no ffmpeg, and no library server
+// has it to convert. It is played as it is.
 var ErrNoConverter = errors.New("没有能转这首歌的：没有 ffmpeg")
 
 // Rates are the bit rates a song can be converted to. Speakers get the first; a browser on a
@@ -383,7 +383,7 @@ func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any bool) (str
 			return p, nil
 		}
 		if s.Transcode != nil {
-			// 飞牛 converts its own songs: no ffmpeg needed, and nothing to pull through here.
+			// The library server converts its own songs: no ffmpeg needed, and nothing to pull through here.
 			p, err := s.MP3.Make(ctx, key, func(ctx context.Context, tmp string) error {
 				f, err := os.Create(tmp)
 				if err != nil {
@@ -393,13 +393,17 @@ func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any bool) (str
 				if cerr := f.Close(); err == nil {
 					err = cerr
 				}
+				if err == nil && !isMP3(tmp) {
+					// A server that cannot convert may hand back the file as it is: that is not kept as MP3.
+					err = errors.New("曲库服务器给回来的不是 MP3，它可能没装转码工具")
+				}
 				return err
 			}, nil)
 			if err == nil || ctx.Err() != nil || s.MP3.FFmpeg == "" {
 				return p, err
 			}
 			if s.Log != nil {
-				s.Log.Warn("转码　飞牛没转成，改用 ffmpeg", "原因", err)
+				s.Log.Warn("转码　曲库服务器没转成，改用 ffmpeg", "原因", err)
 			}
 		}
 		if s.MP3.FFmpeg == "" {
@@ -428,4 +432,18 @@ func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any bool) (str
 		return "", err
 	}
 	return s.MP3.ConvertAt(ctx, variant(key, kbps), it.path, nil, kbps)
+}
+
+// isMP3 is whether a file starts as an MP3 does: an ID3 tag or an MPEG audio frame.
+func isMP3(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 3)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return false
+	}
+	return string(head) == "ID3" || head[0] == 0xFF && head[1]&0xE0 == 0xE0
 }

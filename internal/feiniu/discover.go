@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,63 +31,106 @@ type Discovery struct {
 	Servers []Server `json:"servers"`
 	Blocked []string `json:"blocked"`
 	Relay   bool     `json:"relay"` // the relay container is there
+	Reason  string   `json:"reason,omitempty"`
+	HTTP    string   `json:"http_base,omitempty"`
 }
 
 // Discover looks for 飞牛音乐: on this machine, at the hosts it is known by, at the container's
 // gateway, and only when none of those answer, on the known hosts' own private /24 networks.
 // It reads one public page and sends no credentials.
-func Discover(ctx context.Context, hosts []string) Discovery {
+func Discover(ctx context.Context, hosts []string, remembered ...string) Discovery {
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
-	known := append([]string{"127.0.0.1"}, hosts...)
+	known := append([]string{"127.0.0.1", "::1"}, hosts...)
+	known = append(known, localHosts()...)
 	if gw := gateway(); gw != "" {
 		known = append(known, gw)
 	}
 	known = uniq(known)
 	d := Discovery{Servers: []Server{}, Blocked: []string{}, Relay: relayed()}
-	found, timedOut := probeAll(ctx, known, 2500*time.Millisecond, len(known))
-	if len(found) == 0 {
-		for _, h := range hosts {
-			if timedOut[h] {
-				d.Blocked = append(d.Blocked, h)
+	var direct, fallback []string
+	for _, raw := range remembered {
+		if base, err := Base(raw); err == nil {
+			direct = append(direct, base)
+		}
+	}
+	for _, host := range known {
+		direct = append(direct, httpsBase(host, discoverPort))
+		fallback = append(fallback, httpsBase(host, "443"),
+			"http://"+net.JoinHostPort(host, "5666"), "http://"+net.JoinHostPort(host, "80"))
+	}
+	fallback = uniq(fallback)
+	tried := map[string]bool{}
+	guids := map[string]bool{}
+	addresses := map[string]bool{}
+	result := func(results []probeResult, rememberFailures bool) {
+		for _, attempt := range results {
+			if d.HTTP == "" && attempt.httpBase != "" {
+				d.HTTP = attempt.httpBase
 			}
-		}
-		var near []string
-		skip := map[string]bool{}
-		for _, h := range known {
-			skip[h] = true
-		}
-		for _, h := range hosts {
-			for _, ip := range subnet(h) {
-				if !skip[ip] {
-					skip[ip] = true
-					near = append(near, ip)
+			if server := attempt.server; server != nil {
+				if addresses[server.Base] || (server.guid != "" && guids[server.guid]) {
+					continue
+				}
+				addresses[server.Base], guids[server.guid] = true, true
+				d.Servers = append(d.Servers, *server)
+			} else if rememberFailures && attempt.reason != "" {
+				if d.Reason == "" || d.Reason == "unreachable" || attempt.reason == "unavailable" {
+					d.Reason = attempt.reason
+				}
+				if attempt.timedOut {
+					d.Blocked = append(d.Blocked, attempt.host)
 				}
 			}
 		}
+	}
+	run := func(bases []string, limit time.Duration, workers int, knownHosts bool) {
+		var pending []string
+		for _, base := range bases {
+			if !tried[base] {
+				tried[base] = true
+				pending = append(pending, base)
+			}
+		}
+		result(probeAll(ctx, pending, limit, workers, knownHosts), knownHosts)
+	}
+	run(direct, 2500*time.Millisecond, len(direct), true)
+	if len(d.Servers) == 0 {
+		run(fallback, 2500*time.Millisecond, len(fallback), true)
+	}
+	if len(d.Servers) == 0 && d.HTTP == "" && ctx.Err() == nil {
+		var near []string
+		for _, h := range hosts {
+			for _, ip := range subnet(h) {
+				near = append(near, httpsBase(ip, discoverPort))
+			}
+		}
+		near = uniq(near)
 		if len(near) <= 1024 {
-			found, _ = probeAll(ctx, near, 1200*time.Millisecond, 64)
+			run(near, 1200*time.Millisecond, 64, false)
 		}
 	}
-	seen := map[string]bool{}
-	for _, s := range found { // in order of preference
-		if s.guid != "" && seen[s.guid] {
-			continue
-		}
-		seen[s.guid] = true
-		d.Servers = append(d.Servers, s)
+	if len(d.Servers) > 0 {
+		d.Reason, d.HTTP = "", ""
 	}
+	d.Blocked = uniq(d.Blocked)
 	return d
 }
 
-// probeAll keeps the order of hosts.
-func probeAll(ctx context.Context, hosts []string, each time.Duration, workers int) ([]Server, map[string]bool) {
-	res := make([]*Server, len(hosts))
-	late := map[string]bool{}
-	var mu sync.Mutex
+type probeResult struct {
+	server   *Server
+	host     string
+	reason   string
+	timedOut bool
+	httpBase string
+}
+
+// probeAll keeps the order of the candidates.
+func probeAll(ctx context.Context, bases []string, each time.Duration, workers int, followRedirect bool) []probeResult {
+	results := make([]probeResult, len(bases))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, max(1, workers))
-	for i, h := range hosts {
+	for i, base := range bases {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -95,48 +140,122 @@ func probeAll(ctx context.Context, hosts []string, each time.Duration, workers i
 			case <-ctx.Done():
 				return
 			}
-			s, timeout := probe(ctx, h, each)
-			mu.Lock()
-			res[i] = s
-			if timeout {
-				late[h] = true
-			}
-			mu.Unlock()
+			results[i] = probe(ctx, base, each, followRedirect)
 		}()
 	}
 	wg.Wait()
-	out := []Server{}
-	for _, s := range res {
-		if s != nil {
-			out = append(out, *s)
-		}
-	}
-	return out, late
+	return results
 }
 
-// discoverPort is 飞牛's HTTPS port; its plain port only redirects there.
-var discoverPort = "5667"
+const defaultHTTPSPort = "5667"
 
-func probe(ctx context.Context, host string, limit time.Duration) (*Server, bool) {
+var discoverPort = defaultHTTPSPort
+
+func httpsBase(host, port string) string {
+	return (&url.URL{Scheme: "https", Host: net.JoinHostPort(host, port)}).String()
+}
+
+func localHosts() []string {
+	addresses, _ := net.InterfaceAddrs()
+	var hosts []string
+	for _, raw := range addresses {
+		prefix, err := netip.ParsePrefix(raw.String())
+		if err == nil && prefix.Addr().IsGlobalUnicast() {
+			hosts = append(hosts, prefix.Addr().String())
+		}
+		if len(hosts) == 8 {
+			break
+		}
+	}
+	return hosts
+}
+
+func probe(ctx context.Context, base string, limit time.Duration, followRedirect bool) probeResult {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	base := "https://" + net.JoinHostPort(host, discoverPort)
 	c := newClient(base, "", "")
 	defer c.http.CloseIdleConnections()
-	var out struct {
-		GUID    string `json:"serverGUID"`
-		Name    string `json:"serverName"`
-		Version string `json:"serverVersion"`
+	origin, err := url.Parse(base)
+	if err != nil {
+		return probeResult{reason: "unexpected"}
 	}
-	if err := c.call(ctx, http.MethodGet, "/sys/config", nil, nil, &out); errors.Is(err, ErrGate) {
-		return &Server{Base: base, Gate: true}, false
-	} else if err != nil {
-		return nil, ctx.Err() != nil
+	failure := probeResult{host: origin.Hostname(), reason: "unreachable"}
+	config, status, err := c.inspectSystem(ctx, followRedirect)
+	identified := errors.Is(err, ErrGate) || err == nil && config.identified()
+	if identified {
+		if strings.HasPrefix(c.base, "https://") {
+			return probeResult{server: &Server{Base: c.base, Name: config.Name, Version: config.Version, guid: config.GUID, Gate: errors.Is(err, ErrGate)}}
+		}
+		if localHTTP(c.base) {
+			return probeResult{httpBase: c.base}
+		}
 	}
-	if out.GUID == "" && out.Version == "" {
-		return nil, false
+	switch {
+	case status >= 500:
+		failure.reason = "unavailable"
+	case status != 0:
+		failure.reason = "unexpected"
 	}
-	return &Server{Base: base, Name: out.Name, Version: out.Version, guid: out.GUID}, false
+	failure.timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+	return failure
+}
+
+func (c *client) inspectSystem(ctx context.Context, followRedirect bool) (systemConfig, int, error) {
+	for range 3 {
+		resp, err := c.do(c.http, func() (*http.Request, error) {
+			return c.request(ctx, http.MethodGet, systemPath, nil, nil)
+		})
+		if err != nil {
+			return systemConfig{}, 0, err
+		}
+		if followRedirect {
+			if next := discoveryRedirect(resp); next != "" {
+				resp.Body.Close()
+				c.base = next
+				continue
+			}
+		}
+		var out systemConfig
+		err = readAPIResponse(resp, &out)
+		resp.Body.Close()
+		return out, resp.StatusCode, err
+	}
+	return systemConfig{}, http.StatusFound, errors.New("飞牛地址多次跳转，请填写浏览器最终打开的地址")
+}
+
+func discoveryRedirect(resp *http.Response) string {
+	if resp.StatusCode/100 != 3 {
+		return ""
+	}
+	from := resp.Request.URL
+	next, err := resp.Location()
+	if err != nil || next.User != nil || !strings.EqualFold(next.Hostname(), from.Hostname()) {
+		return ""
+	}
+	port := next.Port()
+	switch next.Scheme {
+	case "https":
+		if port == "" {
+			port = "443"
+		}
+	case "http":
+		if from.Scheme != "http" {
+			return ""
+		}
+		if port == "" {
+			port = "80"
+		}
+	default:
+		return ""
+	}
+	if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 {
+		return ""
+	}
+	base := (&url.URL{Scheme: next.Scheme, Host: net.JoinHostPort(from.Hostname(), port)}).String()
+	if base == from.Scheme+"://"+from.Host {
+		return ""
+	}
+	return base
 }
 
 // subnet lists the other hosts of a private IPv4 address's /24.

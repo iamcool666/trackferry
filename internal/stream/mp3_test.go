@@ -148,7 +148,7 @@ func TestFeiniuConvertsItsOwnSongs(t *testing.T) {
 				w.Write([]byte("half"))
 				return errors.New("飞牛不行")
 			}
-			_, err := w.Write([]byte("FN:" + rel))
+			_, err := w.Write([]byte("ID3FN:" + rel))
 			return err
 		}
 		return s, &n
@@ -163,7 +163,7 @@ func TestFeiniuConvertsItsOwnSongs(t *testing.T) {
 	}
 
 	s, n := setup("", false)
-	if got := read(s, "fn:g1"); got != "FN:fn:g1" {
+	if got := read(s, "fn:g1"); got != "ID3FN:fn:g1" {
 		t.Errorf("without ffmpeg: %s", got)
 	}
 	if read(s, "fn:g1"); *n != 1 {
@@ -183,6 +183,22 @@ func TestFeiniuConvertsItsOwnSongs(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(s.MP3.Dir); len(entries) != 0 {
 		t.Errorf("a failed conversion left %d files", len(entries))
+	}
+
+	// A server without a converter may send the file as it is: not kept as MP3.
+	for _, ffmpeg := range []string{"", fakeFFmpeg(t)} {
+		s, _ = setup(ffmpeg, false)
+		s.Transcode = func(ctx context.Context, rel string, kbps int, w io.Writer) error {
+			_, err := w.Write([]byte("fLaC raw"))
+			return err
+		}
+		got := read(s, "fn:g1")
+		if ffmpeg == "" && !strings.Contains(got, "不是 MP3") {
+			t.Errorf("raw from the server, no ffmpeg: %s", got)
+		}
+		if ffmpeg != "" && got != "MP3:flac" {
+			t.Errorf("raw from the server, ffmpeg there: %s", got)
+		}
 	}
 }
 

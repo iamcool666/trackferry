@@ -325,3 +325,30 @@ func TestOnlineConfirmationSearchesEnabledSourcesOnce(t *testing.T) {
 		t.Fatalf("did not finish the confirmed search: %+v %v", got, err)
 	}
 }
+
+func TestPendingSongAcceptsCommonConfirmations(t *testing.T) {
+	for _, reply := range []string{"要播放", "播放", "放", "播吧", "放一下", "好的放吧", "可以放了", "嗯", "行", "没错", "开始放吧", "要播放。"} {
+		if !confirmMusic(reply) {
+			t.Errorf("%q not taken as confirmation", reply)
+		}
+	}
+	for _, reply := range []string{"不要", "别放", "要听晴天", "放到客厅电视", "这是哪首", "换一首", "不是这首", "要放吗", "放下一首", "放《晴天》"} {
+		if confirmMusic(reply) {
+			t.Errorf("%q wrongly taken as confirmation", reply)
+		}
+	}
+	fixture := &musicFixture{targets: []musicOutput{{id: "study", name: "书房音箱", kind: "speaker", ready: true}}}
+	s := &Service{music: fixture}
+	for _, reply := range []string{"要播放", "播放"} {
+		state := &musicState{}
+		got, err := s.musicTurn(t.Context(), musicFixtureProvider(t, ""), "", []Message{{"user", "帮我找一首歌，是孙燕姿唱的"}}, "study", state, func(string, string) {})
+		if err != nil || got.action != nil || state.pending == nil {
+			t.Fatalf("no pending candidate: %+v %v", got, err)
+		}
+		// An empty provider fails if the reply goes back to the model.
+		got, err = s.musicTurn(t.Context(), Provider{}, "", []Message{{"user", reply}}, "study", state, func(string, string) {})
+		if err != nil || got.action == nil || got.action.output.id != "study" {
+			t.Fatalf("%q did not play the pending song: %+v %v", reply, got, err)
+		}
+	}
+}

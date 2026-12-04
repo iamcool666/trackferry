@@ -1,0 +1,10 @@
+{
+  "raised": 25,
+  "backers": 2,
+  "updated": "2026-12-04",
+  "note": "",
+  "goals": [
+    { "at": 500, "title": "安卓 + Windows 原生端", "detail": "原生播放、通知栏和锁屏控制、后台不掉线；Windows 桌面端同步开工" },
+    { "at": 1000, "title": "iOS + Mac 原生端", "detail": "原生播放、锁屏与灵动岛；Mac 桌面端同步开工" }
+  ]
+}

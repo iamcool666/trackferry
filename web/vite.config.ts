@@ -9,9 +9,11 @@ export default defineConfig({
   plugins: [react()],
   build: { outDir: '../internal/webui/dist', emptyOutDir: true, assetsInlineLimit: 0 },
   server: {
+    watch: process.env.TRACKFERRY_WATCH_POLL === '1' ? { usePolling: true, interval: 500 } : undefined,
     proxy: {
       '/api': process.env.TRACKFERRY_API ?? 'http://127.0.0.1:18561',
       '/healthz': process.env.TRACKFERRY_API ?? 'http://127.0.0.1:18561',
+      '/stream': process.env.TRACKFERRY_API ?? 'http://127.0.0.1:18561',
     },
   },
 });

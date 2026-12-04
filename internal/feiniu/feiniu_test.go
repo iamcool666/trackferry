@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -173,13 +175,104 @@ func TestChangedCertificateIsRefused(t *testing.T) {
 func TestBase(t *testing.T) {
 	for in, want := range map[string]string{
 		"10.0.0.2":             "https://10.0.0.2:5667",
-		"http://10.0.0.2:5666": "https://10.0.0.2:5667",
+		"http://10.0.0.2:5666": "http://10.0.0.2:5666",
+		"http://10.0.0.2":      "http://10.0.0.2:80",
+		"10.0.0.2:80":          "http://10.0.0.2:80",
+		"http://10.0.0.2:80":   "http://10.0.0.2:80",
+		"https://10.0.0.2:80":  "https://10.0.0.2:80",
+		"https://nas":          "https://nas:443",
 		"https://nas:8443/x":   "https://nas:8443",
+		"fd00::1":              "https://[fd00::1]:5667",
+		"https://[::1]:8443/x": "https://[::1]:8443",
+		"https://[fd00::1]":    "https://[fd00::1]:443",
+		"https://nas:70000":    "",
 		"ftp://x":              "",
 		"":                     "",
 	} {
 		if got, err := Base(in); got != want || (want == "") != (err != nil) {
 			t.Errorf("%q -> %q %v", in, got, err)
 		}
+	}
+}
+
+func TestLoginUsesHTTPEntryAndStaysOnNAS(t *testing.T) {
+	ctx := context.Background()
+	valid := true
+	music := nas(t, &valid)
+	secure := httptest.NewTLSServer(music.Config.Handler)
+	defer secure.Close()
+	var unauthorizedEntryRequest atomic.Bool
+	entry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != apiPath+systemPath || len(r.Cookies()) != 0 || r.Header.Get("x-access-code") != "" {
+			unauthorizedEntryRequest.Store(true)
+		}
+		http.Redirect(w, r, secure.URL+"/music", http.StatusMovedPermanently)
+	}))
+	defer entry.Close()
+	manager, err := NewManager(filepath.Join(t.TempDir(), "feiniu.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Login(ctx, entry.URL, "me", "pw", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.Status().Base; got != secure.URL || unauthorizedEntryRequest.Load() {
+		t.Fatalf("linked base = %q, credentials sent to HTTP = %v", got, unauthorizedEntryRequest.Load())
+	}
+	if manager.ses.Cert == "" {
+		t.Fatal("HTTPS certificate was not pinned after the redirect")
+	}
+}
+
+func TestHTTPMusicCanBeSuggestedAndLinkedExplicitly(t *testing.T) {
+	ctx := context.Background()
+	valid := true
+	music := httptest.NewServer(nas(t, &valid).Config.Handler)
+	defer music.Close()
+	discovery := Discover(ctx, nil, music.URL)
+	if len(discovery.Servers) != 0 || discovery.HTTP != music.URL {
+		t.Fatalf("HTTP was not suggested separately: %+v", discovery)
+	}
+	manager, err := NewManager(filepath.Join(t.TempDir(), "feiniu.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Login(ctx, music.URL, "me", "pw", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.Status().Base; got != music.URL {
+		t.Fatalf("linked base = %q, want %q", got, music.URL)
+	}
+}
+
+func TestHTTPLoginOnlyAcceptsLocalAddresses(t *testing.T) {
+	for address, want := range map[string]bool{
+		"http://127.0.0.1:80": true, "http://192.168.1.10:80": true,
+		"http://[fd00::1]:80": true, "http://[::ffff:10.0.0.2]:80": true,
+		"http://192.0.2.10:80": false, "http://nas.example:80": false,
+	} {
+		if got := localHTTP(address); got != want {
+			t.Errorf("%s: local = %v, want %v", address, got, want)
+		}
+	}
+}
+
+func TestLoginRejectsHTTPRedirectToAnotherHost(t *testing.T) {
+	valid := true
+	music := nas(t, &valid)
+	secure := httptest.NewTLSServer(music.Config.Handler)
+	defer secure.Close()
+	destination, _ := url.Parse(secure.URL)
+	destination.Host = "localhost:" + destination.Port()
+	entry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.String(), http.StatusFound)
+	}))
+	defer entry.Close()
+	manager, err := NewManager(filepath.Join(t.TempDir(), "feiniu.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Login(context.Background(), entry.URL, "me", "pw", ""); err == nil || manager.Linked() {
+		t.Fatalf("cross-host redirect should require entering the final address: %v", err)
 	}
 }

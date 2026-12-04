@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { api, ApiError, type MediaView, type MusicServer, type MusicServers, type ServerDraft, type ServerReport, type ServerStep } from '../api';
 import { clock, timeAgo } from '../copy';
 import { ms } from '../route';
-import { Setting, type Light } from './Setting';
+import { openSetting, Setting, type Light } from './Setting';
 import { Sheet } from './Sheet';
 import { ServerLogo } from './SourceIcon';
 import './servers.css';
@@ -94,10 +94,10 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
     setData((d) => d && { ...d, servers: d.servers.map((x) => x.id === s.id ? { ...x, health: { ...x.health, enabled: next } } : x) });
     try { await api.setSource(s.source, next); await load(); } catch (e) { setError((e as ApiError).message); await load(); } finally { setBusy(null); }
   };
-  const keep = async (s: MusicServer, next: boolean) => {
+  const audioPrefs = async (s: MusicServer, prefs: Parameters<typeof api.keepServer>[1]) => {
     setBusy(s.id);
-    setData((d) => d && { ...d, servers: d.servers.map((x) => x.id === s.id ? { ...x, keep: next } : x) });
-    try { setData(await api.keepServer(s.id, next)); } catch (e) { setError((e as ApiError).message); await load(); } finally { setBusy(null); }
+    setError(null);
+    try { setData(await api.keepServer(s.id, prefs)); } catch (e) { setError((e as ApiError).message); await load(); } finally { setBusy(null); }
   };
   const drop = async (s: MusicServer) => {
     setBusy(s.id);
@@ -113,7 +113,12 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
       {!data ? (error ? <p className="field-error">{error}</p> : <span className="spinner" />) : !servers.length ? (
         <div className="srv-empty">
           <div className="srv-kinds" aria-label="支持的服务器">{KINDS.map((k, i) => <span key={k.name} style={{ animationDelay: `${i * 70}ms` }}>{k.brand && <ServerLogo brand={k.brand} />}{k.name}</span>)}<span className="srv-more" style={{ animationDelay: `${KINDS.length * 70}ms` }}><ServerLogo brand="subsonic" />及其他 Subsonic 服务器</span></div>
-          <p>填上地址和账号就能用：TrackFerry 先连上试一遍，能搜到歌才加进来。它和曲库不同，歌不读进曲库，点歌时现搜：曲库里没有的歌，和线上音源一起问，它排在各平台前面（先后在“线上音源”里看）。原文件给浏览器和放得了无损的音箱，其余由服务器转成 MP3。Navidrome、Jellyfin、Emby 想整个当曲库用，在上面的“曲库”里连。</p>
+          <ul className="srv-points">
+            <li><b>不进曲库，点歌时现搜</b><span>曲库里没有的歌，和线上音源一起问，排在各平台前面</span></li>
+            <li><b>能放原文件</b><span>浏览器和放得了无损的音箱拿原文件，其余由服务器转成 MP3</span></li>
+            <li><b>填地址和账号就行</b><span>先连上试一遍，能搜到歌才加进来</span></li>
+          </ul>
+          <p className="srv-aside">Navidrome、Jellyfin、Emby 想整个当曲库用，到上面的“曲库”里连。</p>
           <div className="card-actions"><button className="btn btn-primary" onClick={() => setEditing('new')}>添加服务器</button></div>
         </div>
       ) : (
@@ -135,9 +140,10 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
                     {!h.enabled ? '关着，不问它' : paused ? `连续失败，${clock(h.open_until_ms!).slice(0, 5)} 后再试` : h.last_error ? `上次出错：${h.last_error}` : h.last_at_ms ? `${timeAgo(new Date(h.last_at_ms).toISOString())}用过 · ${ms(h.last_ms)}` : `${timeAgo(new Date(s.added_ms).toISOString())}加入，还没搜过`}
                   </small>
                   <label className="srv-keep">
-                    <input type="checkbox" checked={s.keep} disabled={busy === s.id} onChange={(e) => keep(s, e.target.checked)} />
-                    <span>听过的存到本机<small>{s.keep ? '和平台的歌一样：放满 20 秒存一份 MP3，再放从本机出，服务器关机也能听；算进缓存上限' : '不存：每次从服务器现取，放得了原文件的设备拿原文件'}</small></span>
+                    <input type="checkbox" checked={s.keep} disabled={busy === s.id} onChange={(e) => audioPrefs(s, { keep: e.target.checked })} />
+                    <span>听过的存到本机<small>{s.keep ? '放过约 20 秒就存下，计入缓存上限' : '以后听过的歌不再保存'}</small></span>
                   </label>
+                  <small className="srv-pref">{s.keep && `存${s.keep_mp3 ? ' MP3' : '原文件'} · `}投屏{s.cast_mp3 ? ' MP3' : '原文件'} · <button type="button" className="link" onClick={() => { openSetting('quality'); requestAnimationFrame(() => document.getElementById('set-quality')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>在“音质”里改</button></small>
                 </div>
                 <span className="srv-rate" title={all ? `成功 ${h.ok} 次，共 ${all} 次` : undefined}>{all > 0 && <><i><i style={{ width: `${h.ok / all * 100}%` }} /></i><small className="num">{Math.round(h.ok / all * 100)}%</small></>}</span>
                 <span className="srv-acts">
@@ -156,7 +162,13 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
           })}
         </ul>
       )}
-      {data && <p className="hint srv-note">收令牌的服务器只存由密码算出的令牌，不存密码；不收令牌的（标着“存了密码”）只能把密码存下来。两者都在这台 NAS 的私有目录里，只有 TrackFerry 读得到，页面上不再显示。搜歌只发歌名和歌手。歌经 TrackFerry 中转给音箱和浏览器，服务器地址和账号不会交给它们。{full && ` 最多加 ${data.max} 台。`}</p>}
+      {data && (
+        <details className="st-more srv-note">
+          <summary>账号和密码怎么存{full && `（最多加 ${data.max} 台，已满）`}</summary>
+          <p>收令牌的服务器只存由密码算出的令牌，不存密码；不收令牌的（标着“存了密码”）只能把密码存下来。两者都在这台 NAS 的私有目录里，只有 TrackFerry 读得到，页面上不再显示。</p>
+          <p>搜歌只发歌名和歌手。歌经 TrackFerry 中转给音箱和浏览器，服务器地址和账号不会交给它们。</p>
+        </details>
+      )}
       {error && data && <p className="field-error" role="alert">{error}</p>}
       {editing && <ServerSheet server={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={(d) => { setData(d); setEditing(null); }} />}
     </Setting>
