@@ -2,6 +2,11 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.18.1] - 2026-12-05
+
+### 变更
+- 合并上游 1.17.0 之后 1 提交（未发版）：赞赏进度更新为 45 元、5 位朋友（progress.json 与 progress.svg 同步）。洛雪音源与「找不到不出声」照旧。
+
 ## [1.18.0] - 2026-12-04
 
 ### 变更
