@@ -4,7 +4,9 @@ import { learnSources } from './route';
 
 /** 赞赏进度：仓库里 funding/progress.json 的内容，和它从哪里读到。 */
 export interface Funding { raised: number; backers?: number; updated?: string; note?: string; goals: { at: number; title: string; detail?: string }[];
-  from: 'github' | 'mirror' | 'saved' | 'builtin'; fetched_ms?: number; error?: string }
+  from: 'self' | 'github' | 'mirror' | 'saved' | 'builtin'; fetched_ms?: number; error?: string; partners?: Partner[] }
+/** One person on the list. Amounts are in fen; avatar is a file name under /api/about/partners/avatar/. */
+export interface Partner { id: number; name: string; avatar?: string; message?: string; amount: number; count?: number; first_at?: string; last_at?: string }
 export interface UpdateStatus { enabled: boolean; current: string; latest?: string; newer: boolean; url?: string; notes?: string; published?: string; checked_ms?: number; error?: string;
   proxy?: string; installable?: boolean; packaged?: boolean; early?: boolean; image?: string; failed?: string; install?: { phase: 'download' | 'check' | 'restart'; done?: number; total?: number; error?: string } }
 
@@ -19,7 +21,7 @@ export type CastKind = 'dlna' | 'chromecast';
 export interface CastDevice { id: string; name: string; kind: CastKind; model?: string; on: boolean; present: boolean; online: boolean }
 export interface CastListing { devices: CastDevice[]; scanning: boolean; last_ms?: number; error?: string }
 export interface TVSnapshot { playback: TVPlayback; items: TVTrack[] }
-export interface TVCommand extends QueueScope { action: 'load' | 'insert' | 'play' | 'pause' | 'stop' | 'next' | 'previous' | 'seek' | 'jump' | 'mode' | 'remove' | 'volume'; items?: TVRef[]; index?: number; position_ms?: number; mode?: PlayMode; volume?: number; revision?: string; entry?: string; queue_mode?: 'next' | 'last'; source?: string; source_id?: string; name?: string; track_id?: number; ref?: string; only?: string; track_ids?: number[] }
+export interface TVCommand extends QueueScope { action: 'load' | 'insert' | 'play' | 'pause' | 'stop' | 'next' | 'previous' | 'seek' | 'jump' | 'mode' | 'remove' | 'volume'; items?: TVRef[]; index?: number; position_ms?: number; mode?: PlayMode; volume?: number; revision?: string; entry?: string; queue_mode?: 'next' | 'last'; source?: string; source_id?: string; name?: string; track_id?: number; ref?: string; only?: string; order?: string; track_ids?: number[] }
 export interface TVResult { id: string; state: 'pending' | 'done' | 'failed' | 'superseded'; message?: string }
 
 export interface HomeStatus { enabled: boolean; has_token: boolean; connected: number }
@@ -90,7 +92,7 @@ export interface Hook extends Omit<HookConfig, 'signing_secret' | 'clear_signing
 export interface HookResult { at_ms: number; hook: string; url: string; event: string; ok: boolean; status?: number; error?: string; tries: number; cancelled?: boolean; sample?: boolean }
 export type HookTemplateFields = Partial<Record<HookEvent, string[]>>;
 /** What can be sent to a speaker to play. */
-export type Collection = { source: 'favorites'; id?: string } | { source: 'playlist' | 'album'; id: string; /** only the library's songs of the list */ only?: 'library' } | { source: 'artist'; name: string };
+export type Collection = { source: 'favorites'; id?: string } | { source: 'playlist' | 'album'; id: string; /** only the library's songs of the list */ only?: 'library'; /** an album's songs by their titles */ order?: 'title' } | { source: 'artist'; name: string };
 export type Single = { source: 'track'; track_id: number } | { source: 'online'; id: string; title?: string; artist?: string };
 /** Online songs in the order shown, played from one of them: what a search typed as an artist or an album found. */
 export type SongList = { source: 'songs'; list: string; songs: { key?: string; track_id?: number; title: string; artist: string }[]; start: number };
@@ -401,6 +403,8 @@ export interface StorageStatus {
   data: { dir: string; free_bytes?: number; disk_bytes?: number };
   songs: CacheStatus | null;
   parts: { kind: SpaceKind; path: string; bytes: number; files: number; clearable: boolean }[];
+  /** where the converted copies go; can_cache: a cache disk is mounted to choose */
+  transcode?: { place: 'data' | 'cache'; can_cache: boolean };
   /** One for every cache, songs included; -1: none. */
   limit_mb: number;
   used_bytes: number;
@@ -579,7 +583,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
 export const sources = { turn: 0 };
 
 export const api = {
-  tech: (ref: { track?: number; online?: string; kbps?: number }, signal?: AbortSignal) => request<SongTech>('GET', `/api/tech?${ref.track ? `track=${ref.track}${ref.kbps ? `&kbps=${ref.kbps}` : ''}` : `online=${encodeURIComponent(ref.online ?? '')}`}`, undefined, signal),
+  tech: (ref: { track?: number; online?: string; kbps?: number; codec?: string }, signal?: AbortSignal) => request<SongTech>('GET', `/api/tech?${ref.track ? `track=${ref.track}${ref.kbps ? `&kbps=${ref.kbps}${ref.codec === 'aac' ? '&codec=aac' : ''}` : ''}` : `online=${encodeURIComponent(ref.online ?? '')}`}`, undefined, signal),
   versions: (title: string, artist: string, fresh = false, signal?: AbortSignal) => request<{ versions: SongVersion[] }>('GET', `/api/versions?${new URLSearchParams({ title, artist, ...(fresh ? { fresh: '1' } : {}) })}`, undefined, signal),
   speakerHandoff: (id: string, signal?: AbortSignal) => request<QueueScope & { run_id: number; items: TVRef[]; tracks: TVTrack[]; index: number; position_ms: number; mode: PlayMode }>('GET', `/api/devices/${encodeURIComponent(id)}/handoff`, undefined, signal),
   speakerReceive: (id: string, items: TVRef[], index: number, position_ms: number, scope: QueueScope & { mode: PlayMode }, signal?: AbortSignal) => request<{ run_id: number; took?: string }>('POST', `/api/devices/${encodeURIComponent(id)}/handoff`, { items, index, position_ms, ...scope }, signal),
@@ -640,7 +644,7 @@ export const api = {
   linkLibraryServer: (kind: MediaKind, d: { url: string; user: string; password?: string; key?: string }) => request<{ report: MediaReport; libraries?: MediaView[]; sources?: LibrarySources }>('POST', `/api/library/servers/${kind}`, d),
   unlinkLibraryServer: (kind: MediaKind) => request<{ libraries: MediaView[]; sources: LibrarySources }>('DELETE', `/api/library/servers/${kind}`),
   shelf: () => request<Shelf>('GET', '/api/library/shelf'),
-  album: (id: string) => request<{ album: Album; tracks: Track[] }>('GET', `/api/library/albums/${encodeURIComponent(id)}`),
+  album: (id: string, order?: 'title') => request<{ album: Album; tracks: Track[] }>('GET', `/api/library/albums/${encodeURIComponent(id)}${order ? `?order=${order}` : ''}`),
   artist: (name: string) => request<{ artist?: Artist; tracks: Track[] | null }>('GET', `/api/library/artist?name=${encodeURIComponent(name)}`),
   artists: (page: number, sort: 'name' | 'tracks' | 'added', signal: AbortSignal) =>
     request<CatalogPage<Artist>>('GET', `/api/library/artists?page=${page}&sort=${sort}`, undefined, signal),
@@ -682,6 +686,7 @@ export const api = {
   clearCache: () => request<CacheStatus>('DELETE', '/api/cache'),
   storage: () => request<StorageStatus>('GET', '/api/storage'),
   clearStorage: (kind: SpaceKind | 'songs') => request<StorageStatus>('DELETE', `/api/storage/${kind}`),
+  setTranscodePlace: (place: 'data' | 'cache') => request<StorageStatus>('PUT', '/api/storage/transcode', { place }),
   setEvery: (minutes: number) => request<unknown>('PUT', '/api/library/every', { minutes }),
   scanLibrary: () => request<{ started: boolean }>('POST', '/api/library/scan'),
   forgetEmpty: () => request<{ started: boolean }>('POST', '/api/library/forget-empty'),

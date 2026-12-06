@@ -31,7 +31,7 @@
 | `POST /api/devices/{id}/takeover-test` | 接管测试，会出声 |
 | `GET·POST /api/devices/{id}/control` | 播放状态与音量；控制：`{"action":"play\|pause\|stop\|next\|previous\|wake"}`、`{"action":"volume","volume":35}`、`{"action":"seek","position":毫秒,"run_id":播放记录ID}` 或 `{"action":"mode","mode":"loop\|shuffle\|one"}`。`run_id` 可选，控制端应传当前记录 ID；换歌后该定位返回 409。成功返回 204；播放中的定位要等音箱回读，暂停中的定位留到恢复播放时生效 |
 | `GET·POST /api/devices/{id}/queue` | 播放列表；点一首放、移出 |
-| `POST /api/devices/{id}/play` | `source` 支持 `favorites`、`playlist`、`artist`、`album`、`picks`、`track`、`online`、`songs`。`songs` 是一串在线歌按给的顺序放（搜索在线源时按歌手、按专辑分出的一组）：`songs` 为 `[{key,title,artist}]`（最多 300 首），`list` 是列表名，`start` 是从第几首（0 起）开始，放完从头循环，不接随机。`id` 为歌单、专辑或线上歌曲，`name` 为歌手，`track_ids` 为本次“随手翻到的”列表（最多 12 首）。列表可用 `track_id` 指定从哪首开始，`track` 用 `track_id` 指定单曲。单曲可用 `next: true` 排到下一首，曲库歌曲也可用 `last: true` 放到队尾。成功时若接替了另一台设备点的歌，返回里带 `took`（那台设备的名字）；队列里的 `by` 是点这首的设备名。 |
+| `POST /api/devices/{id}/play` | `source` 支持 `favorites`、`playlist`、`artist`、`album`、`picks`、`track`、`online`、`songs`。`songs` 是一串在线歌按给的顺序放（搜索在线源时按歌手、按专辑分出的一组）：`songs` 为 `[{key,title,artist}]`（最多 300 首），`list` 是列表名，`start` 是从第几首（0 起）开始，放完从头循环，不接随机。`id` 为歌单、专辑或线上歌曲，`name` 为歌手（专辑加 `order: "title"` 按歌名排，默认按曲目号），`track_ids` 为本次“随手翻到的”列表（最多 12 首）。列表可用 `track_id` 指定从哪首开始，`track` 用 `track_id` 指定单曲。单曲可用 `next: true` 排到下一首，曲库歌曲也可用 `last: true` 放到队尾。成功时若接替了另一台设备点的歌，返回里带 `took`（那台设备的名字）；队列里的 `by` 是点这首的设备名。 |
 | `GET·PUT /api/playing` `{"single":true,"pool":"library","hours":3}` | 连续播放的设置：`single` 点的歌放完是否随机接上，`pool` 为 `library` 或 `favorites`，`hours` 为 0 不限；没写的不变 |
 | `GET·PUT /api/listening` | 听歌识别：要不要读音箱的对话、多久读一次、没人说话时放慢、睡眠时段等，见[听歌识别](usage.md#听歌识别)；没写的不变 |
 | `GET·POST /api/devices/{id}/handoff` · `POST /api/devices/{id}/handoff/pause` | 音箱和电视、本机之间接力：取这台音箱现在的列表和进度；把列表接到这台音箱；接过去后暂停原来那次播放 |
@@ -50,27 +50,29 @@
 | `GET /api/library/servers` | Navidrome、Jellyfin、Emby 的连接状态（不含令牌）和曲库来源 |
 | `POST /api/library/servers/{kind}` `{"url":"","user":"","password":""}` | 连接并设为曲库；Jellyfin、Emby 可以给 `key`（API 密钥）代替 `password`，此时 `user` 可空。回 `report` 逐步说明 |
 | `DELETE /api/library/servers/{kind}` | 断开，删除保存的令牌，这家的歌从曲库清掉 |
-| `GET /api/here` · `GET /api/here/audio?track=\|online=` | 在浏览器里放：要放的列表（`source=random` 是随机的 30 首）；音频，`index=1` 时 FLAC 装进带索引的 MP4，不重新编码，给跳不准 FLAC 的浏览器 |
+| `GET /api/here` · `GET /api/here/audio?track=\|online=` | 在浏览器里放：要放的列表（`source=random` 是随机的 30 首）；音频，`index=1` 时 FLAC 装进带索引的 MP4，不重新编码，给跳不准 FLAC 的浏览器；`kbps=320\|192\|128` 时转小再放，加 `codec=aac` 转成 AAC（.m4a，要 ffmpeg，没有时仍是 MP3） |
 | `GET /api/library/search?q=` · `/shelf` · `/albums/{id}` · `/artist` | 搜索与浏览 |
-| `GET /api/library/artists` · `/api/library/albums` | 完整目录，每页 24 项。`page` 从 1 开始，超出范围时返回末页。`sort=name` 按名称，`tracks` 按歌曲数（歌手默认），`added` 按收录时间（专辑默认）。返回 `items`、`page`、`pages`、`total` |
+| `GET /api/library/artists` · `/api/library/albums` | 完整目录，每页 24 项。`page` 从 1 开始，超出范围时返回末页。`sort=name` 按名称，`tracks` 按歌曲数（歌手默认），`added` 按收录时间（专辑默认）。返回 `items`、`page`、`pages`、`total`。`GET /api/library/albums/{id}` 是一张专辑和它的歌：曲库服务器给了曲目号时按碟号、曲目号排，否则按文件名；`order=title` 按歌名排 |
 | `GET /api/library/favorites` · `/playlists` · `/playlists/{guid}` | 收藏、歌单、歌单详情。列表查询 `source` 可选 `local` 或具体曲库，`playlists?source=all` 读取全部。收藏条目的 `locations` 列出收藏位置，`unavailable` 列出未能读取的曲库 |
 | `GET /api/library/online?q=` | 搜在线源；半天内确认放不了的歌带 `dead`（原因） |
 | `GET /api/library/online/albums?q=&page=` · `GET /api/library/online/artists?q=&page=` | 在线的专辑、歌手，一页 20 个：`items` 每个带 `kind`、`id`、`source`、`name`、`artist`、`cover`、`songs`、`albums`、`released_ms`；`total`、`more`、`page`。同时问自己加的 Subsonic 服务器（排最前）、酷我和网易云，同名同主唱的只留先到的一份 |
 | `GET /api/library/online/artists/{source}/{id}/albums?page=` | 一位在线歌手的专辑，新的在前，一页 20 张 |
 | `GET /api/online/lyrics?key=` | 在线歌的歌词，先问它自己的平台，再找曲库和别的平台 |
-| `GET /api/tech?track=\|online=` · `GET /api/versions?title=&artist=` | 一首歌的格式、码率、音质档位；同一首歌在曲库和各平台的版本，供“换个版本” |
+| `GET /api/tech?track=\|online=[&kbps=&codec=]` · `GET /api/versions?title=&artist=` | 一首歌的格式、码率、音质档位；同一首歌在曲库和各平台的版本，供“换个版本” |
 | `GET /api/cover/find?title=&artist=&album=` | 没封面的歌按歌名找一张，回图片地址，找不到 404 |
 | `GET·PUT /api/library/tracks/{id}/lyrics` | 歌词，`offset_ms` 为正表示提前；PUT `{"offset_ms":500}` 记下偏移 |
 | `GET /api/library/missing` · `/api/library/missing.csv` | 缺歌清单，不含已补上和移除的；导出同一份 |
 | `POST /api/library/missing/dismiss` `{"title":"","artist":"","back":false}` | 从缺歌清单移除；`back` 为撤销 |
 | `POST /api/library/playlists/{guid}/tracks` | 把曲库的歌加入曲库服务器上的歌单（本地歌单用 `/api/lists/{id}/items`） |
 | `GET /api/cache` · `PUT` `{"limit_mb": 4096}` 或 `{"on": false}` · `DELETE` | 线上歌曲缓存：是否在存 `on`、用量、真实目录 `folder`、是否挂了缓存盘 `mounted`、挂了却写不进去的原因 `fallback`、所在盘的剩余与总量、最近一次存或没存的结果 `last`。`PUT` 改的是所有缓存共用的总上限（512 到 102400 MB，`-1` 为不限）或线上歌存不存（关掉会清空已存的）；`DELETE` 清空 |
-| `GET /api/storage` · `DELETE /api/storage/{kind}` | 数据目录里各类东西各占多少：线上歌（同上）、`mp3` 转码、`covers` 线上封面、`thumbs` 曲库小封面、`db` 数据库，带路径和文件数；数据目录所在盘的剩余与总量；共用的总上限 `limit_mb` 和缓存一共占了多少 `used_bytes`（不含数据库）。`DELETE` 清空一类（`songs` 或上面除 `db` 以外的），下次用到时再生成 |
+| `GET /api/storage` · `DELETE /api/storage/{kind}` | 数据目录里各类东西各占多少：线上歌（同上）、`mp3` 转码、`covers` 线上封面、`thumbs` 曲库小封面、`db` 数据库，带路径和文件数；数据目录所在盘的剩余与总量；共用的总上限 `limit_mb` 和缓存一共占了多少 `used_bytes`（不含数据库）。`DELETE` 清空一类（`songs` 或上面除 `db` 以外的），下次用到时再生成；`transcode` 说转码的文件放在哪（`place`：`data` 或 `cache`）、能不能选缓存盘（`can_cache`） |
+| `PUT /api/storage/transcode` | `{place: "data"\|"cache"}`：转码的文件改放数据目录或挂载的缓存盘（没挂 `/cache` 时不能选 `cache`）；原来转好的删掉，用到时再转 |
 | `GET·PUT /api/library/tracks/{id}/favorite` | 收藏。PUT `{"on":true}` 更新所有适用来源。可传 `targets` 限定目标，响应 `targets` 逐项报告结果。 |
 | `GET·PUT /api/library/online/favorite` `{"key":"","on":true}` | 收藏在线歌到 TrackFerry |
 | `PUT /api/library/fill` `{"on":true}` | 给曲库里没有封面、歌词的歌去线上补 |
 | `GET /api/cover/{id}` | 封面 |
-| `GET /api/about/funding` | 原生客户端的赞赏进度：仓库里 `funding/progress.json` 的内容，`from` 是 github、mirror、saved（上次读到的）或 builtin（版本自带的） |
+| `GET /api/about/funding` | 原生客户端的赞赏进度，格式同 `funding/progress.json`；`from` 是 self（作者的赞赏服务）、github、mirror、saved（上次读到的）或 builtin（版本自带的）。`partners` 是同路人名单，金额单位是分，读不到时保留上次的 |
+| `GET /api/about/partners/avatar/{name}` | 名单里某人的头像，由服务器代取并存在本地；不在名单里的名字返回 404 |
 | `PATCH /api/sources/{name}` `{"enabled":false}` | 音源开关，`name` 为 `kuwo`、`kugou`、`migu`、`netease`，或 Subsonic 服务器的 `subsonic-<id>` |
 | `PUT /api/sources/quality` `{"quality":"standard\|high"}` | 线上歌的音质 |
 | `PUT /api/library/cast` `{"mp3":true}` | 投屏时曲库里的无损歌转成 MP3 再投；没有 ffmpeg 也没连上曲库服务器（飞牛音乐、Navidrome、Jellyfin、Emby）时打开会回 409 |

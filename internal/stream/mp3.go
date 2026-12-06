@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -53,13 +54,14 @@ func FindFFmpeg(configured string) string {
 // MP3 converts lossless songs to 320 kbps MP3 with ffmpeg, whole, and keeps the results in
 // a directory of bounded size. A conversion that fails leaves nothing behind.
 type MP3 struct {
-	FFmpeg string // path of the ffmpeg binary
-	Dir    string
+	FFmpeg string        // path of the ffmpeg binary
+	Dir    string        // where the copies go, unless moved by SetDir
 	Cap    int64         // bytes the directory may hold when no Grew is set; the least recently used go first
 	Grew   func()        // set: the shared limit of every cache holds the directory, not Cap
 	Limit  time.Duration // longest a conversion may take
 
 	mu      sync.Mutex
+	moved   atomic.Pointer[string]
 	running map[string]*conversion
 	slot    chan struct{} // one ffmpeg at a time: a small NAS is not to be swamped
 }
@@ -75,6 +77,33 @@ func NewMP3(ffmpeg, dir string, capBytes int64) *MP3 {
 	return &MP3{FFmpeg: ffmpeg, Dir: dir, Cap: capBytes, Limit: 3 * time.Minute, running: map[string]*conversion{}, slot: make(chan struct{}, 1)}
 }
 
+// Where is the folder the copies go to now.
+func (m *MP3) Where() string {
+	if d := m.moved.Load(); d != nil {
+		return *d
+	}
+	return m.Dir
+}
+
+// SetDir moves where new copies go (#55): the data folder, or a disk mounted for the cache.
+// The copies kept at the old place are removed, as nothing finds them any more; one being
+// played still plays to its end.
+func (m *MP3) SetDir(dir string) {
+	old := m.Where()
+	if dir == old {
+		return
+	}
+	m.moved.Store(&dir)
+	go func() {
+		entries, _ := os.ReadDir(old)
+		for _, e := range entries {
+			if !e.IsDir() && (Converted(e.Name()) || strings.HasSuffix(e.Name(), ".part")) {
+				os.Remove(filepath.Join(old, e.Name()))
+			}
+		}
+	}()
+}
+
 // Cached returns the converted file of key when there is one.
 func (m *MP3) Cached(key string) (string, bool) {
 	p := m.pathOf(key)
@@ -88,7 +117,28 @@ func (m *MP3) Cached(key string) (string, bool) {
 
 func (m *MP3) pathOf(key string) string {
 	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(m.Dir, hex.EncodeToString(sum[:16])+".mp3")
+	ext := ".mp3"
+	if strings.HasSuffix(key, aacMark) {
+		ext = ".m4a"
+	}
+	return filepath.Join(m.Where(), hex.EncodeToString(sum[:16])+ext)
+}
+
+// aacMark ends the key of a copy made as AAC (#55) rather than MP3: a browser may ask for it,
+// as it sounds better than MP3 at the same rate. Speakers always get MP3.
+const aacMark = "#aac"
+
+// Converted is whether a file of the directory is a converted copy: MP3, or AAC in .m4a.
+func Converted(name string) bool {
+	return strings.HasSuffix(name, ".mp3") || strings.HasSuffix(name, ".m4a")
+}
+
+// variantAs is variant, as AAC when aac.
+func variantAs(key string, kbps int, aac bool) string {
+	if aac {
+		return variant(key, kbps) + aacMark
+	}
+	return variant(key, kbps)
 }
 
 // ErrNoConverter means nothing here can convert the song: no ffmpeg, and no library server
@@ -130,7 +180,7 @@ func (m *MP3) ConvertAt(ctx context.Context, key, in string, body io.ReadCloser,
 		if b != nil {
 			defer b.Close()
 		}
-		return m.ffmpeg(ctx, in, cmdStdin(in, b), tmp, kbps)
+		return m.ffmpeg(ctx, in, cmdStdin(in, b), tmp, kbps, strings.HasSuffix(key, aacMark))
 	}, func() {
 		if body != nil {
 			body.Close()
@@ -183,7 +233,7 @@ func (m *MP3) Make(ctx context.Context, key string, fill func(ctx context.Contex
 func (m *MP3) make(key string, fill func(ctx context.Context, tmp string) error) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), m.Limit)
 	defer cancel()
-	if err := os.MkdirAll(m.Dir, 0o755); err != nil {
+	if err := os.MkdirAll(m.Where(), 0o755); err != nil {
 		return "", err
 	}
 	out := m.pathOf(key)
@@ -212,8 +262,8 @@ func (m *MP3) make(key string, fill func(ctx context.Context, tmp string) error)
 	return out, nil
 }
 
-// ffmpeg converts in (a path, or "-" for stdin) to tmp at kbps.
-func (m *MP3) ffmpeg(ctx context.Context, in string, stdin io.Reader, tmp string, kbps int) error {
+// ffmpeg converts in (a path, or "-" for stdin) to tmp at kbps, as AAC when aac.
+func (m *MP3) ffmpeg(ctx context.Context, in string, stdin io.Reader, tmp string, kbps int, aac bool) error {
 	select {
 	case m.slot <- struct{}{}:
 		defer func() { <-m.slot }()
@@ -222,9 +272,13 @@ func (m *MP3) ffmpeg(ctx context.Context, in string, stdin io.Reader, tmp string
 	}
 	// 44.1 kHz stereo at a constant rate: every speaker plays it and a start in the middle
 	// is exact. No tags and no cover: some firmware chokes on a large ID3 block.
-	cmd := exec.CommandContext(ctx, m.FFmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-		"-i", in, "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-ac", "2", "-ar", "44100",
-		"-c:a", "libmp3lame", "-b:a", fmt.Sprintf("%dk", kbps), "-id3v2_version", "0", "-write_id3v1", "0", "-f", "mp3", tmp)
+	out := []string{"-c:a", "libmp3lame", "-b:a", fmt.Sprintf("%dk", kbps), "-id3v2_version", "0", "-write_id3v1", "0", "-f", "mp3"}
+	if aac { // ffmpeg's own encoder, in every build; the index first, so a browser seeks at once
+		out = []string{"-c:a", "aac", "-b:a", fmt.Sprintf("%dk", kbps), "-movflags", "+faststart", "-f", "ipod"}
+	}
+	args := append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+		"-i", in, "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-ac", "2", "-ar", "44100"}, out...)
+	cmd := exec.CommandContext(ctx, m.FFmpeg, append(args, tmp)...)
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
@@ -245,7 +299,8 @@ func (m *MP3) ffmpeg(ctx context.Context, in string, stdin io.Reader, tmp string
 
 // trim deletes the least recently used files until the directory fits its cap, never keep.
 func (m *MP3) trim(keep string) {
-	entries, err := os.ReadDir(m.Dir)
+	dir := m.Where()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
@@ -257,14 +312,14 @@ func (m *MP3) trim(keep string) {
 	var files []file
 	var total int64
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".mp3") {
+		if e.IsDir() || !Converted(e.Name()) {
 			continue
 		}
 		fi, err := e.Info()
 		if err != nil {
 			continue
 		}
-		files = append(files, file{filepath.Join(m.Dir, e.Name()), fi.Size(), fi.ModTime()})
+		files = append(files, file{filepath.Join(dir, e.Name()), fi.Size(), fi.ModTime()})
 		total += fi.Size()
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].at.Before(files[j].at) })
@@ -312,42 +367,53 @@ func (s *Server) WarmMP3(rel string) {
 }
 
 func (s *Server) mp3Of(ctx context.Context, rel string) (string, error) {
-	return s.mp3At(ctx, rel, Rates[0], false)
+	return s.mp3At(ctx, rel, Rates[0], false, false)
 }
 
-// SongHereAt serves a library song to the browser as MP3 at kbps, one of Rates, converting
-// it first (or taking the copy from before). Any song converts, not only lossless ones: the
-// caller asks only when the original is larger. On an error nothing is written.
-func (s *Server) SongHereAt(w http.ResponseWriter, r *http.Request, rel, label string, kbps int) error {
+// AAC reports whether a copy for the browser can be made as AAC: only ffmpeg makes one, as
+// the library servers hand back MP3. Without it the browser gets MP3.
+func (s *Server) AAC() bool { return s.MP3 != nil && s.MP3.FFmpeg != "" }
+
+// SongHereAt serves a library song to the browser as MP3 at kbps, one of Rates, or as AAC when
+// aac and AAC() allows, converting it first (or taking the copy from before). Any song
+// converts, not only lossless ones: the caller asks only when the original is larger. On an
+// error nothing is written.
+func (s *Server) SongHereAt(w http.ResponseWriter, r *http.Request, rel, label string, kbps int, aac bool) error {
 	if !Rate(kbps) {
 		return fmt.Errorf("码率只能是 %v", Rates)
 	}
-	out, err := s.mp3At(r.Context(), rel, kbps, true)
+	aac = aac && s.AAC()
+	out, err := s.mp3At(r.Context(), rel, kbps, true, aac)
 	if err != nil {
 		return err
 	}
 	if label == "" {
 		label = filepath.Base(rel)
 	}
-	s.heard(w, r, &item{h: &Handle{Label: label}, path: out, ctype: "audio/mpeg", name: strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel)) + ".mp3"})
+	ctype, ext := "audio/mpeg", ".mp3"
+	if aac {
+		ctype, ext = "audio/mp4", ".m4a"
+	}
+	s.heard(w, r, &item{h: &Handle{Label: label}, path: out, ctype: ctype, name: strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel)) + ext})
 	return nil
 }
 
-// HasAt reports whether a converted copy of a song at kbps is kept: what a browser that asked
-// for that rate is playing.
-func (s *Server) HasAt(rel string, kbps int) bool {
+// HasAt reports whether a converted copy of a song at kbps (AAC when aac and AAC() allows) is
+// kept: what a browser that asked for that rate is playing.
+func (s *Server) HasAt(rel string, kbps int, aac bool) bool {
 	if s.MP3 == nil || !Rate(kbps) {
 		return false
 	}
+	aac = aac && s.AAC()
 	if s.remote(rel) {
-		_, ok := s.MP3.Cached(variant(rel, kbps))
+		_, ok := s.MP3.Cached(variantAs(rel, kbps, aac))
 		return ok
 	}
 	key, err := s.localKey(rel)
 	if err != nil {
 		return false
 	}
-	_, ok := s.MP3.Cached(variant(key, kbps))
+	_, ok := s.MP3.Cached(variantAs(key, kbps, aac))
 	return ok
 }
 
@@ -364,9 +430,10 @@ func (s *Server) localKey(rel string) (string, error) {
 	return fmt.Sprintf("%s|%d|%d", it.path, fi.Size(), fi.ModTime().UnixNano()), nil
 }
 
-// mp3At converts a song to MP3 at kbps. any: whatever its format (a smaller copy for a slow
-// connection); otherwise only lossless songs convert and the rest are ErrNotLossless.
-func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any bool) (string, error) {
+// mp3At converts a song to MP3 at kbps, or to AAC when aac. any: whatever its format (a smaller
+// copy for a slow connection); otherwise only lossless songs convert and the rest are
+// ErrNotLossless.
+func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any, aac bool) (string, error) {
 	if s.MP3 == nil {
 		return "", errors.New("没有 ffmpeg")
 	}
@@ -378,11 +445,11 @@ func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any bool) (str
 		if !any && !Lossless(ext) {
 			return "", ErrNotLossless
 		}
-		key := variant(rel, kbps)
+		key := variantAs(rel, kbps, aac)
 		if p, ok := s.MP3.Cached(key); ok {
 			return p, nil
 		}
-		if s.Transcode != nil {
+		if s.Transcode != nil && !aac {
 			// The library server converts its own songs: no ffmpeg needed, and nothing to pull through here.
 			p, err := s.MP3.Make(ctx, key, func(ctx context.Context, tmp string) error {
 				f, err := os.Create(tmp)
@@ -431,7 +498,7 @@ func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any bool) (str
 	if err != nil {
 		return "", err
 	}
-	return s.MP3.ConvertAt(ctx, variant(key, kbps), it.path, nil, kbps)
+	return s.MP3.ConvertAt(ctx, variantAs(key, kbps, aac), it.path, nil, kbps)
 }
 
 // isMP3 is whether a file starts as an MP3 does: an ID3 tag or an MPEG audio frame.

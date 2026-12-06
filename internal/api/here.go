@@ -116,13 +116,14 @@ func (s *Server) hereAudio(w http.ResponseWriter, r *http.Request) {
 	label := strings.Trim(t.Artist+" - "+t.Title, " -")
 	if kbps, _ := strconv.Atoi(r.URL.Query().Get("kbps")); kbps > 0 && s.smaller(t, kbps) {
 		// A smaller copy, for a slow connection. Not made: the original, rather than nothing.
-		made := s.Stream.HasAt(t.Path, kbps)
+		aac := r.URL.Query().Get("codec") == "aac"
+		made := s.Stream.HasAt(t.Path, kbps, aac)
 		start := time.Now()
-		err := s.Stream.SongHereAt(w, r, t.Path, label, kbps)
+		err := s.Stream.SongHereAt(w, r, t.Path, label, kbps, aac)
 		switch {
 		case err == nil:
 			if !made {
-				s.Log.Info("转码　网页要小一点的", "歌", label, "码率", kbps, "用时ms", time.Since(start).Milliseconds())
+				s.Log.Info("转码　网页要小一点的", "歌", label, "码率", kbps, "AAC", aac && s.Stream.AAC(), "用时ms", time.Since(start).Milliseconds())
 			}
 			return
 		case r.Context().Err() != nil: // the browser moved on
@@ -173,7 +174,7 @@ func (s *Server) hereList(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var ok bool
-		if list, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), nil, q.Get("only")); !ok {
+		if list, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), nil, q.Get("only"), q.Get("order")); !ok {
 			return
 		}
 	}

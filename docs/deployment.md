@@ -133,7 +133,7 @@ https://music.example.com
 | `data/trackferry.db` | 点歌记录、音箱设置、曲库索引，存在本地的收藏和歌单、同步来的网易云歌单 |
 | `data/private/` | 小米、飞牛、Navidrome、Jellyfin、Emby、Subsonic 服务器、网易云的登录凭据，事件推送的地址和密钥，AI 问答的接口密钥，脚本令牌，权限 0600 |
 | `data/cache/` | 听过的线上歌和它们的目录，可以随时删，不必备份。挂载了 `/cache` 时歌在那里 |
-| `data/mp3/`、`data/netcovers/`、`data/thumbs/` | 转码的 MP3、线上封面、曲库小封面，和线上歌共用一个缓存上限（默认 4 GB），满了先删最久没用的；可以随时删 |
+| `data/mp3/`、`data/netcovers/`、`data/thumbs/` | 转码的文件（MP3，网页播放选了 AAC 时还有 .m4a）、线上封面、曲库小封面，和线上歌共用一个缓存上限（默认 4 GB），满了先删最久没用的；可以随时删。挂载了 `/cache` 时，可在“设置 → 缓存与空间”把转码的文件改放到 `/cache/trackferry/mp3` |
 | `data/config.yaml` | 可选的配置文件 |
 
 ### 把听过的线上歌放到机械盘

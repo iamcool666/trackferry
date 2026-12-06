@@ -274,7 +274,8 @@ func remoteRow(s feiniu.Song) (store.TrackRow, string) {
 	}
 	t := store.TrackRow{Path: RemotePrefix + s.GUID, GUID: s.GUID, Root: libraryOf(s.Audio.Path), Size: s.Audio.Size, Title: title,
 		Artist: strings.Join(as, "/"), Cover: s.CoverID, DurationMS: int64(s.Duration), Format: format,
-		SampleRate: s.Audio.SampleRate, Bits: s.Audio.Bits, Tagged: strings.TrimSpace(s.Title) != "", Favorite: s.Favorite, AddedMS: s.Created * 1000}
+		SampleRate: s.Audio.SampleRate, Bits: s.Audio.Bits, Tagged: strings.TrimSpace(s.Title) != "", Favorite: s.Favorite, AddedMS: s.Created * 1000,
+		TrackNo: max(s.TrackNo, 0), DiscNo: max(s.DiscNo, 0)}
 	if strings.EqualFold(s.Audio.Codec, "alac") {
 		t.Format = "alac"
 	}

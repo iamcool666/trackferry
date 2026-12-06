@@ -34,6 +34,58 @@ type storageView struct {
 	Parts   []spaceView   `json:"parts"`      // besides the songs
 	LimitMB int           `json:"limit_mb"`   // one for every cache, songs included; -1: none
 	Used    int64         `json:"used_bytes"` // what counts toward it
+	// Transcode is where the converted copies go (#55): "data", or "cache" on the disk mounted
+	// for the cache. CanCache: that disk is there to choose.
+	Transcode struct {
+		Place    string `json:"place"`
+		CanCache bool   `json:"can_cache"`
+	} `json:"transcode"`
+}
+
+// SettingTranscode keeps where the converted copies go: "cache" for the disk mounted for the
+// cache, else the data folder.
+const SettingTranscode = "transcode.place"
+
+// TranscodePlace is the folder the converted copies go to for a setting, and the place it
+// stands for: the cache disk only when it is there (cacheDir is not "").
+func TranscodePlace(setting, dataDir, cacheDir string) (dir, place string) {
+	if setting == "cache" && cacheDir != "" {
+		return cacheDir, "cache"
+	}
+	return dataDir, "data"
+}
+
+func (s *Server) transcodePlace() string {
+	if s.Stream != nil && s.Stream.MP3 != nil && s.TranscodeCache != "" && s.Stream.MP3.Where() == s.TranscodeCache {
+		return "cache"
+	}
+	return "data"
+}
+
+// storageTranscode moves where the converted copies go; what was converted before is removed.
+func (s *Server) storageTranscode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Place string `json:"place"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Place != "data" && req.Place != "cache" || s.Stream == nil || s.Stream.MP3 == nil {
+		writeError(w, http.StatusBadRequest, "bad_place", "只能放在数据目录或缓存盘")
+		return
+	}
+	if req.Place == "cache" && s.TranscodeCache == "" {
+		writeError(w, http.StatusBadRequest, "no_cache_disk", "没有挂载缓存盘：给容器挂一个目录到 /cache，重启后再选")
+		return
+	}
+	if err := s.Store.SetSetting(r.Context(), SettingTranscode, req.Place); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	dir, _ := TranscodePlace(req.Place, s.TranscodeData, s.TranscodeCache)
+	s.Stream.MP3.SetDir(dir)
+	s.Log.Info("缓存　转码的文件换了地方，原来转好的已删", "目录", dir)
+	s.storage(w, r)
 }
 
 func (s *Server) storage(w http.ResponseWriter, _ *http.Request) {
@@ -51,6 +103,7 @@ func (s *Server) storage(w http.ResponseWriter, _ *http.Request) {
 	if v.Songs != nil {
 		v.Used = v.Songs.Bytes
 	}
+	v.Transcode.Place, v.Transcode.CanCache = s.transcodePlace(), s.TranscodeCache != ""
 	v.Parts = []spaceView{}
 	for _, p := range s.Spaces {
 		pv := spaceView{Kind: p.Kind, Path: p.Path, Clearable: p.Kind != "db"}

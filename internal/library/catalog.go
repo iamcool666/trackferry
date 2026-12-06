@@ -106,3 +106,12 @@ func (l *Library) CatalogAlbums(page int, sort string) CatalogPage[Album] {
 		return paginateCatalog(catalog.albumsByAdded, page)
 	}
 }
+
+// ByTitle puts an album's songs in the order of their titles, as the catalog orders names
+// (#54): for a page that would rather not have the album's own order.
+func ByTitle(rows []store.TrackRow) {
+	order := collate.New(language.Chinese, collate.IgnoreCase, collate.Numeric)
+	slices.SortStableFunc(rows, func(left, right store.TrackRow) int {
+		return cmp.Or(order.CompareString(left.Title, right.Title), strings.Compare(left.Title, right.Title))
+	})
+}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +188,41 @@ func TestNeteaseSignedInAsksAsTheDesktopClientAndThenAsAStranger(t *testing.T) {
 		if err != nil && strings.Contains(reason(err), "/good") {
 			t.Error(reason(err))
 		}
+	}
+}
+
+func TestPlaylistLinkFollowsTheAppsShortLink(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bmvH7S9M":
+			http.Redirect(w, r, "https://music.163.com/m/playlist?app_version=9.6.32&id=3166122731&userid=400693", http.StatusFound)
+		case "/elsewhere":
+			http.Redirect(w, r, "https://example.com/playlist?id=3166122731", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	was := shortLink
+	shortLink = regexp.MustCompile(regexp.QuoteMeta(srv.URL) + `/[A-Za-z0-9]{3,32}`)
+	defer func() { shortLink = was }()
+	n := &Netease{Client: srv.Client()}
+	ctx := context.Background()
+	shared := "分享歌单: 英文磨耳朵 | 慢速英文儿歌 " + srv.URL + "/bmvH7S9M (@网易云音乐)"
+	if id, err := n.PlaylistLink(ctx, shared); err != nil || id != "3166122731" {
+		t.Fatalf("shared text: %q %v", id, err)
+	}
+	for _, s := range []string{"3166122731", "https://music.163.com/#/playlist?id=3166122731"} {
+		if id, err := n.PlaylistLink(ctx, s); err != nil || id != "3166122731" {
+			t.Fatalf("%s: %q %v", s, id, err)
+		}
+	}
+	for _, s := range []string{srv.URL + "/elsewhere", srv.URL + "/nothing", "随便一句话"} {
+		if _, err := n.PlaylistLink(ctx, s); err == nil {
+			t.Fatalf("%s accepted", s)
+		}
+	}
+	if !shortLink.MatchString(srv.URL+"/bmvH7S9M") || !was.MatchString("https://163cn.tv/bmvH7S9M") {
+		t.Fatal("short link pattern")
 	}
 }

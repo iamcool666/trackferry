@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom';
 
-export type Page = 'welcome' | 'home' | 'search' | 'flow' | 'say' | 'library' | 'speakers' | 'account' | 'more' | 'tv' | 'charts';
+export type Page = 'welcome' | 'home' | 'search' | 'flow' | 'say' | 'library' | 'speakers' | 'account' | 'more' | 'tv' | 'charts' | 'partners';
 export type CatalogKind = 'artists' | 'albums';
 export type CatalogSort = 'name' | 'tracks' | 'added';
 export interface Place {
@@ -19,7 +19,7 @@ export function isLibraryCatalog(place: Place | null) {
   return place?.page === 'library' && (place.kind === 'artists' || place.kind === 'albums');
 }
 
-const pages: Page[] = ['welcome', 'home', 'search', 'flow', 'say', 'library', 'speakers', 'account', 'more', 'tv', 'charts'];
+const pages: Page[] = ['welcome', 'home', 'search', 'flow', 'say', 'library', 'speakers', 'account', 'more', 'tv', 'charts', 'partners'];
 
 export function readPlace(): Place | null {
   const hash = location.hash.replace(/^#\/?/, '');

@@ -25,8 +25,11 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 
 class MainActivity : ComponentActivity() {
-    private enum class Page { Loading, Setup, Library, Player, Demo }
+    private enum class Page { Loading, Setup, Library, Player, Demo, Follow }
     private var page by mutableStateOf(Page.Loading)
+    /** 跟随显示：这台电视不出声，跟着哪台设备显示歌词（#57）。 */
+    private var following by mutableStateOf<FollowTarget?>(null)
+    private var picking by mutableStateOf(false)
     /** The opening plays once per launch, over the app that loads underneath. */
     private var intro by mutableStateOf(false)
     private var nas by mutableStateOf<NasConnection?>(null)
@@ -53,6 +56,7 @@ class MainActivity : ComponentActivity() {
                     else leave()
                 }
                 BackHandler(page == Page.Player || page == Page.Demo) { backFromPlayer() }
+                BackHandler(page == Page.Follow) { page = Page.Library }
                 when {
                     player == null && connectionFailed -> TvButton("重新连接播放器", onClick = ::connect)
                     player == null || page == Page.Loading -> Text("正在连接播放器…", color = Muted, fontSize = 20.sp)
@@ -61,10 +65,17 @@ class MainActivity : ComponentActivity() {
                     page == Page.Library -> nas?.let { current ->
                         TvLibraryScreen(current, browse, ::startNas, player,
                             { page = Page.Player },
-                            { page = Page.Setup }, ::forget)
+                            { page = Page.Setup }, ::forget, follow = { picking = true })
+                    }
+                    page == Page.Follow -> {
+                        val current = nas
+                        val target = following
+                        if (current != null && target != null) TvFollowScreen(current, target, onSwitch = { picking = true }, onExit = { page = Page.Library })
+                        else page = Page.Library
                     }
                     else -> PlayerScreen(player, ::backFromPlayer) { browse.shelf = null; browse.tracks = null }
                 }
+                if (picking) nas?.let { current -> TvFollowPicker(current, ::follow) { picking = false } } ?: run { picking = false }
                 if (saveFailed) Text("无法保存电视配对", color = Accent, fontSize = 16.sp)
                 if (intro) Intro { intro = false }
             }
@@ -158,6 +169,14 @@ class MainActivity : ComponentActivity() {
         browse = TvBrowseState()
         NasPlayback.connection = null
         page = Page.Setup
+    }
+
+    /** 开始跟随：先停下这台电视自己的声音，再换到跟随页。 */
+    private fun follow(target: FollowTarget) {
+        picking = false
+        controller?.pause()
+        following = target
+        page = Page.Follow
     }
 
     private fun backFromPlayer() { page = if (page == Page.Demo) Page.Setup else Page.Library }

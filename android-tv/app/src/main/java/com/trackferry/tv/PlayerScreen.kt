@@ -534,7 +534,7 @@ private fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Long
  * (alpha, scale), so nothing is laid out again while it moves.
  */
 @Composable
-private fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, offset: Long, loading: Boolean, tone: Color, modifier: Modifier,
+internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, offset: Long, loading: Boolean, tone: Color, modifier: Modifier,
                       size: androidx.compose.ui.unit.TextUnit, gap: androidx.compose.ui.unit.Dp, lead: Float) {
     BoxWithConstraints(modifier) {
         if (lines.isEmpty()) {

@@ -128,6 +128,7 @@ type tvCommandRequest struct {
 	TrackID  int64   `json:"track_id"`
 	Ref      string  `json:"ref"` // the song of a list to begin with, when it is not in the library
 	Only     string  `json:"only"`
+	Order    string  `json:"order"`
 	Picks    []int64 `json:"track_ids"`
 }
 
@@ -149,7 +150,7 @@ func (s *Server) tvCommand(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "bad_command", "每次只发送一个队列")
 			return
 		}
-		list, songs, ok := s.collectSongs(w, r, req.Source, req.SourceID, req.Name, req.Picks, req.Only)
+		list, songs, ok := s.collectSongs(w, r, req.Source, req.SourceID, req.Name, req.Picks, req.Only, req.Order)
 		if !ok {
 			return
 		}

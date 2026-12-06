@@ -185,7 +185,7 @@ mkdir -p trackferry && cd trackferry && curl -fLO https://raw.githubusercontent.
 
 - **端口**：默认 18561，电视端自动用 18562；
 - **音乐文件夹**：只读挂一个文件夹当曲库（挂上后在「设置 → 曲库 → 音乐文件夹」打开，能和飞牛音乐、Navidrome、Jellyfin、Emby 同时开；只有 Docker 部署能用）；
-- **在线歌的缓存**：默认放在 `data/cache`。线上歌、转码的 MP3、封面共用一个上限，默认 4 GB，满了先删最久没用的，在「设置 → 缓存与空间」里调或分类清空。想把线上歌放到别的盘就挂一个 `/cache`。
+- **在线歌的缓存**：默认放在 `data/cache`。线上歌、转码的文件、封面共用一个上限，默认 4 GB，满了先删最久没用的，在「设置 → 缓存与空间」里调或分类清空。想把线上歌放到别的盘就挂一个 `/cache`；转码的文件默认在 `data/mp3`，挂了 `/cache` 后可在同一页改成放缓存盘。
 
 音箱从「设置 → 小爱音箱 → 音箱取歌地址」显示的地址取流。请填音箱能访问的 NAS 地址，点「保存并试一下」检查。手机端显示服务器当前用于取流的地址。
 
@@ -309,9 +309,9 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 ## 参与
 
-<img src="funding/progress.svg" alt="下一程 · 原生客户端：赞赏攒到 ¥500 开工安卓 + Windows 原生端，攒到 ¥1000 开工 iOS + Mac 原生端" width="100%">
+<img src="https://tfapi.iuio.de/add55890/card.svg" alt="下一程 · 原生客户端：赞赏攒到 ¥500 开工安卓 + Windows 原生端，攒到 ¥1000 开工 iOS + Mac 原生端；底下一栏是已经上船的同路人" width="100%">
 
-功能基本齐了，下一步是原生客户端：现在的安卓是网页套壳，iOS 靠 PWA，都差一口气。按赞赏开工——攒到 ¥500 开安卓 + Windows，攒到 ¥1000 开 iOS + Mac。进度作者每天更新，设置页“关于”里看到的是同一份数字。
+功能基本齐了，下一步是原生客户端：现在的安卓是网页套壳，iOS 靠 PWA，都差一口气。按赞赏开工——攒到 ¥500 开安卓 + Windows，攒到 ¥1000 开 iOS + Mac。进度是实时的，收到赞赏那一刻就变，设置页“关于”里看到的是同一份数字。
 
 问题和建议请提 [Issue](https://github.com/madrays/trackferry/issues)，改代码前看一下[贡献说明](CONTRIBUTING.md)。
 

@@ -37,6 +37,9 @@ func (s *Server) TVHandler() http.Handler {
 	read("/online/artists", s.onlineShelves("artist"))
 	read("/online/artists/{source}/{id}/albums", s.onlineArtistAlbums)
 	read("/pending", s.tvPending)
+	// 跟随显示：电视不出声，只跟着一台音箱或另一台电视显示封面和歌词（#57）
+	read("/follow", s.tvFollowList)
+	read("/follow/{id}", s.tvFollowOne)
 	mux.Handle("POST "+tvAPI+"/sync", s.tvAuth(http.HandlerFunc(s.tvSync)))
 	mux.Handle("POST "+tvAPI+"/resolve", s.tvAuth(http.HandlerFunc(s.tvResolve)))
 	read("/playlists", s.libraryPlaylists)
@@ -275,7 +278,7 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var ok bool
-		if name, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), picks, q.Get("only")); !ok {
+		if name, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), picks, q.Get("only"), q.Get("order")); !ok {
 			return
 		}
 	}

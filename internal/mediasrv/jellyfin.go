@@ -55,6 +55,8 @@ type item struct {
 	Path                 string            `json:"Path"`
 	DateCreated          string            `json:"DateCreated"`
 	ChildCount           int               `json:"ChildCount"`
+	IndexNumber          int               `json:"IndexNumber"`       // the song's number on its album
+	ParentIndexNumber    int               `json:"ParentIndexNumber"` // its disc
 	PlaylistItemID       string            `json:"PlaylistItemId"`
 	ImageTags            map[string]string `json:"ImageTags"`
 	AlbumPrimaryImageTag string            `json:"AlbumPrimaryImageTag"`
@@ -438,7 +440,8 @@ func (j *Jellyfin) row(it item) library.Row {
 	}
 	t := store.TrackRow{Path: j.prefix + it.ID, GUID: it.ID, Root: j.root(), Size: size, Title: strings.TrimSpace(it.Name),
 		Artist: strings.TrimSpace(artist), Album: strings.TrimSpace(it.Album), DurationMS: it.RunTimeTicks / 10_000, Format: f,
-		SampleRate: rate, Bits: bits, Tagged: true, AddedMS: added(it.DateCreated)}
+		SampleRate: rate, Bits: bits, Tagged: true, AddedMS: added(it.DateCreated),
+		TrackNo: max(it.IndexNumber, 0), DiscNo: max(it.ParentIndexNumber, 0)}
 	if it.UserData != nil {
 		t.Favorite = it.UserData.IsFavorite
 	}

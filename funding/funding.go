@@ -1,6 +1,8 @@
-// Package funding is how far the tips have carried the native apps. The numbers live in
-// progress.json in the repository: the owner edits them on GitHub, every TrackFerry reads them
-// from there (or a mirror), keeps the last answer, and falls back to the copy it was built with.
+// Package funding is how far the tips have carried the native apps, and who carried them. The
+// author's own service has the numbers the moment a tip arrives, and the list of partners;
+// progress.json in the repository is the copy the author edits by hand. Every TrackFerry asks
+// the service first, GitHub and its mirrors when the service is slow or down, keeps the last
+// answer, and falls back to the copy it was built with.
 package funding
 
 import (
@@ -15,6 +17,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -42,9 +46,54 @@ type Progress struct {
 // View is what the page gets: the numbers and where they came from.
 type View struct {
 	Progress
-	From      string `json:"from"`                 // github | mirror | saved | builtin
-	FetchedMS int64  `json:"fetched_ms,omitempty"` // when they were read from the network
-	Error     string `json:"error,omitempty"`      // why the last read failed, when it did
+	From      string    `json:"from"`                 // self | github | mirror | saved | builtin
+	FetchedMS int64     `json:"fetched_ms,omitempty"` // when they were read from the network
+	Error     string    `json:"error,omitempty"`      // why the last read failed, when it did
+	Partners  []Partner `json:"partners,omitempty"`   // who tipped, most first; kept when a read fails
+}
+
+// Partner is one person on the list. Amounts are in fen, as the service gives them.
+type Partner struct {
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	Avatar  string `json:"avatar,omitempty"` // a file name for /api/about/partners/avatar/
+	Message string `json:"message,omitempty"`
+	Amount  int64  `json:"amount"`
+	Count   int    `json:"count,omitempty"`
+	FirstAt string `json:"first_at,omitempty"`
+	LastAt  string `json:"last_at,omitempty"`
+}
+
+var avatarName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\.(png|jpe?g|webp|gif)$`)
+
+// ParsePartners reads and checks the service's list. A bad entry fails the whole list, so a
+// broken answer never replaces a good one; an odd avatar path only loses the picture. Names
+// and pictures are shown as the service gives them: whether one is masked is its call.
+func ParsePartners(b []byte) ([]Partner, error) {
+	var in struct {
+		Items *[]Partner `json:"items"`
+	}
+	if err := json.Unmarshal(b, &in); err != nil || in.Items == nil {
+		return nil, errors.New("名单不是合法的 JSON")
+	}
+	items := *in.Items
+	if len(items) > 2000 { // kept in the service's order, the most first
+		items = items[:2000]
+	}
+	out := make([]Partner, 0, len(items))
+	for i, p := range items {
+		if p.Amount < 0 || p.Amount > 1e10 || p.Count < 0 || utf8.RuneCountInString(p.Name) > 40 || utf8.RuneCountInString(p.Message) > 200 ||
+			len(p.FirstAt) > 40 || len(p.LastAt) > 40 {
+			return nil, fmt.Errorf("名单第 %d 位不对", i+1)
+		}
+		name, ok := strings.CutPrefix(p.Avatar, "/avatars/")
+		if !ok || !avatarName.MatchString(name) {
+			name = ""
+		}
+		p.Avatar = name
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // Parse reads and checks a progress file: a mistyped edit on GitHub must not break the page.
@@ -83,8 +132,16 @@ func Builtin() Progress {
 	return p
 }
 
-// Places the file is read from, in order: GitHub itself, then jsDelivr's mirrors of it, which
-// often answer where GitHub does not.
+// Self is the author's service. It is asked first and waited for up to SelfWait; GitHub and
+// the mirrors are asked at the same time, so a slow or dead service costs at most that wait.
+// "" leaves it out.
+var Self = "https://tfapi.iuio.de/add55890"
+
+// SelfWait is how long an answer from GitHub or a mirror waits for the service to answer.
+var SelfWait = 3 * time.Second
+
+// Places the hand-edited copy is read from: GitHub itself, then jsDelivr's mirrors of it, which
+// often answer where GitHub does not. All are asked at once; the first good answer is used.
 var Places = []struct{ From, URL string }{
 	{"github", "https://raw.githubusercontent.com/madrays/trackferry/main/funding/progress.json"},
 	{"mirror", "https://cdn.jsdelivr.net/gh/madrays/trackferry@main/funding/progress.json"},
@@ -99,19 +156,22 @@ const Fresh = 20 * time.Minute
 type Keeper struct {
 	Client  *http.Client // the update checker's: it goes through the update proxy
 	Enabled bool         // false: never asks the network (update checks are off)
-	File    string       // where the last good answer is kept; "" keeps none
+	File    string       // where the last good answer is kept; "" keeps none. Pictures go beside it.
 	Log     *slog.Logger
 
 	mu     sync.Mutex
 	view   *View
 	asked  time.Time
+	self   bool // the service has answered, now or before a restart
 	asking chan struct{}
 }
 
 type saved struct {
-	Progress  Progress `json:"progress"`
-	From      string   `json:"from"`
-	FetchedMS int64    `json:"fetched_ms"`
+	Progress  Progress  `json:"progress"`
+	From      string    `json:"from"`
+	FetchedMS int64     `json:"fetched_ms"`
+	Partners  []Partner `json:"partners,omitempty"`
+	Self      bool      `json:"self,omitempty"` // the service has answered at least once
 }
 
 // Get returns the progress, reading it again when the last read is older than Fresh. A read
@@ -136,18 +196,40 @@ func (k *Keeper) Get(ctx context.Context) View {
 		return v // another request is reading it now
 	}
 	defer func() { <-k.asking }()
+	var partners []Partner
+	var listed error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		partners, listed = k.partners(ctx)
+	}()
 	got, from, err := k.read(ctx)
+	<-done
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.asked = time.Now()
+	if err == nil && from != "self" && k.self {
+		// The service has answered before and the copies on GitHub are no longer kept by
+		// hand, so what it last said is newer than they are: keep that until it is back.
+		err = errors.New("实时服务暂时连不上")
+	}
+	if listed == nil {
+		k.view.Partners = partners
+	} else if k.Log != nil && Self != "" {
+		k.Log.Warn("同路人名单　读不到，用上次的", "原因", listed.Error())
+	}
 	if err != nil {
 		if k.Log != nil {
 			k.Log.Warn("赞赏进度　读不到，用上次的", "原因", err.Error())
 		}
 		k.view.Error = err.Error()
+		if listed == nil {
+			k.save()
+		}
 		return *k.view
 	}
-	k.view = &View{Progress: got, From: from, FetchedMS: time.Now().UnixMilli()}
+	k.self = k.self || from == "self"
+	k.view = &View{Progress: got, From: from, FetchedMS: time.Now().UnixMilli(), Partners: k.view.Partners}
 	k.save()
 	return *k.view
 }
@@ -157,8 +239,12 @@ func (k *Keeper) load() *View {
 		if b, err := os.ReadFile(k.File); err == nil {
 			var s saved
 			if json.Unmarshal(b, &s) == nil {
+				k.self = s.Self || s.From == "self"
+				if s.From == "builtin" { // only the list was ever read: this build's numbers
+					return &View{Progress: Builtin(), From: "builtin", Partners: s.Partners}
+				}
 				if p, err := Parse(mustJSON(s.Progress)); err == nil {
-					return &View{Progress: p, From: "saved", FetchedMS: s.FetchedMS}
+					return &View{Progress: p, From: "saved", FetchedMS: s.FetchedMS, Partners: s.Partners}
 				}
 			}
 		}
@@ -170,7 +256,7 @@ func (k *Keeper) save() {
 	if k.File == "" {
 		return
 	}
-	b := mustJSON(saved{Progress: k.view.Progress, From: k.view.From, FetchedMS: k.view.FetchedMS})
+	b := mustJSON(saved{Progress: k.view.Progress, From: k.view.From, FetchedMS: k.view.FetchedMS, Partners: k.view.Partners, Self: k.self})
 	_ = os.MkdirAll(filepath.Dir(k.File), 0o700)
 	tmp := k.File + ".tmp"
 	if os.WriteFile(tmp, b, 0o600) == nil {
@@ -179,7 +265,8 @@ func (k *Keeper) save() {
 }
 
 func (k *Keeper) read(ctx context.Context) (Progress, string, error) {
-	// Asked all at once: the first good answer wins, so a blocked GitHub costs no extra wait.
+	// Asked all at once. The service's answer is the one wanted; a good answer from GitHub or a
+	// mirror is used when the service has failed or has not answered within SelfWait.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type answer struct {
@@ -187,46 +274,143 @@ func (k *Keeper) read(ctx context.Context) (Progress, string, error) {
 		from string
 		err  error
 	}
-	got := make(chan answer, len(Places))
-	for _, p := range Places {
-		go func() {
-			x, err := k.fetch(ctx, p.URL)
-			got <- answer{x, p.From, err}
-		}()
+	asked := len(Places)
+	got := make(chan answer, asked+1)
+	ask := func(from, u string) {
+		x, err := k.fetch(ctx, u)
+		got <- answer{x, from, err}
 	}
+	for _, p := range Places {
+		go ask(p.From, p.URL)
+	}
+	selfPending := Self != ""
+	var wait <-chan time.Time
+	if selfPending {
+		asked++
+		go ask("self", Self+"/progress.json")
+		t := time.NewTimer(SelfWait)
+		defer t.Stop()
+		wait = t.C
+	}
+	var spare *answer
 	var last error
-	for range Places {
-		a := <-got
-		if a.err == nil {
-			return a.p, a.from, nil
+	for asked > 0 {
+		select {
+		case a := <-got:
+			asked--
+			switch {
+			case a.from == "self" && a.err == nil:
+				return a.p, a.from, nil
+			case a.from == "self":
+				selfPending, last = false, a.err
+			case a.err != nil:
+				last = a.err
+			case spare == nil:
+				spare = &a
+			}
+		case <-wait:
+			selfPending, wait = false, nil
 		}
-		last = a.err
+		if spare != nil && !selfPending {
+			return spare.p, spare.from, nil
+		}
+	}
+	if spare != nil {
+		return spare.p, spare.from, nil
 	}
 	return Progress{}, "", last
 }
 
 func (k *Keeper) fetch(ctx context.Context, u string) (Progress, error) {
+	b, err := k.get(ctx, u, 64<<10)
+	if err != nil {
+		return Progress{}, err
+	}
+	return Parse(b)
+}
+
+// partners reads the list from the service. Only the service has one.
+func (k *Keeper) partners(ctx context.Context) ([]Partner, error) {
+	if Self == "" {
+		return nil, errors.New("没有名单服务")
+	}
+	b, err := k.get(ctx, Self+"/partners", 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePartners(b)
+}
+
+func (k *Keeper) get(ctx context.Context, u string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return Progress{}, err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "trackferry")
 	req.Header.Set("Cache-Control", "no-cache")
 	res, err := k.Client.Do(req)
 	if err != nil {
-		return Progress{}, errors.New("连不上 GitHub 和镜像")
+		return nil, errors.New("连不上")
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return Progress{}, fmt.Errorf("返回 %d", res.StatusCode)
+		return nil, fmt.Errorf("返回 %d", res.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
-		return Progress{}, errors.New("没读完")
+		return nil, errors.New("没读完")
 	}
-	return Parse(b)
+	if int64(len(b)) > limit {
+		return nil, errors.New("太大")
+	}
+	return b, nil
+}
+
+// ErrNoAvatar is a picture that is not on the list, not saved and cannot be fetched.
+var ErrNoAvatar = errors.New("没有这张头像")
+
+// Avatar returns a partner's picture and its type. A picture is saved beside File once
+// fetched; its name carries a hash of it, so a saved one is never stale and is served
+// whether or not the service can be reached.
+func (k *Keeper) Avatar(ctx context.Context, name string) ([]byte, string, error) {
+	if !avatarName.MatchString(name) {
+		return nil, "", ErrNoAvatar
+	}
+	var file string
+	if k.File != "" {
+		file = filepath.Join(filepath.Dir(k.File), "partners", name)
+		if b, err := os.ReadFile(file); err == nil {
+			return b, http.DetectContentType(b), nil
+		}
+	}
+	k.mu.Lock()
+	listed := false
+	if k.view != nil {
+		for _, p := range k.view.Partners {
+			listed = listed || p.Avatar == name
+		}
+	}
+	k.mu.Unlock()
+	if !listed || !k.Enabled || k.Client == nil || Self == "" {
+		return nil, "", ErrNoAvatar
+	}
+	b, err := k.get(ctx, Self+"/avatars/"+name, 1<<20)
+	if err != nil {
+		return nil, "", err
+	}
+	kind := http.DetectContentType(b)
+	if !strings.HasPrefix(kind, "image/") {
+		return nil, "", ErrNoAvatar
+	}
+	if file != "" && os.MkdirAll(filepath.Dir(file), 0o700) == nil {
+		tmp := file + ".tmp"
+		if os.WriteFile(tmp, b, 0o600) == nil {
+			_ = os.Rename(tmp, file)
+		}
+	}
+	return b, kind, nil
 }
 
 func mustJSON(v any) []byte {

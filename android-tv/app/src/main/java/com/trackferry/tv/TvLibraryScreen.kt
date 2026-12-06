@@ -134,6 +134,7 @@ internal fun TvLibraryScreen(
     now: () -> Unit,
     reconnect: () -> Unit,
     revoked: () -> Unit,
+    follow: () -> Unit = {},
 ) {
     var refresh by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf("") }
@@ -233,6 +234,7 @@ internal fun TvLibraryScreen(
                     StageNav("首页", TvGlyph.Home, Modifier.focusRequester(navFocus), selected = section == TvSection.Home) { land(TvSection.Home) }
                     StageNav("搜索", TvGlyph.Search, selected = section == TvSection.Search) { land(TvSection.Search) }
                     StageNav("榜单", TvGlyph.Discover, selected = section == TvSection.Charts) { land(TvSection.Charts) }
+                    StageNav("跟随", TvGlyph.Speaker, onClick = follow)
                     StageNav("设置", TvGlyph.Settings, selected = section == TvSection.Mine) { land(TvSection.Mine) }
                 }
                 StageClock()

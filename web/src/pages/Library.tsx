@@ -667,19 +667,31 @@ function Back({ navigate }: { navigate: Nav }) {
   return <button className="back" onClick={() => (history.length > 1 ? history.back() : navigate({ page: 'library' }))}><svg viewBox="0 0 18 14" width="18" height="14" aria-hidden="true"><path d="M17 7H2M8 1L2 7l6 6" fill="none" stroke="currentColor" strokeWidth="2" /></svg>曲库</button>;
 }
 
+/** How an album's songs are listed (#54), kept on this device: the album's own order, or by title. */
+const ORDER_KEY = 'trackferry.album-order';
+const keptOrder = (): 'title' | undefined => { try { return localStorage.getItem(ORDER_KEY) === 'title' ? 'title' : undefined; } catch { return undefined; } };
+
 function AlbumPage({ id, devices, navigate }: { id: string; devices: Device[]; navigate: Nav }) {
   useEffect(() => { keepNext = true; }, []);
   const { shown, grow } = useGrow();
   const [album, setAlbum] = useState<Album | null>(keptAlbums.get(id) ?? null);
   const [tracks, setTracks] = useState<Track[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [order, setOrder] = useState(keptOrder);
   useBackdrop(album ? songPicture({ title: album.name, artist: album.artist, cover: album.cover }) : undefined);
   useEffect(() => {
-    api.album(id).then((r) => { setAlbum(r.album); setTracks(r.tracks); }).catch((e) => setError((e as ApiError).message));
-  }, [id]);
+    let live = true;
+    api.album(id, order).then((r) => { if (live) { setAlbum(r.album); setTracks(r.tracks); } }).catch((e) => live && setError((e as ApiError).message));
+    return () => { live = false; };
+  }, [id, order]);
+  const flip = () => {
+    const next = order ? undefined : 'title' as const;
+    try { if (next) localStorage.setItem(ORDER_KEY, next); else localStorage.removeItem(ORDER_KEY); } catch { /* for this visit only */ }
+    setOrder(next);
+  };
   if (!album) return <>{error ? <><Back navigate={navigate} /><Notice tone="error" title={error} /></> : <div className="boot"><span className="spinner" /></div>}</>;
   const total = tracks?.reduce((a, t) => a + t.duration_ms, 0) ?? 0;
-  const from = { collection: { source: 'album' as const, id }, snapshot: tracks ? { list: `专辑“${album.name}”`, tracks } : undefined };
+  const from = { collection: { source: 'album' as const, id, order }, snapshot: tracks ? { list: `专辑“${album.name}”`, tracks } : undefined };
   return (
     <article className="album">
       <div className="album-side">
@@ -688,7 +700,12 @@ function AlbumPage({ id, devices, navigate }: { id: string; devices: Device[]; n
       </div>
       <div className="album-main">
         <h1>{album.name}</h1>
-        <p className="album-by"><Singers name={album.artist} to={(a) => `#/library/artist/${encodeURIComponent(a)}`} go={(a) => navigate({ page: 'library', kind: 'artist', id: a })} /><span className="num">{album.tracks} 首{total > 0 && `，${Math.round(total / 60000)} 分钟`}</span><Play what={from} title={album.name} devices={devices} label="播放专辑" /></p>
+        <p className="album-by"><Singers name={album.artist} to={(a) => `#/library/artist/${encodeURIComponent(a)}`} go={(a) => navigate({ page: 'library', kind: 'artist', id: a })} /><span className="num">{album.tracks} 首{total > 0 && `，${Math.round(total / 60000)} 分钟`}</span><Play what={from} title={album.name} devices={devices} label="播放专辑" />
+          {(tracks?.length ?? 0) > 1 && <button type="button" className="catalog-sort album-order" onClick={flip} aria-label={`曲目排序，当前${order ? '按标题' : '专辑顺序'}，点一下改为${order ? '专辑顺序' : '按标题'}`}>
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 5h9M3 9h6M3 13h4M15 5v10m-3-3 3 3 3-3" /></svg>
+            {order ? '按标题' : '专辑顺序'}
+          </button>}
+        </p>
         {error && <Notice tone="error" title={error} />}
         {tracks && <Tracks tracks={tracks.slice(0, shown)} from={from} devices={devices} numbered by={album.artist} navigate={navigate} />}
         {tracks && shown < tracks.length && <More onMore={grow} />}

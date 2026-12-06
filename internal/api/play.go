@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"trackferry/internal/library"
 	"trackferry/internal/observe"
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
@@ -55,6 +56,7 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		Ref      string  `json:"ref"` // the song of a list to begin with, when it is not in the library
 		Position int64   `json:"position_ms"`
 		Only     string  `json:"only"`      // "library": only the library's songs of the list
+		Order    string  `json:"order"`     // "title": an album's songs by their titles
 		Tracks   []int64 `json:"track_ids"` // the discovery draw already on screen
 		Title    string  `json:"title"`
 		Artist   string  `json:"artist"`
@@ -150,7 +152,7 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		s.answerRun(w, r, d)(s.Dispatcher.Push(r.Context(), d, routing.FromOnline(found)))
 		return
 	}
-	list, songs, ok := s.collectSongs(w, r, req.Source, req.ID, req.Name, req.Tracks, req.Only)
+	list, songs, ok := s.collectSongs(w, r, req.Source, req.ID, req.Name, req.Tracks, req.Only, req.Order)
 	if !ok {
 		return
 	}
@@ -260,11 +262,11 @@ func (s *Server) withRandom(first int64) []int64 {
 }
 
 // collect lists the songs of something that can be played through.
-func (s *Server) collect(w http.ResponseWriter, r *http.Request, source, id, name string, picks []int64) (list string, ids []int64, ok bool) {
-	return s.collectTracks(w, r, source, id, name, picks, true)
+func (s *Server) collect(w http.ResponseWriter, r *http.Request, source, id, name string, picks []int64, order string) (list string, ids []int64, ok bool) {
+	return s.collectTracks(w, r, source, id, name, picks, order, true)
 }
 
-func (s *Server) collectTracks(w http.ResponseWriter, r *http.Request, source, id, name string, picks []int64, deduplicate bool) (list string, ids []int64, ok bool) {
+func (s *Server) collectTracks(w http.ResponseWriter, r *http.Request, source, id, name string, picks []int64, order string, deduplicate bool) (list string, ids []int64, ok bool) {
 	switch source {
 	case "favorites":
 		list = "我的收藏"
@@ -307,6 +309,9 @@ func (s *Server) collectTracks(w http.ResponseWriter, r *http.Request, source, i
 		}
 	case "album":
 		a, ts := s.Library.AlbumTracks(id)
+		if order == "title" { // as the album's page shows it
+			library.ByTitle(ts)
+		}
 		list = "专辑“" + a.Name + "”"
 		for _, t := range ts {
 			ids = append(ids, t.ID)

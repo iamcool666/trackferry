@@ -34,7 +34,7 @@ type listSong struct {
 // the songs of the library and the online ones together, as the list shows them. A song neither
 // the library nor any platform has is left out. Every output — this browser, a speaker, a
 // television — plays the same list from this. only "library" keeps the library's songs of it.
-func (s *Server) collectSongs(w http.ResponseWriter, r *http.Request, source, id, name string, picks []int64, only string) (list string, songs []listSong, ok bool) {
+func (s *Server) collectSongs(w http.ResponseWriter, r *http.Request, source, id, name string, picks []int64, only, order string) (list string, songs []listSong, ok bool) {
 	var es []lists.Entry
 	switch {
 	case source == "playlist":
@@ -60,7 +60,7 @@ func (s *Server) collectSongs(w http.ResponseWriter, r *http.Request, source, id
 		list, es = "我的收藏", all
 	default:
 		var ids []int64
-		if list, ids, ok = s.collect(w, r, source, id, name, picks); !ok {
+		if list, ids, ok = s.collect(w, r, source, id, name, picks, order); !ok {
 			return
 		}
 		for _, id := range ids {

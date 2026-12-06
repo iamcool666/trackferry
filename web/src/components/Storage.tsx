@@ -14,7 +14,7 @@ export function size(bytes: number) {
 export const NO_LIMIT = -1;
 
 const parts: Record<SpaceKind, { name: string; what: string }> = {
-  mp3: { name: '转码的 MP3', what: '无损的歌送到只认 MP3 的音箱前转成的 MP3，曲库和线上的都有。同一首下次直接用，不用再转；清掉只是下次要重新转' },
+  mp3: { name: '转码的文件', what: '无损的歌送到只认 MP3 的音箱前转成的 MP3，和网页播放选了小码率时转成的 MP3 或 AAC。同一首下次直接用，不用再转；清掉只是下次要重新转' },
   covers: { name: '线上封面', what: '线上的歌、补全来的专辑封面图片，原图存一份，页面和音箱都从这里取' },
   thumbs: { name: '曲库小封面', what: '曲库页列表用的缩小图，从歌曲文件里的封面做出来；清掉后翻到时再做' },
   db: { name: '数据库', what: '设置、播放记录、曲库目录、收藏和歌单都在这一个文件里。不是缓存，不算进上限，不能清' },
@@ -71,13 +71,13 @@ export function StorageCard({ onLight }: { onLight: (l: Light) => void }) {
         <div><dt>数据目录</dt><dd><code>{s.data.dir}</code>{s.data.disk_bytes ? <small>这块盘剩 {size(s.data.free_bytes ?? 0)}，共 {size(s.data.disk_bytes)}</small> : null}</dd></div>
         {songs && <div><dt>线上歌放在</dt><dd><code>{songs.folder}</code><small>{songs.mounted ? '挂载的缓存盘' : '数据目录里'}{songs.mounted && songs.disk_bytes ? `，这块盘剩 ${size(songs.free_bytes ?? 0)}，共 ${size(songs.disk_bytes)}` : ''}</small></dd></div>}
         {songs?.fallback && <div><dt>缓存盘</dt><dd className="bad">{songs.fallback}</dd></div>}
-        {songs && !songs.mounted && !songs.fallback && <div><dt>缓存盘</dt><dd><small>没有挂载。想把线上歌放到别的盘，给容器多挂一个目录到 <code>/cache</code>，重启后自动用上</small></dd></div>}
+        {songs && !songs.mounted && !songs.fallback && <div><dt>缓存盘</dt><dd><small>没有挂载。想把线上歌放到别的盘，给容器多挂一个目录到 <code>/cache</code>，重启后自动用上；转码的文件也能选放那里</small></dd></div>}
       </dl>
 
       <div className="store-part store-total">
         <div className="store-head"><b>缓存一共</b><span className="num">{size(s.used_bytes)}</span></div>
         {s.limit_mb > 0 && <Meter used={s.used_bytes} limit={s.limit_mb * 2 ** 20} />}
-        <p className="store-what">下面除数据库外都是缓存：线上听过的歌、转码的 MP3、线上封面、曲库小封面共用这一个上限。超了先删最久没用的，不分是哪一种；十分钟内刚用过的不删。{s.limit_mb === NO_LIMIT ? '不限大小，线上歌在磁盘只剩 1 GB 时不再存新的。' : ''}</p>
+        <p className="store-what">下面除数据库外都是缓存：线上听过的歌、转码的文件、线上封面、曲库小封面共用这一个上限。超了先删最久没用的，不分是哪一种；十分钟内刚用过的不删。{s.limit_mb === NO_LIMIT ? '不限大小，线上歌在磁盘只剩 1 GB 时不再存新的。' : ''}</p>
         <div className="store-acts">
           <Pick label="缓存上限" value={s.limit_mb} onPick={(mb) => run(api.setCacheLimit(mb))}
             choices={[...limitChoices, NO_LIMIT].map((m) => ({ value: m, label: m === NO_LIMIT ? '不限' : `最多 ${size(m * 2 ** 20)}` }))} />
@@ -99,13 +99,23 @@ export function StorageCard({ onLight }: { onLight: (l: Light) => void }) {
         </div>
       )}
 
-      {s.parts.map((p) => (
-        <div key={p.kind} className="store-part">
-          <div className="store-head"><b>{parts[p.kind].name}</b><span className="num">{p.kind === 'db' ? size(p.bytes) : `${n(p.files)} 个 · ${size(p.bytes)}`}</span></div>
-          <p className="store-what">{parts[p.kind].what}。在 <code>{p.path}</code></p>
-          {p.clearable && p.files > 0 && <div className="store-acts">{clear(p.kind, true)}</div>}
-        </div>
-      ))}
+      {s.parts.map((p) => {
+        const place = p.kind === 'mp3' ? s.transcode : undefined;
+        return (
+          <div key={p.kind} className="store-part">
+            <div className="store-head"><b>{parts[p.kind].name}</b><span className="num">{p.kind === 'db' ? size(p.bytes) : `${n(p.files)} 个 · ${size(p.bytes)}`}</span></div>
+            <p className="store-what">{parts[p.kind].what}。在 <code>{p.path}</code>{place && !place.can_cache ? '。挂了缓存盘（/cache）后，也能放到那块盘上' : ''}</p>
+            {(place?.can_cache || p.clearable && p.files > 0) && (
+              <div className="store-acts">
+                {place?.can_cache && <Pick label="转码的文件放在" value={place.place} onPick={(v) => run(api.setTranscodePlace(v))}
+                  choices={[{ value: 'data', label: '放数据目录' }, { value: 'cache', label: '放缓存盘' }]} />}
+                {p.clearable && p.files > 0 && clear(p.kind, true)}
+              </div>
+            )}
+            {place?.can_cache && <p className="hint">换地方后，原来转好的会删掉，用到时再转。</p>}
+          </div>
+        );
+      })}
       {error && <p className="field-error">{error}</p>}
     </Setting>
   );

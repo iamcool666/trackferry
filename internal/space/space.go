@@ -50,7 +50,8 @@ type Part interface {
 // Files is a folder of plain files; Match picks the ones it keeps (nil: all but half-written ones).
 type Files struct {
 	Dir   string
-	Top   bool // only the folder itself, not below it
+	Where func() string // set: where the folder is now, for one that may move; Dir is not read
+	Top   bool          // only the folder itself, not below it
 	Match func(name string) bool
 }
 
@@ -65,10 +66,14 @@ func (f Files) Items() []Item {
 
 // Real is where the folder really is: the 飞牛 app links it to a cache folder of the user's.
 func (f Files) Real() string {
-	if r, err := filepath.EvalSymlinks(f.Dir); err == nil {
+	dir := f.Dir
+	if f.Where != nil {
+		dir = f.Where()
+	}
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
 		return r
 	}
-	return f.Dir
+	return dir
 }
 
 // Walk visits the files that are kept.

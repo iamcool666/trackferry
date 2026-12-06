@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,9 +355,17 @@ func TestAlbumInFileOrder(t *testing.T) {
 		{ID: 4, Path: "a/2 晨.mp3", Title: "晨", Album: "A", AlbumID: "1"},
 		{ID: 5, Path: "fn:x", GUID: "x", Title: "Track 10", Album: "B", AlbumID: "2"},
 		{ID: 6, Path: "fn:y", GUID: "y", Title: "Track 9", Album: "B", AlbumID: "2"},
+		// A music server numbers its songs (#54): its order, discs first, not the titles'.
+		{ID: 7, Path: "nd:c", GUID: "c", Title: "Clair", Album: "C", AlbumID: "3", TrackNo: 1, DiscNo: 2},
+		{ID: 8, Path: "nd:a", GUID: "a", Title: "Alba", Album: "C", AlbumID: "3", TrackNo: 2, DiscNo: 1},
+		{ID: 9, Path: "nd:b", GUID: "b", Title: "Brume", Album: "C", AlbumID: "3", TrackNo: 1, DiscNo: 1},
+		{ID: 10, Path: "nd:z", GUID: "z", Title: "Zéphyr", Album: "C", AlbumID: "3", TrackNo: 10, DiscNo: 1},
+		// One song unnumbered: the titles, as before.
+		{ID: 11, Path: "nd:q", GUID: "q", Title: "Quai", Album: "D", AlbumID: "4", TrackNo: 1},
+		{ID: 12, Path: "nd:p", GUID: "p", Title: "Port", Album: "D", AlbumID: "4"},
 	})
 	l := &Library{idx: x}
-	for id, want := range map[string]string{"1": "早晨午晚", "2": "Track 9Track 10"} {
+	for id, want := range map[string]string{"1": "早晨午晚", "2": "Track 9Track 10", "3": "BrumeAlbaZéphyrClair", "4": "PortQuai"} {
 		_, rows := l.AlbumTracks(id)
 		got := ""
 		for _, r := range rows {
@@ -365,5 +374,18 @@ func TestAlbumInFileOrder(t *testing.T) {
 		if got != want {
 			t.Errorf("album %s: %s", id, got)
 		}
+	}
+}
+
+// An album page may show its songs by their titles (#54): as the catalog orders names.
+func TestByTitle(t *testing.T) {
+	rows := []store.TrackRow{{Title: "晚风"}, {Title: "Track 10"}, {Title: "安静"}, {Title: "track 9"}, {Title: "春天"}}
+	ByTitle(rows)
+	var got []string
+	for _, r := range rows {
+		got = append(got, r.Title)
+	}
+	if s := strings.Join(got, "|"); s != "track 9|Track 10|安静|春天|晚风" {
+		t.Fatal(s)
 	}
 }

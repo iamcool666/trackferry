@@ -63,6 +63,16 @@ internal data class ChartEntry(val rank: Int, val title: String, val artist: Str
 internal data class ChartPage(val entries: List<ChartEntry>, val total: Int, val library: Int, val online: Int, val synced: Long)
 internal data class TvVersion(val track: NasTrack, val tech: TvTech, val error: String)
 internal data class TrackLyrics(val lines: List<LyricLine>, val offset: Long)
+/** 一台可以跟随的设备：kind 是 speaker 或 tv，state 是 playing、paused、idle、offline；at 是收到它的时刻。 */
+internal data class FollowDevice(val id: String, val name: String, val kind: String, val state: String, val song: NasTrack?,
+                                 val position: Long, val duration: Long, val at: Long = android.os.SystemClock.elapsedRealtime()) {
+    val playing get() = state == "playing"
+    val sounding get() = song != null && (state == "playing" || state == "paused")
+}
+internal fun followDevice(o: JSONObject) = FollowDevice(o.optString("id"), o.optString("name").ifBlank { "未命名设备" }, o.optString("kind"), o.optString("state"),
+    o.optJSONObject("song")?.let { NasTrack(it.optLong("id"), it.optString("title"), it.optString("artist"), it.optString("album"), it.optString("album_id"),
+        it.optLong("duration_ms"), it.optString("cover"), it.optString("online")) }?.takeIf { it.title.isNotBlank() },
+    o.optLong("position_ms").coerceAtLeast(0), o.optLong("duration_ms").coerceAtLeast(0))
 internal class TvHttpError(val status: Int, message: String) : IOException(message)
 private const val MAX_APP = 80L shl 20
 
@@ -334,6 +344,13 @@ internal class NasConnection(val link: TvLink) {
         *listOfNotNull("title" to title, "artist" to artist, online?.let { "online" to it }, "tab" to "hot", "offset" to offset.toString()).toTypedArray()))
     /** Lyrics a platform has for an online song; its offset is kept on this screen only. */
     fun onlineLyrics(key: String) = TrackLyrics(readLyrics(get("online-lyrics", "key" to key).optString("lyrics")), 0)
+    /** 能跟随的音箱和电视，在放的排前面（#57）。 */
+    fun follows(): List<FollowDevice> = get("follow").optJSONArray("devices").objects().map(::followDevice)
+    /** 一台设备此刻在放什么、放到哪；它已不在时是 404。 */
+    fun follow(id: String): FollowDevice {
+        val url = link.server.address.newBuilder().addPathSegments("$API/follow").addPathSegment(id).build()
+        return followDevice(TvClient.json(http, Request.Builder().url(url).header("Authorization", "Bearer ${link.token}").build()))
+    }
     fun artwork(id: String, large: Boolean): Bitmap? {
         // A platform's cover is named by its address, so its id runs long; a server's
         // (Navidrome、Jellyfin、Emby) carries its prefix, "nd:" and the like.

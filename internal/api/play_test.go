@@ -121,7 +121,7 @@ func TestPicksAndSingleSongsGoOnAtRandom(t *testing.T) {
 	}
 	all := s.Library.RandomIDs(100)
 	picks := []int64{all[3], all[5]}
-	_, ids, ok := s.collect(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), "picks", "", "", picks)
+	_, ids, ok := s.collect(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), "picks", "", "", picks, "")
 	if !ok || len(ids) != len(all) || !slices.Equal(ids[:2], picks) {
 		t.Fatal("picks did not go on with the library", len(ids), ids[:2])
 	}
@@ -143,7 +143,7 @@ func TestPicksAndSingleSongsGoOnAtRandom(t *testing.T) {
 	if got := s.withRandom(all[7]); len(got) != 1 {
 		t.Fatal("followed although turned off", len(got))
 	}
-	if _, ids, _ := s.collect(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), "picks", "", "", picks); !slices.Equal(ids, picks) {
+	if _, ids, _ := s.collect(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), "picks", "", "", picks, ""); !slices.Equal(ids, picks) {
 		t.Fatal("picks followed although turned off", ids)
 	}
 	if err := takeover.SavePrefs(ctx, s.Store, takeover.Prefs{Single: true, Pool: "favorites", Hours: 3}); err != nil {

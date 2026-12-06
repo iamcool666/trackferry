@@ -46,11 +46,15 @@ func main() {
 	}
 }
 
+// yuan writes an amount with fen only when there are any: ¥500, ¥68.88.
 func yuan(v float64) string {
-	n := int64(math.Round(v))
-	s := fmt.Sprint(n)
+	fen := int64(math.Round(v * 100))
+	s := fmt.Sprint(fen / 100)
 	for i := len(s) - 3; i > 0; i -= 3 {
 		s = s[:i] + "," + s[i:]
+	}
+	if fen%100 != 0 {
+		s += fmt.Sprintf(".%02d", fen%100)
 	}
 	return "¥" + s
 }

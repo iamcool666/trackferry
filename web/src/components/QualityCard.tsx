@@ -44,7 +44,7 @@ export function QualityCard() {
   const converting = speakers.filter((d) => d.mp3).length;
   const kbps = conv === 'none' ? 0 : h.kbps;
   const canCast = !!lib && (lib.ffmpeg || lib.server);
-  const says = [kbps ? `网页 ${kbps}k` : '网页原文件', lib?.cast ? '投屏 MP3' : '', converting ? `${converting} 台音箱转 MP3` : '', quality === 'standard' ? '线上省流量' : ''].filter(Boolean).join(' · ');
+  const says = [kbps ? `网页 ${kbps}k${lib?.ffmpeg && h.codec === 'aac' ? ' AAC' : ''}` : '网页原文件', lib?.cast ? '投屏 MP3' : '', converting ? `${converting} 台音箱转 MP3` : '', quality === 'standard' ? '线上省流量' : ''].filter(Boolean).join(' · ');
 
   return (
     <Setting id="quality" icon={<NotesIcon />} title="音质" says={says}>
@@ -54,6 +54,12 @@ export function QualityCard() {
           <Seg label="网页播放的码率" value={kbps} onPick={(k) => here.quality(k)}
             options={hereRates.map((k) => ({ value: k, label: k ? <>{k}<small>k</small></> : '原文件', off: k !== 0 && conv === 'none' }))} />
         </Row>
+        {kbps > 0 && lib && (
+          <Row title="转成" hint={!lib.ffmpeg ? 'AAC 要 ffmpeg 来转，现在都转 MP3' : h.codec === 'aac' ? 'AAC，同样码率比 MP3 好听，浏览器都能放' : 'MP3，哪里都能放'}>
+            <Seg label="网页播放转码的格式" value={lib.ffmpeg ? h.codec : 'mp3'} onPick={(c) => here.codec(c)}
+              options={[{ value: 'mp3' as const, label: 'MP3' }, { value: 'aac' as const, label: 'AAC', off: !lib.ffmpeg }]} />
+          </Row>
+        )}
         {lib && (
           <Row title="投屏到电视" hint={lib.cast ? '无损歌先转成 320k MP3' : '电视放不了 FLAC 时选 MP3'}>
             <Seg label="投屏时无损歌的格式" value={lib.cast} busy={busy === 'cast'} onPick={pickCast}

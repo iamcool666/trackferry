@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -50,6 +51,48 @@ func PlaylistID(s string) (string, error) {
 		return m[1], nil
 	}
 	return "", ErrBadLink
+}
+
+// shortLink is the short address the 网易云 app shares a playlist under: it sends the browser
+// on to the playlist's page.
+var shortLink = regexp.MustCompile(`https?://(?:163cn\.tv|163\.cn)/[A-Za-z0-9]{3,32}`)
+
+// PlaylistLink reads a playlist's ID from what people paste, as PlaylistID does, and also from
+// what the app shares: 「分享歌单: 名字 https://163cn.tv/xxxx (@网易云音乐)」. The short address
+// is opened once to see which page it sends to; nothing else of the text is opened.
+func (n *Netease) PlaylistLink(ctx context.Context, s string) (string, error) {
+	if id, err := PlaylistID(s); err == nil {
+		return id, nil
+	}
+	short := shortLink.FindString(s)
+	if short == "" {
+		return "", ErrBadLink
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, short, nil)
+	if err != nil {
+		return "", ErrBadLink
+	}
+	req.Header.Set("User-Agent", userAgent)
+	c := http.DefaultClient
+	if n != nil && n.Client != nil {
+		c = n.Client
+	}
+	once := *c
+	once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := once.Do(req)
+	if err != nil {
+		return "", errors.New("网易云的短链接打不开，换成歌单页的地址试试")
+	}
+	resp.Body.Close()
+	to, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || resp.StatusCode/100 != 3 || !neteaseHost(to.Hostname()) {
+		return "", ErrBadLink
+	}
+	return PlaylistID(to.String())
+}
+
+func neteaseHost(h string) bool {
+	return h == "music.163.com" || strings.HasSuffix(h, ".music.163.com")
 }
 
 type neteaseSong struct {

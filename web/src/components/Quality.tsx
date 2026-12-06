@@ -7,10 +7,10 @@ import { ServerLogo, SourceIcon } from './SourceIcon';
 
 /** mp3: the speaker got this lossless song converted to 320k MP3, which is what it plays.
  * kbps: the 音质 this browser plays the library at (0: the file as it is). */
-export interface QualityRef { track?: number; online?: string; title: string; artist: string; mp3?: boolean; kbps?: number }
+export interface QualityRef { track?: number; online?: string; title: string; artist: string; mp3?: boolean; kbps?: number; codec?: string }
 
 /** The web player's 音质 and how to change it. */
-export interface RateChoice { value: number; rates: readonly number[]; pick: (kbps: number) => void }
+export interface RateChoice { value: number; rates: readonly number[]; pick: (kbps: number) => void; /** asked as AAC (#55); MP3 where nothing can make it */ codec?: string }
 
 const tierName: Record<SongTech['tier'], string> = { hires: '高解析', lossless: '无损', high: '高品质', standard: '标准', '': '' };
 
@@ -70,7 +70,7 @@ export function Quality({ song, onPick, rate, source }: { song: QualityRef; onPi
     const ctl = new AbortController();
     let tries = 0, t: ReturnType<typeof setTimeout> | undefined;
     const kbps = song.track ? song.kbps : undefined;
-    const read = () => api.tech({ track: song.track, online: song.online, kbps }, ctl.signal).then((x) => {
+    const read = () => api.tech({ track: song.track, online: song.online, kbps, codec: song.codec }, ctl.signal).then((x) => {
       setTech(x);
       // An online song's bit rate is known once its stream has been fetched; a smaller copy
       // once it has been made, a few seconds after the song is asked for.
@@ -79,7 +79,7 @@ export function Quality({ song, onPick, rate, source }: { song: QualityRef; onPi
     }, () => {});
     read();
     return () => { ctl.abort(); clearTimeout(t); };
-  }, [key, song.kbps]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, song.kbps, song.codec]); // eslint-disable-line react-hooks/exhaustive-deps
   const pill = useRef<HTMLElement>(null);
   const tight = useWhole(pill, [tech, source, key]);
   if (!key) return null;
@@ -158,7 +158,7 @@ function RatePicker({ rate }: { rate: RateChoice }) {
         ))}
       </div>
       <p className="hint">{rate.value
-        ? `曲库里比 ${rate.value}k 大的歌，转成 ${rate.value}k MP3 再放，从当前进度接着放。每首第一次要等几秒转码，转过的会留一阵；快放完时下一首会提前转好。飞牛里 48kHz 的歌转出来末尾会少一两秒。在线的歌照原样放。`
+        ? `曲库里比 ${rate.value}k 大的歌，转成 ${rate.value}k ${rate.codec === 'aac' ? 'AAC（没有 ffmpeg 时仍是 MP3）' : 'MP3 '}再放，从当前进度接着放。每首第一次要等几秒转码，转过的会留一阵；快放完时下一首会提前转好。飞牛里 48kHz 的歌转出来末尾会少一两秒。在线的歌照原样放。`
         : '照原文件放，无损就是无损。在外网、流量或网速不够时，选个小一点的码率，同一首歌接着放不断。'}</p>
     </section>
   );

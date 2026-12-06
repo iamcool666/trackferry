@@ -44,6 +44,8 @@ const KINDS: [Kind, string][] = [['all', '全部'], ['song', '歌曲'], ['artist
 export function lookFor(w: string, online = true) { keptQ = w; keptAsked = online ? w : ''; keptSide = online ? 'online' : 'here'; }
 
 const low = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+/** 歌名去掉括号和破折号后面的说明、标点和空格：「明天，你好-《加油吧实习生》插曲」和「明天你好 (Cover)」都是「明天你好」。 */
+const bare = (t: string) => low(t.replace(/[(（[【《〈<].*$/u, '').replace(/\s[-–—~～].*$|[-–—]\s*[《(（].*$/u, '')).replace(/[\p{P}\p{S}]/gu, '') || low(t);
 
 /** An artist or an album among the results, wherever it is from: a tap opens its page, the button plays all of it. */
 type Group = { key: string; kind: 'artist' | 'album'; name: string; sub: string; cover?: string; artist?: string; to: Place; play: Collection; playName: string };
@@ -121,7 +123,19 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
   const play = async (s: Song, how: 'now' | 'next' | 'last' = 'now', row?: Song[]) => {
     if (busy) return;
     setBusy(s.key);
-    const songs = (row ?? []).filter((x) => !x.online?.restricted && !x.online?.dead);
+    // 搜的就是这首歌（歌名和搜的词对得上）：只放它，放完按“连续播放”的设置接着放。
+    // 别的搜法（歌手、关键词）才把搜到的歌排成列表；同名的版本、翻唱只留点的这首。
+    const t = bare(s.title), k = bare(key);
+    const named = !!k && (t.includes(k) || (t.length >= 2 && k.includes(t)));
+    const seen = new Set<string>();
+    const songs = named ? [] : (row ?? []).filter((x) => {
+      if (x.online?.restricted || x.online?.dead) return false;
+      const b = bare(x.title);
+      if (x.key === s.key) return true;
+      if (b === bare(s.title) || seen.has(b)) return false;
+      seen.add(b);
+      return true;
+    });
     const start = songs.findIndex((x) => x.key === s.key);
     try {
       const result = await playOn(target, how === 'now' && songs.length > 1 && start >= 0

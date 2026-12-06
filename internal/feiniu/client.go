@@ -282,6 +282,8 @@ type Song struct {
 	Favorite bool    `json:"isFavorite"`
 	Cue      bool    `json:"isCue"`
 	Created  int64   `json:"createdAt"` // s
+	TrackNo  int     `json:"trackNo"`   // on its album; 0: not said
+	DiscNo   int     `json:"discNo"`
 	Audio    struct {
 		Path       string `json:"path"`
 		Format     string `json:"format"`

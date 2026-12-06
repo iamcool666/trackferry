@@ -113,7 +113,7 @@ var ErrNoNetease = errors.New("网易云没有接上，读不了它的歌单")
 // Follow copies a 网易云 playlist here, by its link or ID, and reads its songs. One followed
 // already is read again.
 func (s *Service) Follow(ctx context.Context, link string) (List, error) {
-	id, err := online.PlaylistID(link)
+	id, err := s.Netease.PlaylistLink(ctx, link)
 	if err != nil {
 		return List{}, err
 	}

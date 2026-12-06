@@ -20,11 +20,11 @@ func fakeFFmpeg(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "ffmpeg")
 	script := `#!/bin/sh
-in=""; br=""; prev=""; for a in "$@"; do [ "$prev" = "-i" ] && in="$a"; [ "$prev" = "-b:a" ] && br="$a"; prev="$a"; out="$a"; done
+in=""; br=""; c=""; prev=""; for a in "$@"; do [ "$prev" = "-i" ] && in="$a"; [ "$prev" = "-b:a" ] && br="$a"; [ "$prev" = "-c:a" ] && c="$a"; prev="$a"; out="$a"; done
 sleep 0.1
 if [ "$in" = "-" ]; then data="$(cat)"; else data="$(cat "$in")"; fi
 case "$data" in *bad*) echo "Invalid data" >&2; exit 1;; esac
-tag="MP3"; [ "$br" != "320k" ] && tag="MP3@$br"
+tag="MP3"; [ "$br" != "320k" ] && tag="MP3@$br"; [ "$c" = "aac" ] && tag="AAC@$br"
 printf '%s:%s' "$tag" "$data" > "$out"
 `
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
@@ -210,20 +210,21 @@ func TestSongHereAtALowerRate(t *testing.T) {
 	os.WriteFile(filepath.Join(music, "b.flac"), []byte("y"), 0o644)
 	s := New("http://nas:1", music)
 	s.MP3 = NewMP3(fakeFFmpeg(t), t.TempDir(), 1<<20)
-	get := func(rel string, kbps int) string {
+	getAs := func(rel string, kbps int, aac bool) string {
 		w := httptest.NewRecorder()
-		if err := s.SongHereAt(w, httptest.NewRequest("GET", "/api/here/audio", nil), rel, "", kbps); err != nil {
+		if err := s.SongHereAt(w, httptest.NewRequest("GET", "/api/here/audio", nil), rel, "", kbps, aac); err != nil {
 			return "error: " + err.Error()
 		}
-		if ct := w.Header().Get("Content-Type"); ct != "audio/mpeg" {
-			return "type " + ct
+		if want := map[bool]string{false: "audio/mpeg", true: "audio/mp4"}[aac && s.AAC()]; w.Header().Get("Content-Type") != want {
+			return "type " + w.Header().Get("Content-Type")
 		}
 		return w.Body.String()
 	}
+	get := func(rel string, kbps int) string { return getAs(rel, kbps, false) }
 	if got := get("a.mp3", 128); got != "MP3@128k:x" {
 		t.Errorf("an MP3 at 128k: %s", got)
 	}
-	if !s.HasAt("a.mp3", 128) || s.HasAt("a.mp3", 192) || s.HasAt("a.mp3", 320) {
+	if !s.HasAt("a.mp3", 128, false) || s.HasAt("a.mp3", 192, false) || s.HasAt("a.mp3", 320, false) || s.HasAt("a.mp3", 128, true) {
 		t.Error("kept copies are not told apart by rate")
 	}
 	if got := get("b.flac", 192); got != "MP3@192k:y" {
@@ -236,5 +237,61 @@ func TestSongHereAtALowerRate(t *testing.T) {
 	}
 	if got := get("b.flac", 100); !strings.HasPrefix(got, "error") {
 		t.Errorf("a rate that is not offered: %s", got)
+	}
+
+	// AAC when asked (#55): a copy of its own, in an .m4a beside the MP3s.
+	if got := getAs("b.flac", 192, true); got != "AAC@192k:y" {
+		t.Errorf("a FLAC as AAC: %s", got)
+	}
+	if !s.HasAt("b.flac", 192, true) || !s.HasAt("b.flac", 192, false) {
+		t.Error("the AAC and the MP3 copies are not both kept")
+	}
+	if m4a, _ := filepath.Glob(filepath.Join(s.MP3.Dir, "*.m4a")); len(m4a) != 1 {
+		t.Errorf("AAC copies: %v", m4a)
+	}
+	// Without ffmpeg nothing makes AAC: the browser gets MP3 from the server.
+	s.MP3.FFmpeg = ""
+	s.Transcode = func(ctx context.Context, rel string, kbps int, w io.Writer) error {
+		_, err := w.Write([]byte("ID3 server"))
+		return err
+	}
+	s.RemotePrefixes = []string{"fn:"}
+	s.Remote = func(string) (Opener, string) {
+		return func(context.Context, string) (*http.Response, error) { return nil, io.EOF }, ".flac"
+	}
+	if got := getAs("fn:g", 128, true); got != "ID3 server" {
+		t.Errorf("AAC without ffmpeg: %s", got)
+	}
+}
+
+// The copies may move to the disk mounted for the cache (#55): new ones go there, the old
+// place is emptied of copies and of nothing else.
+func TestMP3SetDir(t *testing.T) {
+	m := NewMP3(fakeFFmpeg(t), t.TempDir(), 1<<20)
+	src := filepath.Join(t.TempDir(), "a.flac")
+	os.WriteFile(src, []byte("song"), 0o644)
+	old, err := m.Convert(context.Background(), "a", src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(m.Dir, "notes.txt")
+	os.WriteFile(other, []byte("mine"), 0o644)
+	to := t.TempDir()
+	m.SetDir(to)
+	p, err := m.Convert(context.Background(), "a", src, nil)
+	if err != nil || filepath.Dir(p) != to {
+		t.Fatalf("after the move: %s %v", p, err)
+	}
+	for range 50 {
+		if _, err := os.Stat(old); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("the old copy is still there")
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Error("a file that is not a copy went too")
 	}
 }

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Publishes the version in VERSION from this machine: every check, both images, the tag and the Release.
-# Safe to run again after a failure: what is already published is left as it is.
+# Safe to run again after a failure: what is already published is left as it is, and what was
+# already tested and built for this commit is not done again.
 #
-#   scripts/publish.sh --build   checks and builds only, publishes nothing
+#   scripts/publish.sh --build     checks and builds only, publishes nothing
+#   scripts/publish.sh --rebuild   tests and builds again even when this commit was built
 #   scripts/publish.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,6 +18,16 @@ fi
 # The Android SDK where Android Studio puts it, when neither ANDROID_HOME nor local.properties says.
 [ -n "${ANDROID_HOME:-}" ] || { [ -d "$HOME/Library/Android/sdk" ] && export ANDROID_HOME="$HOME/Library/Android/sdk"; } || true
 step() { printf '\n▸ %s\n' "$*"; }
+# retry runs a step that talks to Docker Hub or GitHub again when the network drops it.
+retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" && return 0
+    [ $n = 3 ] && return 1
+    echo "  网络出错，15 秒后重试（第 $n 次）" >&2
+    sleep 15
+  done
+}
 
 step "核对 $tag"
 [ -z "$(git status --porcelain)" ] || { echo "工作区有未提交的改动" >&2; exit 1; }
@@ -27,14 +39,32 @@ if git rev-parse -q --verify "refs/tags/$tag" >/dev/null && [ "$(git rev-parse "
   echo "$tag 已经指向别的提交，版本号不能重用" >&2; exit 1
 fi
 
+commit="$(git rev-parse HEAD)"
+built=dist/.built # the commit everything in dist was tested and built from
+done_before() {
+  [ "${1:-}" != --rebuild ] && [ "$(cat "$built" 2>/dev/null)" = "$commit" ] || return 1
+  local f
+  for f in dist/amd64/trackferry dist/arm64/trackferry dist/arm/trackferry dist/ca-certificates.crt \
+    "dist/trackferry-app-$v-arm64.apk" "dist/trackferry-tv-$v-android-armeabi-v7a.apk" \
+    "dist/trackferry-tv-$v-android-arm64-v8a.apk" "dist/trackferry-$v-fnos-x86.fpk" "dist/trackferry-$v-fnos-arm.fpk"; do
+    [ -s "$f" ] || return 1
+  done
+}
+skip=0
+if done_before "${1:-}"; then
+  skip=1
+  step "${commit:0:7} 已经测过、构建过，直接接着发布（要重来加 --rebuild）"
+fi
+
+if [ $skip = 0 ]; then
 step 测试
+rm -f "$built"
 (cd web && npm ci --no-audit --no-fund && npm test && npm run build)
 [ -z "$(gofmt -l cmd internal)" ] || { echo "有文件没有 gofmt" >&2; exit 1; }
 go vet ./...
 go test -race ./...
 
 step 构建
-commit="$(git rev-parse HEAD)"
 mkdir -p build/run dist
 for ca in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem; do [ ! -f "$ca" ] || { cp "$ca" dist/ca-certificates.crt; break; }; done
 # arm is 32-bit ARMv7 (older NAS and boxes); the image's TARGETARCH for linux/arm/v7 is "arm".
@@ -100,6 +130,8 @@ step 安卓应用
 app
 step 飞牛应用包
 fpk
+printf '%s\n' "$commit" > "$built"
+fi
 if [ "${1:-}" = --build ]; then bx -t "$image:$v"; DOCKERFILE=build/Dockerfile.ffmpeg bx -t "$image:$v-ffmpeg"; exit; fi
 
 step 镜像
@@ -110,23 +142,23 @@ if out="$(docker buildx imagetools inspect "$image:$v" --format '{{json .Image}}
   echo "$image:$v 已在 Docker Hub"
 else
   grep -qiE "not found|does not exist|insufficient_scope|denied" <<< "$out" || { echo "$out" >&2; exit 1; }
-  bx -t "$image:$v" --push
+  retry bx -t "$image:$v" --push
 fi
 # Always: an earlier run may have stopped between the image and these.
-docker buildx imagetools create -t "$image:${v%.*}" -t "$image:latest" "$image:$v"
+retry docker buildx imagetools create -t "$image:${v%.*}" -t "$image:latest" "$image:$v"
 # The same binary with ffmpeg, for the "无损转 MP3" switch: tags $v-ffmpeg, x.y-ffmpeg, ffmpeg.
 if out="$(docker buildx imagetools inspect "$image:$v-ffmpeg" --format '{{json .Image}}' 2>&1)"; then
   grep -q "$commit" <<< "$out" || { echo "$image:$v-ffmpeg 已由别的提交发布，版本号不能重用" >&2; exit 1; }
   echo "$image:$v-ffmpeg 已在 Docker Hub"
 else
   grep -qiE "not found|does not exist|insufficient_scope|denied" <<< "$out" || { echo "$out" >&2; exit 1; }
-  DOCKERFILE=build/Dockerfile.ffmpeg bx -t "$image:$v-ffmpeg" --push
+  DOCKERFILE=build/Dockerfile.ffmpeg retry bx -t "$image:$v-ffmpeg" --push
 fi
-docker buildx imagetools create -t "$image:${v%.*}-ffmpeg" -t "$image:ffmpeg" "$image:$v-ffmpeg"
+retry docker buildx imagetools create -t "$image:${v%.*}-ffmpeg" -t "$image:ffmpeg" "$image:$v-ffmpeg"
 
 step "标签与 Release"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null || scripts/release-notes.sh "$v" | git tag -a "$tag" --cleanup=whitespace -F -
-git push origin "$tag"
+retry git push origin "$tag"
 # What the settings page installs: the binary of each platform with its signature.
 assets=(compose.yaml dist/trackferry-homeassistant.zip)
 mkdir -p dist
@@ -160,8 +192,9 @@ done
 if have="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' 2>/dev/null)"; then
   missing=0
   for f in "${assets[@]}"; do grep -qx "$(basename "$f")" <<< "$have" || missing=1; done
-  if [ $missing = 1 ]; then gh release upload "$tag" -R "$repo" --clobber "${assets[@]}"; else echo "Release 已存在"; fi
+  if [ $missing = 1 ]; then retry gh release upload "$tag" -R "$repo" --clobber "${assets[@]}"; else echo "Release 已存在"; fi
   scripts/release-body.sh "$v" | gh release edit "$tag" -R "$repo" --notes-file - >/dev/null # the guide follows the script
 else
-  scripts/release-body.sh "$v" | gh release create "$tag" -R "$repo" --verify-tag --title "TrackFerry $v" --notes-file - "${assets[@]}"
+  scripts/release-body.sh "$v" > dist/release-notes.md # a file: a retry reads it again
+  retry gh release create "$tag" -R "$repo" --verify-tag --title "TrackFerry $v" --notes-file dist/release-notes.md "${assets[@]}"
 fi

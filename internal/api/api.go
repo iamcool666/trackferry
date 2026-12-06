@@ -77,22 +77,25 @@ type Options struct {
 	Fill          *fill.Filler    // covers and lyrics found online for the library; nil: off
 	Cache         *cache.Cache    // nil: online songs are not kept
 	Spaces        []Space         // the other things kept in the data folder, for the storage page
-	Space         *space.Budget   // the one limit every cache shares; nil: none
-	Router        *routing.Router
-	Lists         *lists.Service    // nil: no favourites or playlists
-	Subsonic      *subsonic.Manager // the music servers people added, as online platforms
-	MediaServers  []MediaServer     // Navidrome, Jellyfin, Emby: servers that can provide the library
-	Feiniu        *feiniu.Manager   // nil: no 飞牛音乐 in this server
-	Netease       *online.Netease   // nil: no 网易云 login
-	Hooks         *hooks.Service    // nil: no event push
-	Comments      *comments.Service // 网易云 hot comments; nil: none
-	Live          *live.Hub         // nil: no live view
-	Home          *home.Tracker     // nil: no endpoint for home automation
-	Update        *update.Checker   // nil: never looks for a newer release
-	Funding       *funding.Keeper   // 赞赏进度；nil: 关于页不显示
-	SetupLog      func(code string) // prints the setup code where the owner finds it
-	Web           http.Handler      // embedded UI; nil serves nothing at /
-	Log           *slog.Logger
+	// The two folders the converted copies may go to: in the data folder, and on the disk
+	// mounted for the cache ("" when there is none that can be written).
+	TranscodeData, TranscodeCache string
+	Space                         *space.Budget // the one limit every cache shares; nil: none
+	Router                        *routing.Router
+	Lists                         *lists.Service    // nil: no favourites or playlists
+	Subsonic                      *subsonic.Manager // the music servers people added, as online platforms
+	MediaServers                  []MediaServer     // Navidrome, Jellyfin, Emby: servers that can provide the library
+	Feiniu                        *feiniu.Manager   // nil: no 飞牛音乐 in this server
+	Netease                       *online.Netease   // nil: no 网易云 login
+	Hooks                         *hooks.Service    // nil: no event push
+	Comments                      *comments.Service // 网易云 hot comments; nil: none
+	Live                          *live.Hub         // nil: no live view
+	Home                          *home.Tracker     // nil: no endpoint for home automation
+	Update                        *update.Checker   // nil: never looks for a newer release
+	Funding                       *funding.Keeper   // 赞赏进度；nil: 关于页不显示
+	SetupLog                      func(code string) // prints the setup code where the owner finds it
+	Web                           http.Handler      // embedded UI; nil serves nothing at /
+	Log                           *slog.Logger
 }
 
 // Server serves the HTTP API.
@@ -187,6 +190,19 @@ func (s *Server) Handler() http.Handler {
 			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 			defer cancel()
 			writeJSON(w, http.StatusOK, s.Funding.Get(ctx))
+		})
+		authed("GET /api/about/partners/avatar/{name}", func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			defer cancel()
+			b, kind, err := s.Funding.Avatar(ctx, r.PathValue("name"))
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", kind)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "private, max-age=604800, immutable") // the name carries a hash of the picture
+			_, _ = w.Write(b)
 		})
 	}
 	if s.Update != nil {
@@ -395,6 +411,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	authed("GET /api/storage", s.storage)
 	authed("DELETE /api/storage/{kind}", s.storageClear)
+	authed("PUT /api/storage/transcode", s.storageTranscode)
 	if s.Cache != nil {
 		authed("GET /api/cache", s.cacheStatus)
 		authed("PUT /api/cache", s.cacheLimit)

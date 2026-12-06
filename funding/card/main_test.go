@@ -31,7 +31,7 @@ func TestDraw(t *testing.T) {
 }
 
 func TestYuan(t *testing.T) {
-	for v, want := range map[float64]string{0: "¥0", 25: "¥25", 1000: "¥1,000", 1234567: "¥1,234,567", 24.6: "¥25"} {
+	for v, want := range map[float64]string{0: "¥0", 25: "¥25", 1000: "¥1,000", 1234567: "¥1,234,567", 24.6: "¥24.60", 68.88: "¥68.88", 1000.5: "¥1,000.50"} {
 		if got := yuan(v); got != want {
 			t.Errorf("yuan(%v) = %q, want %q", v, got, want)
 		}

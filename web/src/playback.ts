@@ -62,6 +62,7 @@ export async function playOn(output: string, what: Playback, how: 'now' | 'next'
           source_id: 'id' in what.collection ? what.collection.id : undefined,
           name: 'name' in what.collection ? what.collection.name : undefined,
           only: 'only' in what.collection ? what.collection.only : undefined,
+          order: 'order' in what.collection ? what.collection.order : undefined,
         };
         await commandTV(tv, { action: 'load', ...selection, track_id: what.start, ref: 'collection' in what ? what.ref : undefined, position_ms: 'collection' in what ? what.at : undefined }, controller.signal);
       }

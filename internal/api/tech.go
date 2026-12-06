@@ -81,8 +81,13 @@ func (s *Server) tech(w http.ResponseWriter, r *http.Request) {
 		}
 		v := s.trackTech(t)
 		// ?kbps: what a browser that asked for that rate plays, once the copy is made.
-		if kbps, _ := strconv.Atoi(q.Get("kbps")); kbps > 0 && s.smaller(t, kbps) && s.Stream.HasAt(t.Path, kbps) {
-			c := viewOf(onlineTech(kbps, 44100), true)
+		aac := q.Get("codec") == "aac"
+		if kbps, _ := strconv.Atoi(q.Get("kbps")); kbps > 0 && s.smaller(t, kbps) && s.Stream.HasAt(t.Path, kbps, aac) {
+			made := onlineTech(kbps, 44100)
+			if aac && s.Stream.AAC() {
+				made.Format = "aac"
+			}
+			c := viewOf(made, true)
 			c.From = v.Label
 			if c.From == "" {
 				c.From = "原文件"

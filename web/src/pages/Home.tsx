@@ -243,7 +243,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const now = heard, seek = isHere ? (heard?.seek ? here.seek : undefined) : far.seek;
   // What is on screen, to say its real quality and offer the other copies there are.
   const hs = isHere ? hereSong(h) : null, rs = !isHere && !tv && heard ? scene?.run?.song : undefined;
-  const qref: QualityRef | null = hs ? { track: hs.track_id, online: hs.online, title: hs.title, artist: hs.artist, kbps: h.kbps }
+  const qref: QualityRef | null = hs ? { track: hs.track_id, online: hs.online, title: hs.title, artist: hs.artist, kbps: h.kbps, codec: h.codec }
     : rs && (rs.track_id || rs.online) ? { track: rs.track_id || undefined, online: rs.online, title: rs.title, artist: rs.artist, mp3: rs.mp3 }
     : tv && playback && (tvTrack?.id || tvTrack?.online || playback.current.id || playback.current.online)
       ? { track: tvTrack?.id || playback.current.id || undefined, online: tvTrack?.online || playback.current.online, title: tvTitle ?? '', artist: tvTrack?.artist ?? playback.current.artist ?? '' } : null;
@@ -427,7 +427,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
           <h1 style={{ '--n': Math.max(3, [...t].reduce((a, c) => a + (c.charCodeAt(0) < 256 ? 0.55 : 1), 0)) } as React.CSSProperties}>{t}</h1>
           {!scene && <button className="link say-link" onClick={() => navigate({ page: ownDevice ? 'search' : 'say' })}>{ownDevice ? '去找歌' : '看看都能怎么说'}</button>}
           {r && !native && <p className="by">{[singer(r.artist), singer(r.album)].filter(Boolean).join('　')}</p>}
-          {qref && !native && <p className="by tech-line"><Quality key={qref.track ?? qref.online} song={qref} source={r?.source} onPick={swap} rate={isHere ? { value: h.kbps, rates: hereRates, pick: here.quality } : undefined} /></p>}
+          {qref && !native && <p className="by tech-line"><Quality key={qref.track ?? qref.online} song={qref} source={r?.source} onPick={swap} rate={isHere ? { value: h.kbps, rates: hereRates, pick: here.quality, codec: h.codec } : undefined} /></p>}
           {r && native && <p className="by">{r.reason || '由小爱处理'}</p>}
           {r && !native && (r.track_id || r.online) ? <div className="acts">
             <Heart key={`h${r.track_id || r.online}/${kept?.key}`} trackID={r.track_id} online={r.online} title={t} />

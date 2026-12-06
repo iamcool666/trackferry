@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { api, type Funding as FundingData } from '../api';
+import { api, type Funding as FundingData, type Partner } from '../api';
 import fish from '../assets/brand/fish-mark.webp';
+import { PartnerFace } from './PartnerFace';
 import './funding.css';
 
 /** A wave across w, twice over so it can slide by half and loop without a seam. */
@@ -17,7 +18,37 @@ const devices = [
   <svg key="b" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.6" /><path d="M10.5 5h3" /><path d="M11 18.5h2" /></svg>,
 ];
 
-const yuan = (v: number) => `¥${Math.round(v).toLocaleString('zh-CN')}`;
+/** Yuan, with fen only when there are any: ¥500, ¥68.88. */
+const yuan = (v: number, cents = !Number.isInteger(Math.round(v * 100) / 100)) =>
+  `¥${(cents ? v : Math.round(v)).toLocaleString('zh-CN', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 })}`;
+
+/** The way in to 同路人: a boarding ticket, with a stub that tears a little when you reach for it. */
+function PartnersDoor({ list, backers }: { list: Partner[]; backers: number }) {
+  const total = Math.max(backers, list.length);
+  const faces = list.slice(0, 6);
+  const named = list.slice(0, 2).map((p) => p.name).join('、');
+  const rest = total - Math.min(2, list.length);
+  return (
+    <a className="fund-door" href="#/partners" aria-label={`同路人名单，${total} 位`}>
+      <span className="fund-door-main">
+        <span className="fund-door-faces" aria-hidden="true">
+          {faces.map((p, i) => <span key={p.id} style={{ '--i': i } as CSSProperties}><PartnerFace p={p} size={44} /></span>)}
+        </span>
+        <span className="fund-door-text">
+          <small>TRACKFERRY · 登船名单</small>
+          <b>同路人</b>
+          <em>{named ? `${named}${rest > 0 ? `，和另外 ${rest} 位` : ''}，名字都留在船上` : '名字都留在船上'}</em>
+        </span>
+      </span>
+      <span className="fund-door-stub">
+        <small>已登船</small>
+        <b className="num">{total}</b>
+        <span className="fund-door-code" aria-hidden="true">{Array.from({ length: 18 }, (_, i) => <i key={i} style={{ width: (i * 7) % 3 === 0 ? 2 : 1 }} />)}</span>
+        <span className="fund-door-go">查看名单<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg></span>
+      </span>
+    </a>
+  );
+}
 
 /** Counts up to the number once it is on screen. */
 function useCount(to: number) {
@@ -46,8 +77,9 @@ function useCount(to: number) {
 function source(f: FundingData) {
   const when = f.fetched_ms ? new Date(f.fetched_ms).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
   switch (f.from) {
-    case 'github': return '实时，来自 GitHub';
-    case 'mirror': return '实时，来自 GitHub 镜像';
+    case 'self': return '实时';
+    case 'github': return '来自 GitHub';
+    case 'mirror': return '来自 GitHub 镜像';
     case 'saved': return `网络不通，显示 ${when} 读到的`;
     default: return '网络不通，显示这个版本自带的';
   }
@@ -74,7 +106,7 @@ export function Funding({ crew }: { crew: ReactNode }) {
       </div>
 
       <div className="fund-sum">
-        <b className="num" ref={numRef}>{yuan(shown)}</b>
+        <b className="num" ref={numRef}>{yuan(shown, !!f && !Number.isInteger(f.raised))}</b>
         <span>
           <small>已经攒下{f?.backers ? `，来自 ${f.backers} 位朋友` : ''}</small>
           {f && (next ? <em>离「{next.title}」还差 <b className="num">{yuan(next.at - f.raised)}</b></em> : <em>全部解锁，开工！</em>)}
@@ -125,7 +157,9 @@ export function Funding({ crew }: { crew: ReactNode }) {
         })}
       </ol>
 
-      {f && <p className="fund-src"><span className="fund-dot" data-live={f.from === 'github' || f.from === 'mirror' || undefined} />{source(f)}{f.updated && ` · 作者 ${f.updated} 更新`}{f.note && ` · ${f.note}`}</p>}
+      {!!f?.partners?.length && <PartnersDoor list={f.partners} backers={f.backers ?? 0} />}
+
+      {f && <p className="fund-src"><span className="fund-dot" data-live={f.from === 'self' || f.from === 'github' || f.from === 'mirror' || undefined} />{source(f)}{f.updated && (f.from === 'self' ? ` · 最近一笔 ${f.updated}` : ` · 作者 ${f.updated} 更新`)}{f.note && ` · ${f.note}`}</p>}
       </>}
 
       <div className="fund-crew" data-open={open || undefined}>

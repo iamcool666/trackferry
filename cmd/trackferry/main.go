@@ -275,8 +275,22 @@ func serve() error {
 	streams.Log = log
 	// One limit for everything cached: online songs, converted MP3s, cover pictures, small covers.
 	limitMB, keepSongs := cacheSettings(ctx, st)
+	// The converted copies go in the data folder, or on the disk mounted for the cache when
+	// so chosen (#55): one can then keep them off a small system disk.
+	mp3Data, mp3Cache := filepath.Join(cfg.DataDir, "mp3"), ""
+	if isDir(filepath.Dir(cacheMount)) {
+		if d := filepath.Join(cacheMount, "mp3"); os.MkdirAll(d, 0o755) == nil && fscheck.CheckData(d).Writable {
+			mp3Cache = d
+		}
+	}
+	placed, _ := st.Setting(ctx, api.SettingTranscode)
+	mp3Dir, mp3Place := api.TranscodePlace(placed, mp3Data, mp3Cache)
+	if placed == "cache" && mp3Place != "cache" {
+		log.Warn("缓存　转码的文件设在缓存盘，但缓存盘没挂上或写不进去，这次放在数据目录", "目录", mp3Dir)
+	}
+	var streamsMP3 *stream.MP3
 	spaces := []api.Space{
-		{Kind: "mp3", Path: filepath.Join(cfg.DataDir, "mp3"), Files: space.Files{Dir: filepath.Join(cfg.DataDir, "mp3"), Top: true, Match: func(n string) bool { return strings.HasSuffix(n, ".mp3") }}},
+		{Kind: "mp3", Path: mp3Data, Files: space.Files{Where: func() string { return streamsMP3.Where() }, Top: true, Match: stream.Converted}},
 		{Kind: "covers", Path: filepath.Join(cfg.DataDir, "netcovers"), Files: space.Files{Dir: filepath.Join(cfg.DataDir, "netcovers")}},
 		{Kind: "thumbs", Path: filepath.Join(cfg.DataDir, "thumbs"), Files: space.Files{Dir: filepath.Join(cfg.DataDir, "thumbs")}},
 	}
@@ -287,8 +301,9 @@ func serve() error {
 	spaces = append(spaces, api.Space{Kind: "db", Path: filepath.Join(cfg.DataDir, "trackferry.db")})
 	// Without ffmpeg it still keeps what 飞牛音乐 converts.
 	ff := stream.FindFFmpeg(cfg.FFmpeg)
-	streams.MP3 = stream.NewMP3(ff, filepath.Join(cfg.DataDir, "mp3"), 0)
+	streams.MP3 = stream.NewMP3(ff, mp3Dir, 0)
 	streams.MP3.Grew = budget.Grew
+	streamsMP3 = streams.MP3
 	if ff != "" {
 		log.Info("转码　找到 ffmpeg，音箱可以打开“无损转 MP3”", "路径", ff)
 	} else if cfg.FFmpeg != "" {
@@ -700,7 +715,7 @@ func serve() error {
 	options := api.Options{
 		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, LxFile: filepath.Join(private, "lx.json"), Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
-		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
+		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
 	}
 	if tvEndpoint != nil {
 		defer tvEndpoint.Close()

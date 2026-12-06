@@ -193,6 +193,9 @@ func (s *Server) libraryAlbum(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no_album", "曲库里没有这张专辑")
 		return
 	}
+	if r.URL.Query().Get("order") == "title" {
+		library.ByTitle(ts)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"album": a, "tracks": ts})
 }
 

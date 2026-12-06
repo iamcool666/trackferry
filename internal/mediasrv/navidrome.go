@@ -151,7 +151,8 @@ func (n *Navidrome) row(s subsonic.Song) library.Row {
 	}
 	t := store.TrackRow{Path: n.prefix + s.ID, GUID: s.ID, Root: n.root(), Size: s.Size, Title: strings.TrimSpace(s.Title),
 		Artist: strings.TrimSpace(s.Artist), Album: strings.TrimSpace(s.Album), DurationMS: int64(s.Duration) * 1000, Format: f,
-		SampleRate: s.SamplingRate, Bits: s.BitDepth, Tagged: true, Favorite: s.Starred != "", AddedMS: added(s.Created)}
+		SampleRate: s.SamplingRate, Bits: s.BitDepth, Tagged: true, Favorite: s.Starred != "", AddedMS: added(s.Created),
+		TrackNo: max(s.Track, 0), DiscNo: max(s.DiscNumber, 0)}
 	if s.AlbumID != "" {
 		t.AlbumID = n.prefix + s.AlbumID
 	}

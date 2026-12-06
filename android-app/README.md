@@ -211,9 +211,10 @@ adb logcat | grep -i trackferry
 # 手机开启 USB 调试 → 电脑打开 chrome://inspect → 选中这个 WebView
 ```
 
-`WebActivity` 在页面加载完成后注入一条样式，把所有 `backdrop-filter`
-关掉。页面里有十几处毛玻璃（`.glass`、`.sheet`、底栏），在 Chrome 里
-有专门的合成优化，在 WebView 里代价明显。只关模糊、保留原本的半透明底色，
-视觉几乎不变，滚动立刻顺一些。
+毛玻璃和网页、PWA 一样都留着。网页认出自己在应用里（有 `TrackFerryApp`）时，
+给 `<html>` 记上 `flat`，在看不出差别的范围里把模糊半径和饱和度调小（大面积的
+底栏、弹层、搜索页顶栏），WebView 里太重的水波折射不开。
 
-想改这个行为，找 `WebActivity.FAST_PAINT`。
+想改这个行为，找 `web/src/flat.ts` 和 `web/src/app.css` 里 `html.flat` 那一段。
+旧版应用会注入一条关掉所有毛玻璃的样式（`tf-fast`），网页会把它拿掉，所以不更新
+APK 也是一样的效果。

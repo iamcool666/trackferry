@@ -62,8 +62,7 @@ func (x *index) group() {
 		}
 	}
 	for k := range x.albums {
-		rows := x.albums[k].rows
-		sort.SliceStable(rows, func(i, j int) bool { return natural(trackKey(x.rows[rows[i]]), trackKey(x.rows[rows[j]])) })
+		x.order(x.albums[k].rows)
 	}
 	sort.SliceStable(x.albums, func(i, j int) bool { return x.albums[i].AddedMS > x.albums[j].AddedMS })
 	for _, ids := range x.byArtist {
@@ -483,6 +482,25 @@ func (l *Library) Coverless() [][]store.TrackRow {
 
 // trackKey orders an album: by file name, which usually starts with the track's number; a
 // song of a music server has none, so by its title (#43).
+// order puts an album's songs in its own order: by disc and number when the server numbers
+// every one of them, otherwise by file name (a folder's) or title.
+func (x *index) order(rows []int) {
+	numbered := true
+	for _, i := range rows {
+		numbered = numbered && x.rows[i].TrackNo > 0
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := x.rows[rows[i]], x.rows[rows[j]]
+		if numbered && (a.DiscNo != b.DiscNo || a.TrackNo != b.TrackNo) {
+			if a.DiscNo != b.DiscNo {
+				return a.DiscNo < b.DiscNo
+			}
+			return a.TrackNo < b.TrackNo
+		}
+		return natural(trackKey(a), trackKey(b))
+	})
+}
+
 func trackKey(t store.TrackRow) string {
 	if t.GUID != "" || strings.HasPrefix(t.Path, RemotePrefix) {
 		return t.Title

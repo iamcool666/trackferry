@@ -53,16 +53,6 @@ class WebActivity : AppCompatActivity() {
         private val PAGE = Color.rgb(0x0d, 0x14, 0x17)
         private const val RETRY_MS = 8_000L
 
-        /** 关掉所有 backdrop-filter；上游本来就为"减少透明度"写过同样的降级。 */
-        private val FAST_PAINT = """
-            (function () {
-              if (document.getElementById('tf-fast')) return;
-              var s = document.createElement('style');
-              s.id = 'tf-fast';
-              s.textContent = '*{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}';
-              (document.head || document.documentElement).appendChild(s);
-            })();
-        """.trimIndent()
     }
 
     private lateinit var root: FrameLayout
@@ -147,15 +137,9 @@ class WebActivity : AppCompatActivity() {
                 return !url.startsWith("http://") && !url.startsWith("https://")
             }
 
-            // 毛玻璃（backdrop-filter）在 WebView 里没有 Chrome 那样的合成优化，
-            // 一层层叠上去就是掉帧的来源。只关模糊、保留原本的半透明底色。
-            // 页面一开始上屏就关，不等所有资源都下完，免得先卡一下。
-            override fun onPageCommitVisible(view: WebView, url: String) {
-                view.evaluateJavascript(FAST_PAINT, null)
-            }
-
+            // 毛玻璃照网页一样留着：网页认出是在应用里（TrackFerryApp），自己把模糊半径放轻、
+            // 不开水波折射，见 web/src/flat.ts。
             override fun onPageFinished(view: WebView, url: String) {
-                view.evaluateJavascript(FAST_PAINT, null)
                 if (view !== web || failed) return
                 down.visibility = View.GONE
                 // 从出错页恢复过来的，别让返回键退回到那张出错页。
