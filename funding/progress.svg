@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 480" width="1200" height="480" role="img" aria-label="TrackFerry 下一程：原生客户端的赞赏进度">
 <!-- ===== 每天改这里，和 funding/progress.json 一起改；下面的都不用动 ===== -->
-<style>svg{--raised:25}</style>
+<style>svg{--raised:45}</style>
 <defs>
-<text id="raised">¥25</text>
-<text id="backers">已经攒下，来自 2 位朋友</text>
-<text id="updated">作者每天更新 · 最近 2026-12-04</text>
+<text id="raised">¥45</text>
+<text id="backers">已经攒下，来自 5 位朋友</text>
+<text id="updated">作者每天更新 · 最近 2026-12-05</text>
 </defs>
 <!-- ===== 改到这里为止 ===== -->
 <style>
