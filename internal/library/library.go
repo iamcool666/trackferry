@@ -106,6 +106,7 @@ type Library struct {
 	FolderBlock func() string
 
 	mu             sync.RWMutex
+	scanMu         sync.Mutex
 	idx            *index
 	marks          map[string]bool // favourites kept here, by path; nil: each song's own
 	combinedMarks  bool
@@ -330,6 +331,8 @@ const batch = 200
 
 // Scan walks the music directory once. Unchanged files (same size and time) are not reopened.
 func (l *Library) Scan(ctx context.Context) (err error) {
+	l.scanMu.Lock()
+	defer l.scanMu.Unlock()
 	started := time.Now()
 	id, err := l.st.StartScan(ctx, started)
 	if err != nil {

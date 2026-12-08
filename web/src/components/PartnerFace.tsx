@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { Partner } from '../api';
 
 /** A colour of its own for each person, the same every time. */
@@ -30,9 +30,31 @@ function Faceless({ seed, className }: { seed: number; className?: string }) {
   );
 }
 
-/** A partner's picture as the service sends it, or the faceless one. */
+/** 这次打开页面里已经加载好的头像：再出现时直接显示，不再闪占位图。 */
+const ready = new Set<string>();
+
+/**
+ * A partner's picture as the service sends it. 没加载好之前先显示占位头像，图在后台加载，
+ * 加载好了再淡入换上；一时取不到的过一会儿再试几次（服务端正在后台把头像取下来存盘）。
+ * 头像文件名带着图的指纹，浏览器长期缓存，下次打开直接从缓存拿。
+ */
 export function PartnerFace({ p, size, className = 'pf-face' }: { p: Partner; size: number; className?: string }) {
-  const [broken, setBroken] = useState(false);
-  if (!p.avatar || broken) return <Faceless seed={p.id} className={className} />;
-  return <img className={className} src={`/api/about/partners/avatar/${encodeURIComponent(p.avatar)}`} alt="" width={size} height={size} loading="lazy" decoding="async" onError={() => setBroken(true)} />;
+  const src = p.avatar ? `/api/about/partners/avatar/${encodeURIComponent(p.avatar)}` : '';
+  const [shown, setShown] = useState(() => !!src && ready.has(src));
+  useEffect(() => {
+    if (!src || ready.has(src)) { setShown(!!src); return; }
+    setShown(false);
+    let live = true, tries = 0, timer = 0;
+    const load = () => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => { ready.add(src); if (live) setShown(true); };
+      img.onerror = () => { if (live && ++tries < 4) timer = window.setTimeout(load, 8000 * tries); };
+      img.src = src;
+    };
+    load();
+    return () => { live = false; clearTimeout(timer); };
+  }, [src]);
+  if (!src || !shown) return <Faceless seed={p.id} className={className} />;
+  return <img className={`${className} pf-in`} src={src} alt="" width={size} height={size} decoding="async" />;
 }

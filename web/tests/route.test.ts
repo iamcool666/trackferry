@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { line, tally } from '../src/route.ts';
+import { line, resolveOrigin, sourceDisplayName, sourceTooltip, stopLabel, tally } from '../src/route.ts';
 import { day } from '../src/copy.ts';
 
 const layer = (name: any, state: any, ms = 1) => ({ name, state, ms, candidates: [] });
@@ -30,4 +30,18 @@ test('日期按自然日分组', () => {
   const now = new Date(2026, 10, 23, 0, 5).getTime();
   assert.equal(day(now, now), '今天');
   assert.equal(day(now - 10 * 60_000, now), '昨天');
+});
+
+test('前端仅消费后端标准化 origin 字段，不拆解不透明 Subsonic 条目键', () => {
+  assert.equal(resolveOrigin('subsonic-ec3c00a8', 'qq'), 'qq');
+  assert.equal(resolveOrigin('subsonic-ec3c00a8', 'qishui'), 'qishui');
+  assert.equal(resolveOrigin('subsonic-ec3c00a8', 'unknown'), undefined);
+  assert.equal(resolveOrigin('subsonic-ec3c00a8', undefined, 'subsonic-ec3c00a8:qq_100'), undefined);
+  assert.equal(resolveOrigin('subsonic-ec3c00a8', undefined, 'local_42'), undefined);
+
+  assert.equal(sourceDisplayName('subsonic-ec3c00a8', 'qq'), 'QQ 音乐');
+  assert.equal(sourceDisplayName('subsonic-ec3c00a8', 'qishui'), '汽水音乐');
+  assert.equal(sourceDisplayName('subsonic-ec3c00a8', undefined, 'subsonic-ec3c00a8:qishui_100'), stopLabel['subsonic-ec3c00a8']);
+  assert.equal(sourceDisplayName('kuwo'), '酷我');
+  assert.equal(sourceTooltip('subsonic-ec3c00a8', 'qishui'), `汽水音乐（经 ${stopLabel['subsonic-ec3c00a8']}）`);
 });

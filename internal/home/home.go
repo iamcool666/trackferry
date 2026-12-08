@@ -426,6 +426,9 @@ func (t *Tracker) song(ctx context.Context, s *Speaker, f live.Flow, now time.Ti
 	case run.Song != nil:
 		g := run.Song
 		lib := "library"
+		if g.TrackID <= 0 && g.Source != "" {
+			lib = g.Source
+		}
 		s.Source, s.TrackID, s.Title, s.Artist, s.Album, s.DurationMS = &lib, ptr(g.TrackID), ptr(g.Title), ptr(g.Artist), ptr(g.Album), ptr(g.DurationMS)
 		t.cover(ctx, s, g.Cover)
 	case ok:

@@ -127,7 +127,7 @@ function HistoryDetail({ id, revision }: { id: number; revision: string }) {
   if (!item) return <p className="ai-record-details" role="status">正在读取这轮详情…</p>;
   return <div className="ai-record-details">
     {item.question && <section><h4>语音识别</h4><p className="ai-record-text">{item.question}</p></section>}
-    <section><h4>模型原始答复</h4>
+    <section><h4>模型回复</h4>
       {item.models?.length ? item.models.map((model, i) => <div className="ai-model-trace" key={i}>
         <p className="ai-meta-line">{model.model} · {model.protocol} · {ms(model.ms)}{model.calls?.length ? ' · 调用了找歌工具' : ''}</p>
         {model.error && <p className="ai-warn">{model.error}</p>}
@@ -135,9 +135,9 @@ function HistoryDetail({ id, revision }: { id: number; revision: string }) {
         {model.calls?.map((call, index) => <div className="ai-record-text" key={index}><strong>曲库查询 · {call.intent}</strong>{call.candidates.map((song, n) => <div key={n}>{[song.title, song.artist, song.version].filter(Boolean).join(' · ')}</div>)}{call.destination && <div>目标设备 {call.destination}</div>}{call.question && <div>{call.question}</div>}</div>)}
       </div>) : <p className="ai-note">这一轮没有模型回答。</p>}
     </section>
-    {item.speech?.length ? <section><h4>已提交给音箱的播报</h4>{item.speech.map((speech, i) => <div className="ai-model-trace" key={i}>
+    {item.speech?.length ? <section><h4>音箱播报</h4>{item.speech.map((speech, i) => <div className="ai-model-trace" key={i}>
       <p className="ai-meta-line">{voiceNames[speech.kind] ?? speech.kind}{speech.voice && ` · ${speech.voice}`} · {ms(Math.max(0, speech.at - item.at))}</p><p className="ai-record-text">{speech.text}</p>
     </div>)}</section> : null}
-    <section><h4>运行时间线</h4><ol className="ai-trace">{item.events.map((e, i) => <li key={`${e.at}-${i}`}><time>+{ms(Math.max(0, e.at - item.at))}</time><strong>{e.stage}</strong><span>{e.note}</span></li>)}</ol></section>
+    <section><h4>每一步</h4><ol className="ai-trace">{item.events.map((e, i) => <li key={`${e.at}-${i}`}><time>+{ms(Math.max(0, e.at - item.at))}</time><strong>{e.stage}</strong><span>{e.note}</span></li>)}</ol></section>
   </div>;
 }

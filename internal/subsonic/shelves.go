@@ -26,8 +26,41 @@ func missing(err error) error {
 	return err
 }
 
+func firstArt(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// artistArt 是歌手的头像：OpenSubsonic 的 artistImageUrl 才是头像本身，先用它；
+// 没有时用 coverArt（Navidrome 等服务端的歌手图走这里，有些服务端对歌手 ID 只回空图）；
+// 都没有时借用手头已读到的专辑封面（从新到旧），不为头像再多问一次服务器。
+func artistArt(a Artist, albums ...Album) string {
+	if v := firstArt(a.ArtistImageURL); v != "" {
+		return v
+	}
+	if v := firstArt(a.CoverArt); v != "" && len(albums) == 0 {
+		return v
+	}
+	for _, al := range albums {
+		if v := firstArt(al.CoverArt); v != "" {
+			return v
+		}
+	}
+	return firstArt(a.CoverArt)
+}
+
 func (s *Source) album(a Album) online.Shelf {
-	sh := online.Shelf{Kind: "album", ID: a.ID, Source: s.name, Name: a.Name, Artist: a.Artist, Cover: coverID(s.server(), a.CoverArt), Songs: a.SongCount}
+	origin := ResolveAlbumOrigin(s.brand, a)
+	artist := cleanArtist(a.Artist, a.DisplayArtist, a.Artists)
+	sh := online.Shelf{
+		Kind: "album", ID: a.ID, Source: s.name, Origin: origin,
+		Name: strings.TrimSpace(a.Name), Artist: artist,
+		Cover: coverID(s.server(), firstArt(a.CoverArt, a.ID)), Songs: a.SongCount,
+	}
 	if a.Year > 1900 {
 		sh.Released = time.Date(a.Year, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 	}
@@ -36,8 +69,15 @@ func (s *Source) album(a Album) online.Shelf {
 
 func (s *Source) saved(x Song) online.Saved {
 	d := Seconds(x.Duration)
-	return online.Saved{Source: s.name, ID: x.ID, Title: x.Title, Artist: x.Artist, Album: x.Album, ListedMS: d.Milliseconds(),
-		Kbps: x.BitRate, SampleRate: x.SamplingRate, Format: format(x), Cover: coverID(s.server(), x.CoverArt)}
+	origin := ResolveSongOrigin(s.brand, x)
+	artist := cleanArtist(x.Artist, x.DisplayArtist, x.Artists)
+	album := cleanAlbum(x.Album)
+	return online.Saved{
+		Source: s.name, Origin: origin, ID: x.ID,
+		Title: strings.TrimSpace(x.Title), Artist: artist, Album: album, ListedMS: d.Milliseconds(),
+		Kbps: x.BitRate, SampleRate: x.SamplingRate, Format: format(x),
+		Cover: coverID(s.server(), firstArt(x.CoverArt, x.AlbumID)),
+	}
 }
 
 // page is what a search of size from offset says: the server does not count what it has, so
@@ -74,7 +114,11 @@ func (s *Source) FindShelves(ctx context.Context, kind, q string, n, size int) (
 	}
 	for _, a := range as {
 		if a.ID != "" {
-			out = append(out, online.Shelf{Kind: "artist", ID: a.ID, Source: s.name, Name: a.Name, Albums: a.AlbumCount, Cover: coverID(s.server(), a.CoverArt)})
+			out = append(out, online.Shelf{
+				Kind: "artist", ID: a.ID, Source: s.name, Origin: ResolveArtistOrigin(s.brand, a),
+				Name: strings.TrimSpace(a.Name), Albums: a.AlbumCount,
+				Cover: coverID(s.server(), artistArt(a)),
+			})
 		}
 	}
 	return page(as, out, n, size), nil
@@ -131,7 +175,11 @@ func (s *Source) ArtistSongs(ctx context.Context, id string) (online.Shelf, []on
 			}
 		}
 	}
-	sh := online.Shelf{Kind: "artist", ID: ar.ID, Source: s.name, Name: ar.Name, Albums: len(ar.Album), Songs: len(out), Cover: coverID(s.server(), ar.CoverArt)}
+	sh := online.Shelf{
+		Kind: "artist", ID: ar.ID, Source: s.name, Origin: ResolveArtistOrigin(s.brand, ar),
+		Name: strings.TrimSpace(ar.Name), Albums: len(ar.Album), Songs: len(out),
+		Cover: coverID(s.server(), artistArt(ar, albums...)),
+	}
 	return sh, out, nil
 }
 

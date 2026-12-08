@@ -17,6 +17,7 @@ type Shelf struct {
 	Kind     string `json:"kind"` // album | artist
 	ID       string `json:"id"`   // the platform's own
 	Source   string `json:"source"`
+	Origin   string `json:"origin,omitempty"` // Subsonic 条目的来源分类标识
 	Name     string `json:"name"`
 	Artist   string `json:"artist,omitempty"` // an album's
 	Cover    string `json:"cover,omitempty"`  // NetCover ID

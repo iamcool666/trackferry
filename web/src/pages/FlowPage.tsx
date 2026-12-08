@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { api, ApiError, type Command, type Device, type TakeoverRun } from '../api';
+import { api, ApiError, type Command, type Device, type LayerName, type Route, type TakeoverRun } from '../api';
+import { AcquireButton } from '../components/Acquire';
+import { AddTo } from '../components/AddTo';
 import { SourceIcon } from '../components/SourceIcon';
 import { Cover } from '../components/Cover';
 import { Ears } from '../components/Ears';
+import { Heart } from '../components/Heart';
 import { Notice } from '../components/Notice';
-import { routeHere } from '../here';
+import { onlineHere, routeHere } from '../here';
 import { Play, PlaybackTarget } from '../components/Play';
+import type { Playback } from '../playback';
 import { River } from '../components/River';
 import { Basis, RouteDetail } from '../components/RouteLine';
 import { RunSteps } from '../components/Run';
@@ -14,16 +18,37 @@ import { clock, secs, singer } from '../copy';
 import { HERE } from '../ear';
 import { useEar } from '../outputs';
 import { serverNow, useLive } from '../live';
-import { stepLabel, stopLabel } from '../route';
+import { isServer, learnSources, resolveOrigin, sourceDisplayName, sourceTooltip, stepLabel, stopLabel } from '../route';
 import { fishPicture, playingPicture, useBackdrop } from '../stage/Stage';
 import { after, fromCommand, fromFlow, fromPush, phase, type Story } from '../story';
+
+function routePlayback(r?: Route | null): Playback | null {
+  if (!r || r.decision === 'native') return null;
+  if (r.track_id) return { single: { source: 'track', track_id: r.track_id }, song: routeHere(r) };
+  if (r.online && r.source && r.source !== 'library') {
+    return {
+      single: { source: 'online', id: r.online, title: r.title, artist: r.artist },
+      song: onlineHere({
+        key: r.online,
+        source: r.source,
+        origin: r.origin,
+        title: r.title ?? '',
+        artist: r.artist ?? '',
+        album: r.album,
+        cover: r.cover,
+        duration_ms: r.duration_ms ?? 0,
+        restricted: false,
+      }),
+    };
+  }
+  return null;
+}
 
 /** Where time went, and where to look. */
 function Scrub({ story, t, now, playing, live, onSeek, onToggle }: { story: Story; t: number; now: () => number; playing: boolean; live: boolean; onSeek: (t: number) => void; onToggle: () => void }) {
   const bar = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLElement>(null);
   const span = Math.max(1, story.end - story.start);
-  // The playhead glides; React need not know.
   useEffect(() => {
     let raf = 0;
     const f = () => {
@@ -65,20 +90,28 @@ function Scrub({ story, t, now, playing, live, onSeek, onToggle }: { story: Stor
 export function FlowPage({ id, devices }: { id?: string; devices: Device[] }) {
   const live = useLive();
   const [at, setEar] = useEar(devices);
-  const ear = at === HERE ? '' : at; // nothing of this device is followed here
+  const ear = at === HERE ? '' : at;
   const [cmds, setCmds] = useState<Command[] | null>(null);
   const [runs, setRuns] = useState<TakeoverRun[]>([]);
+  const [activeSources, setActiveSources] = useState<LayerName[] | undefined>(undefined);
   const [picked, setPicked] = useState<string | null>(id ? (id[0] === 'r' ? id : `c${id}`) : null);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [trying, setTrying] = useState(false);
-  // Replaying: position, and when it was there. null: follow the real clock.
   const [head, setHead] = useState<{ at: number; since: number | null } | null>(null);
   const [, tick] = useState(0);
 
   const load = useCallback(async () => {
     try {
-      const [c, r] = await Promise.all([api.commands(0, 50), api.takeoverRuns(120)]);
+      const [c, r, srcs] = await Promise.all([
+        api.commands(0, 50),
+        api.takeoverRuns(120),
+        api.sources().catch(() => null),
+      ]);
+      if (srcs?.sources) {
+        learnSources(srcs.sources);
+        setActiveSources(srcs.sources.filter((s) => s.enabled).map((s) => s.source as LayerName));
+      }
       setCmds(c.commands);
       setRuns(r.runs ?? []);
     } catch (e) { setError((e as ApiError).message); }
@@ -87,7 +120,6 @@ export function FlowPage({ id, devices }: { id?: string; devices: Device[] }) {
   useEffect(() => { load(); }, [load, latest?.id, latest?.done]);
   const newest = live.flows.filter((f) => !ear || f.kind === 'try' || f.device_id === ear).at(-1);
 
-  // A new request takes the stage, if its speaker is the one being looked at.
   const seen = useRef<number | null>(null);
   const started = useRef('');
   useEffect(() => {
@@ -105,11 +137,9 @@ export function FlowPage({ id, devices }: { id?: string; devices: Device[] }) {
     return [...flows, ...old, ...sent].sort((a, b) => b.seen - a.seen);
   }, [live.flows, cmds, runs]);
   const stories = useMemo(() => all.filter((s) => !ear || s.kind === 'try' || s.deviceId === ear).slice(0, 24), [all, ear]);
-  // Without a choice: the song that is on, else the newest.
   const story = all.find((s) => s.key === picked) ?? (picked ? null : stories.find((s) => ear && s.open && s.player?.phase) ?? stories[0]) ?? null;
   const isLive = !!story && !head && (story.open || serverNow() < story.end);
 
-  // Coming here, or choosing one, plays it once.
   useEffect(() => {
     if (!story || started.current === story.key) return;
     started.current = story.key;
@@ -124,7 +154,6 @@ export function FlowPage({ id, devices }: { id?: string; devices: Device[] }) {
     return Math.min(story.end, head.since === null ? head.at : head.at + performance.now() - head.since);
   }, [story, head]);
   const t = now();
-  // Once the song is out only its clock moves.
   const settled = isLive && !!story?.landed && t > story.landed + 1500;
   const moving = !!story && (isLive || (!!head && head.since !== null && t < story.end));
   useEffect(() => {
@@ -141,6 +170,9 @@ export function FlowPage({ id, devices }: { id?: string; devices: Device[] }) {
   const ears = pulses.filter((p) => p.state === 'listening' && (!ear || p.device_id === ear));
   const command = cmds?.find((c) => c.id === story?.commandId);
   const run = story?.run;
+  const playTarget = story?.route ? routePlayback(story.route) : null;
+  const hitSrc = song?.source ?? 'library';
+  const hitUp = resolveOrigin(hitSrc, song?.origin);
 
   const tryIt = async (e: FormEvent) => {
     e.preventDefault();
@@ -155,9 +187,26 @@ export function FlowPage({ id, devices }: { id?: string; devices: Device[] }) {
         <Ears devices={devices} value={ear} onChange={look} />
         <header className="flow-head">
           <h1>{story ? (story.kind === 'test' || story.kind === 'push' ? story.said : `“${story.said}”`) : '等一句话'}</h1>
-          <p aria-live="polite">{story ? <><b>{phase(story, t)}</b>{song && story.kind !== 'test' && story.kind !== 'push' && <span>{[song.title, singer(song.artist)].filter(Boolean).join('　')}</span>}{song?.others?.length ? <span className="muted">也有{song.others.join('、')}的版本，说“放某某的”就能换</span> : null}</> : ears.length ? `${ears.map((p) => p.name).join('、')}在听` : '没有音箱在听'}</p>
+          <p aria-live="polite">
+            {story ? (
+              <>
+                <b>{phase(story, t)}</b>
+                {song && story.kind !== 'test' && story.kind !== 'push' && (
+                  <span>{[song.title, singer(song.artist)].filter(Boolean).join('　')}</span>
+                )}
+                {song && (
+                  <span className="flow-from" title={sourceTooltip(hitSrc, song.origin)}>
+                    <SourceIcon name={hitSrc} origin={hitUp} />
+                    {sourceDisplayName(hitSrc, hitUp)}
+                    {isServer(hitSrc) && hitUp && <em>经 {stopLabel[hitSrc]}</em>}
+                  </span>
+                )}
+                {song?.others?.length ? <span className="muted">也有{song.others.join('、')}的版本，说“放某某的”就能换</span> : null}
+              </>
+            ) : ears.length ? `${ears.map((p) => p.name).join('、')}在听` : '没有音箱在听'}
+          </p>
         </header>
-        <River story={story} now={now} listening={ears.map((p) => p.name)} />
+        <River story={story} now={now} listening={ears.map((p) => p.name)} activeSources={activeSources} />
         <div className="flow-foot">
           {story && <Scrub story={story} t={t} now={now} live={isLive} playing={moving}
             onSeek={(v) => setHead({ at: Math.max(story.start, Math.min(story.end, v)), since: null })}
@@ -166,7 +215,23 @@ export function FlowPage({ id, devices }: { id?: string; devices: Device[] }) {
             <ul className="flow-list">
               {stories.map((s) => {
                 const nat = !s.route || s.route.decision === 'native';
-                return <li key={s.key}><button type="button" aria-current={s.key === story?.key || undefined} onClick={() => { started.current = ''; setPicked(s.key); }}>{nat ? <span className="cover nat-cover"><SourceIcon name="xiaomi" /></span> : <Cover cover={s.route!.cover} title={s.route!.title ?? ''} artist={s.route!.artist} />}<span><b>{s.said}</b><small>{s.kind === 'try' ? '试一句' : s.kind === 'test' ? '试音' : s.kind === 'push' ? s.route?.list ? `连播${s.route.list} ${s.device}` : `曲库推到${s.device}` : s.device} <span className="num">{clock(s.seen).slice(0, 5)}</span></small></span></button></li>;
+                const sSrc = nat ? 'xiaomi' : (s.route!.source ?? 'library');
+                const sUp = nat ? undefined : resolveOrigin(sSrc, s.route!.origin);
+                return (
+                  <li key={s.key}>
+                    <button type="button" aria-current={s.key === story?.key || undefined} onClick={() => { started.current = ''; setPicked(s.key); }}>
+                      {nat ? <span className="cover nat-cover"><SourceIcon name="xiaomi" /></span> : <Cover cover={s.route!.cover} title={s.route!.title ?? ''} artist={s.route!.artist} />}
+                      <span>
+                        <b>{s.said}</b>
+                        <small className="flow-item-meta">
+                          <SourceIcon name={sSrc} origin={sUp} />
+                          <span>{s.kind === 'try' ? '试一句' : s.kind === 'test' ? '试音' : s.kind === 'push' ? s.route?.list ? `连播${s.route.list} ${s.device}` : `推送到${s.device}` : s.device}</span>
+                          <span className="num">{clock(s.seen).slice(0, 5)}</span>
+                        </small>
+                      </span>
+                    </button>
+                  </li>
+                );
               })}
             </ul>
             <form className="ask" onSubmit={tryIt}>
@@ -181,14 +246,30 @@ export function FlowPage({ id, devices }: { id?: string; devices: Device[] }) {
         {error && <Notice tone="error" title={error} />}
         {!live.on && cmds && <p className="muted">实时连接断开，正在重连</p>}
         <div className="flow-cols">
-          {story?.route && story.kind !== 'test' && story.kind !== 'push' && <div>{story.route.basis?.length ? <><h2>为什么这样</h2><Basis route={story.route} /></> : null}{story.route.layers.some((l) => l.name !== 'xiaomi') && <><h2>问过谁</h2><RouteDetail route={story.route} /></>}{story.route.track_id && story.route.decision !== 'native' ? <div className="flow-play"><Play key={story.route.track_id} what={{ single: { source: 'track', track_id: story.route.track_id }, song: routeHere(story.route) }} title={story.route.title ?? ''} devices={devices} /><PlaybackTarget devices={devices} /></div> : null}</div>}
+          {story?.route && story.kind !== 'test' && story.kind !== 'push' && (
+            <div>
+              {story.route.basis?.length ? <><h2>为什么这样</h2><Basis route={story.route} /></> : null}
+              {story.route.layers.some((l) => l.name !== 'xiaomi') && <><h2>问过谁</h2><RouteDetail route={story.route} /></>}
+              {playTarget && story.route.decision !== 'native' ? (
+                <div className="flow-play">
+                  <Play key={story.route.track_id || story.route.online || story.key} what={playTarget} title={story.route.title ?? ''} devices={devices} />
+                  <PlaybackTarget devices={devices} />
+                  <Heart trackID={story.route.track_id || undefined} online={!story.route.track_id ? story.route.online : undefined} title={story.route.title ?? ''} />
+                  <AddTo song={story.route.track_id ? { track_id: story.route.track_id } : { key: story.route.online! }} title={story.route.title ?? ''} />
+                  {!story.route.track_id && story.route.online && (
+                    <AcquireButton song={{ key: story.route.online, title: story.route.title, artist: story.route.artist, album: story.route.album }} />
+                  )}
+                </div>
+              ) : null}
+            </div>
+          )}
           <div>
             {run && <><h2>接管</h2><RunSteps run={run} /></>}
             {command && <><h2>小爱</h2><p>{command.answer || '没有语音回答'}{command.answer_types.includes('AUDIO') && '（播放了音频）'}</p></>}
           </div>
           {pulses.length > 0 && <div><h2>在听</h2><ul className="pulses">{pulses.map((p) => <li key={p.device_id}><b className={p.state === 'listening' ? 'on-dot' : 'off-dot'}>{p.name}</b><span>{watchText[p.state]}</span><span>{p.every_ms ? <>每 <b className="num">{p.every_ms / 1000}</b> 秒看一次，</> : null}上次用了 <span className="num">{p.ms} ms</span></span><span>点歌 <b className="num">{p.recorded}</b>，其他 <b className="num">{p.ignored}</b></span></li>)}</ul></div>}
         </div>
-        {song && <p className="sr-only">{stopLabel[song.source ?? 'library']}</p>}
+        {song && <p className="sr-only">{sourceDisplayName(song.source ?? 'library', song.origin)}</p>}
       </section>
     </div>
   );

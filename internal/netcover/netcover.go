@@ -82,6 +82,21 @@ func (c *Cache) Get(ctx context.Context, id string) (string, []byte, error) {
 	if !ok {
 		return "", nil, ErrNoCover
 	}
+	return c.GetOrFetch(ctx, id, func(fctx context.Context) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, ErrNoCover
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		return c.client.Do(req)
+	})
+}
+
+// GetOrFetch 通过自定义抓取函数拉取封面并复用内存并发合并、负缓存与磁盘 LRU 持久化。
+func (c *Cache) GetOrFetch(ctx context.Context, id string, open func(context.Context) (*http.Response, error)) (string, []byte, error) {
+	if id == "" || open == nil {
+		return "", nil, ErrNoCover
+	}
 	p := c.path(id)
 	if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
 		now := time.Now()
@@ -107,7 +122,7 @@ func (c *Cache) Get(ctx context.Context, id string) (string, []byte, error) {
 	c.mu.Unlock()
 
 	// The fetch is not tied to the first asker: others may be waiting for it.
-	f.mime, f.b, f.err = c.fetch(context.WithoutCancel(ctx), u, p)
+	f.mime, f.b, f.err = c.fetchWith(context.WithoutCancel(ctx), open, p)
 	c.mu.Lock()
 	delete(c.flight, id)
 	if errors.Is(f.err, ErrNoCover) {
@@ -121,19 +136,14 @@ func (c *Cache) Get(ctx context.Context, id string) (string, []byte, error) {
 	return f.mime, f.b, f.err
 }
 
-func (c *Cache) fetch(ctx context.Context, u, p string) (string, []byte, error) {
+func (c *Cache) fetchWith(ctx context.Context, open func(context.Context) (*http.Response, error), p string) (string, []byte, error) {
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
 	case <-time.After(15 * time.Second):
 		return "", nil, errors.New("封面排队太久")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return "", nil, ErrNoCover
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	resp, err := c.client.Do(req)
+	resp, err := open(ctx)
 	if err != nil {
 		return "", nil, err
 	}

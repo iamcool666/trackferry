@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -14,6 +15,8 @@ import (
 
 	"trackferry/internal/feiniu"
 	"trackferry/internal/library"
+	"trackferry/internal/lists"
+	"trackferry/internal/netcover"
 	"trackferry/internal/online"
 	"trackferry/internal/store"
 	"trackferry/internal/subsonic"
@@ -135,24 +138,69 @@ func (s *Server) cover(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if id := r.PathValue("id"); strings.HasPrefix(id, subsonic.CoverPrefix) && s.Subsonic != nil {
 		px, _ := strconv.Atoi(size)
+		if s.NetCovers != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+			defer cancel()
+			mime, b, cerr := s.NetCovers.GetOrFetch(ctx, id+"@"+size, func(fctx context.Context) (*http.Response, error) {
+				return s.Subsonic.Cover(fctx, id, px)
+			})
+			if cerr != nil {
+				code := http.StatusBadGateway
+				if errors.Is(cerr, netcover.ErrNoCover) || errors.Is(cerr, subsonic.ErrAddress) {
+					code = http.StatusNotFound
+				}
+				writeError(w, code, "no_cover", "没有这张封面")
+				return
+			}
+			w.Header().Set("Content-Type", mime)
+			w.Header().Set("Cache-Control", "private, max-age=2592000, immutable")
+			w.Write(b)
+			return
+		}
 		resp, err = s.Subsonic.Cover(r.Context(), id, px)
 	} else {
-		resp, err = s.Library.ServerCover(r.Context(), id, size)
+		resp, err = s.Library.ServerCover(r.Context(), r.PathValue("id"), size)
 	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "no_cover", "没有这张封面")
 		return
 	}
 	defer resp.Body.Close()
-	ctype := resp.Header.Get("Content-Type")
-	switch ctype {
-	case "image/jpeg", "image/png", "image/webp", "image/avif", "image/gif":
-	default:
+	if resp.StatusCode >= 300 {
 		writeError(w, http.StatusNotFound, "no_cover", "没有这张封面")
 		return
 	}
+	ctype, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), ";")
+	if ctype == "image/jpg" {
+		ctype = "image/jpeg"
+	}
+	var head []byte
+	switch ctype {
+	case "image/jpeg", "image/png", "image/webp", "image/avif", "image/gif":
+	default:
+		// 部分服务端返回 application/octet-stream，按图片文件头魔数兜底识别
+		buf := make([]byte, 512)
+		n, _ := io.ReadFull(resp.Body, buf)
+		if n < 16 {
+			writeError(w, http.StatusNotFound, "no_cover", "没有这张封面")
+			return
+		}
+		head = buf[:n]
+		detected := http.DetectContentType(head)
+		switch detected {
+		case "image/jpeg", "image/png", "image/webp", "image/gif":
+			ctype = detected
+		default:
+			writeError(w, http.StatusNotFound, "no_cover", "没有这张封面")
+			return
+		}
+	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Cache-Control", "private, max-age=2592000, immutable")
+	if len(head) > 0 {
+		io.Copy(w, io.LimitReader(io.MultiReader(bytes.NewReader(head), resp.Body), 8<<20))
+		return
+	}
 	io.Copy(w, io.LimitReader(resp.Body, 8<<20))
 }
 
@@ -193,10 +241,23 @@ func (s *Server) libraryAlbum(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no_album", "曲库里没有这张专辑")
 		return
 	}
-	if r.URL.Query().Get("order") == "title" {
+	out := map[string]any{"album": a, "tracks": ts}
+	byTitle := r.URL.Query().Get("order") == "title"
+	if s.Lists != nil {
+		key := lists.AlbumKey(a.ID)
+		rules := s.Lists.PlaylistListening(r.Context(), key)
+		byTitle = byTitle || rules.ByTitle
+		out["listening"], out["random_excluded"] = rules, s.Lists.RandomExcluded(r.Context(), key)
+		if rules.Remember {
+			if _, es, err := s.Lists.Playlist(r.Context(), key); err == nil {
+				out["resume"] = s.Lists.ResumePlaylist(r.Context(), key, es)
+			}
+		}
+	}
+	if byTitle {
 		library.ByTitle(ts)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"album": a, "tracks": ts})
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) libraryArtist(w http.ResponseWriter, r *http.Request) {

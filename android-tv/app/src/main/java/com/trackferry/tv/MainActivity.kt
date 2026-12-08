@@ -159,6 +159,8 @@ class MainActivity : ComponentActivity() {
         nas = current
         NasPlayback.connection = current
         page = Page.Library
+        // 服务器的名字和角标先拉一次：直接进搜索、播放页时来源图标和名字就是对的
+        lifecycleScope.launch(Dispatchers.IO) { current.sourceLabels() }
     }
 
     private fun forget() {
@@ -196,7 +198,7 @@ class MainActivity : ComponentActivity() {
         backAt = now
         backHint?.cancel()
         val playing = controller?.let { it.isPlaying || it.playWhenReady && it.mediaItemCount > 0 } == true
-        backHint = Toast.makeText(this, if (playing) "再按一次返回退出并停止播放；想让音乐接着放，按主页键" else "再按一次返回退出", Toast.LENGTH_SHORT).also { it.show() }
+        backHint = Toast.makeText(this, if (playing) "再按一次退出并停止播放，按主页键可继续放" else "再按一次返回退出", Toast.LENGTH_SHORT).also { it.show() }
     }
 
     private fun exit() {

@@ -265,7 +265,7 @@ export function CommentsCard() {
       state={p ? (p.on ? (p.covers ? '开 · 含翻唱' : '开 · 仅原版') : '关') : undefined}
       toggle={p ? { on: p.on, busy, onToggle: (on) => void save({ ...p, on }), label: p.on ? '关掉歌曲热评' : '显示歌曲热评' } : undefined}>
       {p?.on && <>
-        <div className="kept"><div><b>原版找不到时，用翻唱版的热评</b><small>网易云不少歌没有版权，原版搜不到。开着时会找同名、评论最多的翻唱版，并在播放页注明是谁唱的；关掉则只显示原唱的</small></div>
+        <div className="kept"><div><b>原版找不到时，用翻唱版的热评</b><small>原版没版权时，找同名、评论最多的翻唱版，并注明是谁唱的</small></div>
           <label className="switch"><input type="checkbox" role="switch" checked={p.covers} disabled={busy} onChange={(e) => void save({ ...p, covers: e.target.checked })} aria-label="原版找不到时用翻唱版的热评" /><span /></label></div>
         <p className="hint">热评只读不写、不需要登录；按歌名和歌手匹配，结果在 NAS 上存 7 天。网易云限流时会自动停 5 分钟再试，不影响播放。</p>
       </>}

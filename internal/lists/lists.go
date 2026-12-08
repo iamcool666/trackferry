@@ -19,6 +19,7 @@ import (
 	"trackferry/internal/names"
 	"trackferry/internal/online"
 	"trackferry/internal/store"
+	"trackferry/internal/subsonic"
 )
 
 // Where the lists are kept.
@@ -79,6 +80,7 @@ type Entry struct {
 	Cover      string           `json:"cover,omitempty"`     // a song not in the library: its platform's cover, if it gave one
 	Key        string           `json:"key,omitempty"`       // an online song
 	Source     string           `json:"source,omitempty"`    // its platform
+	Origin     string           `json:"origin,omitempty"`    // Subsonic 条目的来源分类标识
 	Locations  []PlaylistSource `json:"locations,omitempty"` // which collections hold it
 	// ByName: its own platform cannot play it (QQ, or one switched off), so it is looked for by
 	// title and artist on those switched on when its turn comes. Key is then online.NameKey.
@@ -117,7 +119,20 @@ var (
 	ErrNoList    = errors.New("没有这个歌单了")
 	ErrMirror    = errors.New("网易云的歌单只能看不能改")
 	ErrChart     = errors.New("榜单只能看不能改；想改就先存成歌单")
+	ErrQueued    = errors.New("正在转存到曲库，完成后自动加入歌单")
 )
+
+// Acquirer 描述将在线曲目后台转存并在扫描后自动回写远端曲库收藏与歌单的能力。
+type Acquirer interface {
+	CanAutoFavorite(ctx context.Context) bool
+	CanAutoPlaylist(ctx context.Context) bool
+	EnqueueForLists(ctx context.Context, key, title, artist, album string, favTargets, playlistIDs []string) error
+}
+
+// OriginResolver 依据音源所属服务端声明的类型解析条目的来源平台（subsonic.Manager）。
+type OriginResolver interface {
+	ResolveIDOrigin(source, songID string) string
+}
 
 // NotFound is a playlist name that matched none.
 type NotFound struct {
@@ -142,6 +157,8 @@ type Service struct {
 	Netease      *online.Netease     // reads the 网易云 playlists copied here; nil: none
 	Charts       *online.ChartReader // nil: no charts
 	Catalog      *online.Catalog     // online albums and artists; nil: none
+	Acquire      Acquirer            // 在线曲目自动转存与回写服务；nil 表示未启用
+	Origins      OriginResolver      // 为旧记录补齐 Subsonic 条目的来源平台；nil 时按未知服务端类型处理
 	DefaultCover []byte
 	Event        func(kind string, data map[string]any) // tells of what happened (event push); nil: nobody
 
@@ -347,15 +364,25 @@ func (s *Service) resolve(it store.ListItem) Entry {
 	}
 	if it.Song != "" {
 		var c struct {
-			Cover string `json:"cover"`
+			Cover  string `json:"cover"`
+			Origin string `json:"origin"`
 		}
 		if json.Unmarshal([]byte(it.Song), &c) == nil {
 			e.Cover = c.Cover
+			e.Origin = c.Origin
 		}
 	}
 	if k, ok := strings.CutPrefix(it.Ref, refOnline); ok {
 		e.Key = k
-		e.Source, _, _ = strings.Cut(k, ":")
+		var songID string
+		e.Source, songID, _ = strings.Cut(k, ":")
+		if e.Origin == "" && strings.HasPrefix(e.Source, subsonic.Prefix) {
+			if s.Origins != nil {
+				e.Origin = s.Origins.ResolveIDOrigin(e.Source, songID)
+			} else {
+				e.Origin = subsonic.ResolveIDOrigin("", songID)
+			}
+		}
 		if s.Online != nil && s.Online.Enabled(e.Source) {
 			e.State = StateOnline
 			return s.notDead(e)
@@ -398,12 +425,23 @@ func (s *Service) item(ctx context.Context, sg Song) (store.ListItem, error) {
 		}
 		return store.ListItem{Ref: refLibrary + t.Path, Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS}, nil
 	case sg.Key != "":
+		// 榜单、歌单里本平台放不了的歌，前端给的是按歌名找的键：按歌名、歌手记下即可。
+		if title, artist, byName := online.ByName(sg.Key); byName {
+			if strings.TrimSpace(title) == "" {
+				return store.ListItem{}, ErrGoneSong
+			}
+			return store.ListItem{Title: strings.TrimSpace(title), Artist: strings.TrimSpace(artist), Album: strings.TrimSpace(sg.Album), DurationMS: sg.DurationMS}, nil
+		}
 		raw, ok, err := s.St.RecallOnline(ctx, sg.Key)
 		if err != nil {
 			return store.ListItem{}, err
 		}
 		var o online.Saved
 		if !ok || json.Unmarshal([]byte(raw), &o) != nil || o.Source+":"+o.ID != sg.Key {
+			// 早先记下的在线歌已过期：带了歌名就按歌名、歌手记下，放的时候再找。
+			if strings.TrimSpace(sg.Title) != "" {
+				return store.ListItem{Title: strings.TrimSpace(sg.Title), Artist: strings.TrimSpace(sg.Artist), Album: strings.TrimSpace(sg.Album), DurationMS: sg.DurationMS}, nil
+			}
 			return store.ListItem{}, ErrGoneSong
 		}
 		return store.ListItem{Ref: refOnline + sg.Key, Title: o.Title, Artist: o.Artist, Album: o.Album, DurationMS: o.ListedMS, Song: raw}, nil
@@ -550,11 +588,40 @@ func remotePlaylists(ctx context.Context, r library.Server) ([]List, error) {
 
 // Playlist is one playlist and its songs.
 func (s *Service) Playlist(ctx context.Context, id string) (List, []Entry, error) {
+	if aid, ok := strings.CutPrefix(id, libAlbumPrefix); ok {
+		return s.libraryAlbum(ctx, aid)
+	}
 	l, es, err := s.playlist(ctx, id)
 	if err == nil && s.PlaylistListening(ctx, id).ByTitle {
 		sortPlaylist(es)
 	}
 	return l, es, err
+}
+
+// libAlbumPrefix 开头的是曲库里的一张专辑：顺序与进度、不参与随机这些设置和歌单共用一套，
+// 按这个键记。
+const libAlbumPrefix = "libalbum:"
+
+// AlbumKey 是曲库专辑在顺序与进度、随机排除里用的键。
+func AlbumKey(id string) string { return libAlbumPrefix + id }
+
+// libraryAlbum 把曲库的一张专辑当成一张只读歌单列出来；排序和专辑页一致。
+func (s *Service) libraryAlbum(ctx context.Context, id string) (List, []Entry, error) {
+	if s.Lib == nil || id == "" {
+		return List{}, nil, ErrNoList
+	}
+	a, ts := s.Lib.AlbumTracks(id)
+	if a.ID == "" {
+		return List{}, nil, ErrNoList
+	}
+	if s.PlaylistListening(ctx, AlbumKey(id)).ByTitle {
+		library.ByTitle(ts)
+	}
+	es := make([]Entry, 0, len(ts))
+	for _, t := range ts {
+		es = append(es, Entry{Ref: refLibrary + t.Path, Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, State: StateLibrary, Track: &t})
+	}
+	return List{ID: AlbumKey(id), Name: a.Name, Tracks: len(es)}, es, nil
 }
 
 func (s *Service) playlist(ctx context.Context, id string) (List, []Entry, error) {
@@ -728,15 +795,41 @@ func (s *Service) Put(ctx context.Context, id string, sg Song, on bool) (changed
 	if s.local() && !strings.Contains(id, "~") {
 		return false, ErrNoList
 	}
-	if sg.Track == 0 {
-		return false, ErrOnline
-	}
 	r, raw, err := s.listOn(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	t, ok := s.copyOn(r, sg.Track)
+	trackID := sg.Track
+	var onlineItem store.ListItem
+	if trackID == 0 {
+		it, ierr := s.item(ctx, sg)
+		if ierr != nil {
+			return false, ierr
+		}
+		onlineItem = it
+		if strings.TrimSpace(it.Title) != "" {
+			if found, ok := s.Lib.Locate(it.Title, it.Artist); ok {
+				trackID = found.ID
+			}
+		}
+	}
+	if trackID == 0 {
+		if on && s.Acquire != nil && s.Acquire.CanAutoPlaylist(ctx) {
+			canonicalID := r.Kind() + "~" + raw
+			if qerr := s.Acquire.EnqueueForLists(ctx, sg.Key, onlineItem.Title, onlineItem.Artist, onlineItem.Album, nil, []string{canonicalID}); qerr == nil {
+				return false, ErrQueued
+			}
+		}
+		return false, ErrOnline
+	}
+	t, ok := s.copyOn(r, trackID)
 	if !ok {
+		if sg.Track == 0 && on && s.Acquire != nil && s.Acquire.CanAutoPlaylist(ctx) {
+			canonicalID := r.Kind() + "~" + raw
+			if qerr := s.Acquire.EnqueueForLists(ctx, sg.Key, onlineItem.Title, onlineItem.Artist, onlineItem.Album, nil, []string{canonicalID}); qerr == nil {
+				return false, ErrQueued
+			}
+		}
 		return false, fmt.Errorf("%s里没有这首歌，进不了那边的歌单", r.Name())
 	}
 	return r.PutInPlaylist(ctx, raw, t.GUID, on)

@@ -45,11 +45,11 @@ TrackFerry 住在你的 NAS 里。对小爱说一声，或者在手机上选一�
 
 你只管开口，或者点一下。
 
-## 全能力拓扑
+## 整体结构
 
-<img src="docs/images/topology.svg" alt="全能力拓扑：四种发号施令的方式，四处歌源（曲库服务器、音乐文件夹、榜单与歌单、在线找歌），五类出声设备，都经过 NAS 上的 TrackFerry" width="100%">
+<img src="docs/images/topology.svg" alt="整体结构：四种发号施令的方式，四处歌源（曲库服务器、音乐文件夹、榜单与歌单、在线找歌），五类出声设备，都经过 NAS 上的 TrackFerry" width="100%">
 
-三端各司其职：
+三端分工：
 
 - **服务端**：NAS 上一个 Docker 容器，是大脑。听小爱的对话、找歌、推流、记账，网页关了它照样干活。
 - **网页**：手机、平板、电脑打开就能用，装到主屏就是一个应用。遥控所有喇叭，也能自己出声。
@@ -57,11 +57,11 @@ TrackFerry 住在你的 NAS 里。对小爱说一声，或者在手机上选一�
 
 ## 一句话，三秒钟
 
-<img src="docs/images/desk-flow.webp" alt="流转：一句“放一首成都”经过曲库、四个在线源，最终在客厅音箱出声" width="100%">
+<img src="docs/images/desk-flow.webp" alt="流转：一句“放一首成都”经过曲库、四个在线音源，最终在客厅音箱出声" width="100%">
 
 对客厅的小爱说“放一首成都”。
 
-曲库里没有。四家在线源同时问，网易云先给出完整版。TrackFerry 先让小爱安静，再把歌推给音箱，等音箱真的取了流、报了在播，最后把音量还回去。图里这一次，从听到点歌到音箱出声用了 3.1 秒。
+曲库里没有。四家在线音源同时问，网易云先给出完整版。TrackFerry 先让小爱安静，再把歌推给音箱，等音箱真的取了流、报了在播，最后把音量还回去。图里这一次，从听到点歌到音箱出声用了 3.1 秒。
 
 这一路经过了谁、为什么选这首、每一步花了多久，都画在“流转”页上，事后还能回放。小爱嘴快想抢在前奏前面说“好的”？有三种压法，按音箱选。
 
@@ -127,9 +127,9 @@ TrackFerry 住在你的 NAS 里。对小爱说一声，或者在手机上选一�
 </p>
 
 - **此刻**：歌词跟着唱，切歌、拖进度、调音量、换播放方式、收藏、加歌单、换一只喇叭，都在一屏里
-- **搜索**：曲库和在线源一起搜，在线结果也按歌手、专辑分好组，点一下就放，也能排到下一首
+- **搜索**：曲库和在线音源一起搜，在线结果也按歌手、专辑分好组，点一下就放，也能排到下一首
 - **曲库**：几家曲库合成一份，收藏、歌单、专辑、歌手、随手翻到的，每一处都能整张、整单连播；网易云歌单也在“歌单”里
-- **榜单**：四家平台的榜单，曲库有的会标出来，每首写明是曲库有、在线能放还是按歌名找
+- **榜单**：四家平台的榜单，曲库有的会标出来，每首写明是曲库有、平台有还是按歌名找
 - **音箱**：每台的模式、音量、队列和压住小爱的方式，一眼看完
 - **电视和投放**：配对电视，开关 DLNA 和 Chromecast；也能用浏览器自带的 AirPlay 或 Cast 把这台手机的声音送出去
 - **整页跟着封面变色**，底栏是会折射的液态玻璃。好看不算功能，但确实好看
@@ -232,7 +232,7 @@ iPhone 用 Safari 打开，分享 → 添加到主屏幕。
 安卓还有另一个选择：装 [android-app](android-app/README.md) 那个 APK——独立的应用、没有地址栏，
 后台播放靠前台服务保活，比浏览器更稳。两种方式的取舍见[装到手机或电脑桌面](docs/usage.md#装到手机或电脑桌面)。
 
-家里每个人用同一个管理密码登录。每台设备会自动起个名字，在“更多 → 这台设备”里改成“客厅 iPad”这样好认的，往音箱送歌时会写上是谁点的。见[家里多人一起用](docs/usage.md#家里多人一起用)。
+家里每个人用同一个管理密码登录。每台设备会自动起个名字，在「设置 → 设备与安全 → 这台设备」里改成“客厅 iPad”这样好认的，往音箱送歌时会写上是谁点的。见[家里多人一起用](docs/usage.md#家里多人一起用)。
 
 **7. 电视和投放（可选）**
 
@@ -265,11 +265,9 @@ docker compose pull && docker compose up -d
 
 在应用中心里更新，和别的应用一样：有新版时应用中心会提示，点更新即可。
 
-这种装法**照样会检查新版本**：“设置 → 关于”里会告诉你有没有新版，但不给安装按钮，
-而是让你去应用中心点更新——程序装在 `app/server/` 下，由应用中心管；
-让它自己换版本会出现“应用中心显示 1.14、实际在跑 1.15 残留二进制”的错位。
+不想等应用中心审核，就在「设置 → 关于」打开「抢先更新」，新版本一发布就能在页面里直接装；应用中心更新到同一版后自动换回去。
 
-- 升级走应用中心；
+- 升级走应用中心，或抢先更新；
 - 数据（管理密码、曲库索引、音箱设置、缓存）都保留，位置不变；
 - 缓存目录如果放在你自己授权的目录里，升级也不会动它。
 
@@ -317,7 +315,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 <img src="docs/images/community.webp" alt="掌控喇叭的神：QQ 交流群 126231567，WX 支持码" width="100%">
 
-想聊用法、交流折腾心得，扫左边进 QQ 交流群（群号 126231567）；觉得好用想请作者喝一杯，扫右边微信支持码，V50 随缘，音量随你。设置页“关于”里也有这两个码。
+想聊用法、交流折腾心得，扫左边进 QQ 交流群（群号 126231567），手机上也可以直接点 [一键加群](https://qm.qq.com/q/BiVvUNeUiA)；觉得好用想请作者喝一杯，扫右边微信支持码，V50 随缘，音量随你。设置页“关于”里也有这两个码。
 
 <div align="center">
 
@@ -331,6 +329,75 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 </a>
 
 </div>
+
+## 同路人
+
+TrackFerry 最早就是用了 [xiaomusic](https://github.com/hanxi/xiaomusic) 之后才想做的。现在 xiaomusic 停更了，作者 hanxi 转去做 Songloft，停更公告里还顺手推荐了 TrackFerry，感谢大佬抬一手 🙏
+
+TrackFerry 不合用的话，这两个也值得看看：
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<a href="https://github.com/songloft-org/songloft"><img src="https://raw.githubusercontent.com/songloft-org/songloft/main/docs/public/social-preview.png" alt="Songloft" width="100%"></a>
+<h3>🎵 Songloft</h3>
+<sub>xiaomusic 作者的新项目 · 插件化、无广告的音乐服务器</sub>
+<br><br>
+<a href="https://github.com/songloft-org/songloft"><img src="https://img.shields.io/github/stars/songloft-org/songloft?style=flat-square&logo=github&label=Stars&labelColor=142c38&color=8fd3d6" alt="Songloft 星标"></a>
+<a href="https://songloft.hanxi.cc/"><img src="https://img.shields.io/badge/%E6%96%87%E6%A1%A3-songloft.hanxi.cc-b7e4c7?style=flat-square&labelColor=142c38" alt="Songloft 文档"></a>
+</td>
+<td width="50%" align="center" valign="top">
+<a href="https://github.com/ziyang89/xiaoai-jukebox"><img src="https://raw.githubusercontent.com/ziyang89/xiaoai-jukebox/main/docs/screenshots/overview.png" alt="小爱点歌台" width="100%"></a>
+<h3>🎤 小爱点歌台</h3>
+<sub>XiaoAI Jukebox · 一只小爱，一屋子人一起点歌</sub>
+<br><br>
+<a href="https://github.com/ziyang89/xiaoai-jukebox"><img src="https://img.shields.io/github/stars/ziyang89/xiaoai-jukebox?style=flat-square&logo=github&label=Stars&labelColor=142c38&color=f8c27e" alt="小爱点歌台星标"></a>
+<img src="https://img.shields.io/badge/%E4%BE%9D%E8%B5%96-0-f2a98f?style=flat-square&labelColor=142c38" alt="零依赖">
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+- 📚 自己就是曲库，管本地音乐，也能放视频
+- 🧩 插件随便装，功能比我们多得多
+- 📱 安卓、iOS、Windows、macOS、鸿蒙都有原生客户端
+- 📺 还有 Kodi 插件，Xbox、Apple TV 上也能听
+- 🎒 手机上不用服务器也能直接放
+
+</td>
+<td valign="top">
+
+- 📲 手机扫码就能点，不用装 App
+- 🗳️ 切歌要投票过半，谁也别想一人霸屏
+- 👍 三个人点赞，这首就往前挪一位
+- ⏰ 到点自动停，队列留着明天接着听
+- 💬 带聊天室和点歌打榜，办公室里很热闹
+
+</td>
+</tr>
+</table>
+
+怎么选？
+
+| | ⛴️ TrackFerry | 🎵 Songloft | 🎤 小爱点歌台 |
+| --- | --- | --- | --- |
+| 主要管 | 家里的喇叭谁来放 | 一整套音乐服务器 | 一只音箱大家一起点 |
+| 歌从哪来 | 接现成的飞牛、Navidrome、Jellyfin、Emby、文件夹，没有再去网上找 | 自己管本地曲库，插件扩展 | 在线搜，播过的存到本地 |
+| 在哪用 | 网页 + Android TV | 全平台原生客户端 + Kodi | 网页，扫码就进 |
+| 适合 | 想让小爱、电视、功放乖乖听话 | 想要功能多、客户端全 | 办公室，或一家人抢一只音箱 |
+
+## 版权与使用说明
+
+TrackFerry 是面向个人与家庭的自托管本地音乐播放与管理工具，使用前请留意以下约定：
+
+- **不提供音频内容**：TrackFerry 不内置、不托管、不分发任何音频或受版权保护的资源。
+- **仅限合法自建与非商业自用**：仅用于管理个人合法获得的音乐文件、用户自行授权的账号，以及用户自行架设的标准 Subsonic / 媒体服务器（例如跨住处 NAS 之间的自建曲库同步）。缓存或同步到本地的文件仅限个人与家庭非商业自用，请勿公开传播或搭建对外公共服务。
+- **第三方服务与责任自担**：用户自行接入的第三方服务器、公开接口及音频、封面、歌词内容的版权均归词曲作者、唱片公司与原平台所有。使用相关功能请遵守所在国家/地区的法律法规，因不当使用引发的法律责任由使用者自行承担，项目作者与贡献者不承担相关责任。
+- **商标声明**：项目与文档中提及的品牌、平台与协议名称（如小米、小爱音箱、飞牛、Navidrome、Jellyfin、Emby、Subsonic、Home Assistant 等）均归各自权利人所有，仅用于兼容与互操作说明，与 TrackFerry 无关联、授权或背书关系。
+- **隐私与数据**：所有账号凭据、曲库索引与播放记录均保存在你自己的设备上，详见[隐私与安全](docs/security.md)。
+- **权利人反馈**：如版权或商标权利人认为本项目代码或文档存在不妥之处，请通过 [GitHub Issues](https://github.com/madrays/trackferry/issues) 联系，核实后会及时处理。
+
+请尊重知识产权，支持正版音乐。
 
 ## 致谢与许可
 

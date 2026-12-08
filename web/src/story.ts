@@ -1,6 +1,6 @@
 import type { Command, Layer, LayerName, Route, TakeoverRun } from './api';
 import { phaseText, type Flow } from './live';
-import { pushed, stopLabel } from './route';
+import { isServer, pushed, stopLabel } from './route';
 
 export type SourceName = LayerName;
 export interface Visit { name: SourceName; from: number; to: number | null; layer: Layer | null }
@@ -13,9 +13,26 @@ export interface Story {
 }
 
 const asked = (l?: Layer | null) => !!l && l.state !== 'skipped' && l.state !== 'disabled' && l.state !== 'open';
+const BUILTIN_ONLINE: readonly SourceName[] = ['kuwo', 'kugou', 'migu', 'netease'];
 
 /** Steps of the song itself, after it was put on. */
 export const after = new Set(['ended', 'paused', 'continued', 'talked', 'resume', 'stopped']);
+
+function orderedOnlineKeys(layers: Partial<Record<SourceName, Layer>>, routeLayers?: Layer[]): SourceName[] {
+  const seen = new Set<SourceName>();
+  const servers: SourceName[] = [];
+  const builtins: SourceName[] = [];
+  const push = (n: SourceName) => {
+    if (n === 'library' || n === 'xiaomi' || seen.has(n)) return;
+    seen.add(n);
+    if (isServer(n)) servers.push(n);
+    else builtins.push(n);
+  };
+  for (const l of routeLayers ?? []) push(l.name);
+  for (const k of Object.keys(layers) as SourceName[]) push(k);
+  for (const b of BUILTIN_ONLINE) push(b);
+  return [...servers, ...builtins];
+}
 
 function make(s: Omit<Story, 'landed' | 'failed' | 'end' | 'visits' | 'decided'> & { layers: Partial<Record<SourceName, Layer>>; decidedAt?: number }): Story {
   const { layers, decidedAt, ...rest } = s;
@@ -27,9 +44,11 @@ function make(s: Omit<Story, 'landed' | 'failed' | 'end' | 'visits' | 'decided'>
     visits.push({ name: 'library', from: at, to: busy(lib) ? null : at + Math.max(lib.ms, 1), layer: lib });
     at += lib.ms;
   }
-  for (const n of ['lx', 'kuwo', 'kugou', 'migu', 'netease'] as const) {
+  for (const n of orderedOnlineKeys(layers, s.route?.layers)) {
     const l = layers[n];
-    if (asked(l) || (l?.state === 'skipped' && l.ms > 0)) visits.push({ name: n, from: at, to: busy(l!) ? null : at + Math.max(l!.ms, 1), layer: l! });
+    if (asked(l) || (l?.state === 'skipped' && l.ms > 0)) {
+      visits.push({ name: n, from: at, to: busy(l!) ? null : at + Math.max(l!.ms, 1), layer: l! });
+    }
   }
   const steps = s.run?.steps ?? [];
   const runAt = s.run?.started_ms ?? 0;

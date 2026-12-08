@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { api, type Funding, type Partner } from '../api';
+import type { Partner } from '../api';
 import { hueOf, PartnerFace } from '../components/PartnerFace';
+import { useFunding } from '../components/useFunding';
 import fish from '../assets/brand/fish-mark.webp';
 import qrWX from '../assets/brand/qr-wx.webp';
+import { qqGroup } from '../copy';
 import type { Place } from '../nav';
 import './partners.css';
 
@@ -22,20 +24,22 @@ const tiers = [
   { at: 0, key: 'crew', name: '同舟' },
 ] as const;
 const tierOf = (amount: number) => tiers.find((t) => amount >= t.at)!;
-const FOUNDERS = 20; // the first ones aboard keep a mark of their own
+const FOUNDERS = 50; // the first ones aboard keep a mark of their own
 const STEP = 48; // cards drawn at a time, so a long list stays light
 
 interface Mate extends Partner { rank: number; boarded: number; tier: (typeof tiers)[number] }
 
 function useCount(to: number) {
   const [v, setV] = useState(0);
+  const at = useRef(0); // a new total counts on from the one shown, not from zero
   useEffect(() => {
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { setV(to); return; }
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { at.current = to; setV(to); return; }
     let raf = 0;
-    const start = performance.now();
+    const start = performance.now(), from = at.current;
     const step = (t: number) => {
       const k = Math.min(1, (t - start) / 1600);
-      setV(to * (1 - Math.pow(1 - k, 4)));
+      at.current = from + (to - from) * (1 - Math.pow(1 - k, 4));
+      setV(at.current);
       if (k < 1) raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
@@ -185,8 +189,7 @@ function Pass({ m, of, onClose }: { m: Mate; of: number; onClose: () => void }) 
 
 /** 同路人: everyone who tipped, given the room they deserve. */
 export function Partners({ navigate }: { navigate: (p: Place) => void }) {
-  const [f, setF] = useState<Funding | null>(null);
-  const [failed, setFailed] = useState(false);
+  const { f, failed } = useFunding();
   const [q, setQ] = useState('');
   const [by, setBy] = useState<'amount' | 'boarded'>('amount');
   const [shown, setShown] = useState(STEP);
@@ -194,7 +197,6 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
   const [join, setJoin] = useState(false);
   const joinRef = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLLIElement>(null);
-  useEffect(() => { api.funding().then(setF).catch(() => setFailed(true)); }, []);
 
   const mates = useMemo<Mate[]>(() => {
     const list = f?.partners ?? [];
@@ -227,8 +229,8 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
     <div className="pt">
       <div className="pt-sky" aria-hidden="true"><i /><i /><i /></div>
       <nav className="pt-top">
-        <button type="button" className="pt-back" onClick={back}>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>关于
+        <button type="button" className="pt-back glass" onClick={back}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>设置
         </button>
       </nav>
 
@@ -315,7 +317,7 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
             <ol className="pt-steps">
               <li><b>扫码赞赏</b><small>多少都是心意，V50 随缘。</small></li>
               <li><b>留一句话</b><small>想留在船上的名字和想说的话，写在赞赏留言里。</small></li>
-              <li><b>登船</b><small>记上之后，你会出现在这面墙上，还有一张自己的登船证。<br />想换头像、名字或补一句留言，加 QQ 群 <span className="num" style={{ userSelect: 'all' }}>126231567</span> 找作者就行。</small></li>
+              <li><b>登船</b><small>记上之后，你会出现在这面墙上，还有一张自己的登船证。<br />想换头像、名字或补一句留言，<a href={qqGroup} target="_blank" rel="noreferrer">一键加 QQ 群</a>（群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span>）找作者就行。</small></li>
             </ol>
           </div>
         </div></div>

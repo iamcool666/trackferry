@@ -1,22 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { after, type SourceName, type Story } from '../story';
-import { isServer, layerSays, ms, stepLabel, stopLabel } from '../route';
+import { isServer, layerSays, ms, originLabels, resolveOrigin, SERVERS_NAMED, sourceDisplayName, stepLabel, stopLabel } from '../route';
 import { length, secs } from '../copy';
 import { playingPicture } from '../stage/Stage';
 import { Cover } from './Cover';
 import { SourceIcon } from './SourceIcon';
 import { phaseText } from '../live';
 import { fishAtlas, Swimmer, type FishFrame } from './Fish';
-import type { LayerName } from '../api';
-
-/** A music server people added has no lane of its own: it holds their own music, so it runs along the library's. */
-const lane = <T extends LayerName>(n: T) => (isServer(n) ? 'library' : n) as Exclude<T, `subsonic-${string}`>;
+import type { Layer, LayerName } from '../api';
 
 type P = [number, number];
-type Node = 'ear' | 'mind' | SourceName | 'gate' | 'spk';
-const wide: Record<Node, P> = { ear: [.065, .5], mind: [.22, .5], library: [.42, .05], lx: [.42, .2], kuwo: [.42, .35], kugou: [.42, .5], migu: [.42, .65], netease: [.42, .8], xiaomi: [.42, .95], gate: [.74, .4], spk: [.92, .5] };
-const tall: Record<Node, P> = { ear: [.5, .045], mind: [.5, .235], library: [.07, .46], lx: [.2, .46], kuwo: [.33, .46], kugou: [.46, .46], migu: [.59, .46], netease: [.72, .46], xiaomi: [.86, .46], gate: [.46, .675], spk: [.5, .9] };
-const sources: SourceName[] = ['library', 'lx', 'kuwo', 'kugou', 'migu', 'netease', 'xiaomi'];
+type FixedNode = 'ear' | 'mind' | 'gate' | 'spk';
+type Node = FixedNode | SourceName;
+
+const BUILTINS: readonly SourceName[] = ['kuwo', 'kugou', 'migu', 'netease'];
 const GOLD = '244,201,93', PALE = '190,220,228', CORAL = '240,132,112', PEACH = '255,190,158';
 
 /** A line, sampled once: x, y and the sideways step there. Dust: where, which lane, how fast. */
@@ -39,16 +36,91 @@ const N = 96;
 const part = (t: number, from: number, to: number) => Math.max(0, Math.min(1, (t - from) / Math.max(1, to - from)));
 const smooth = (x: number) => x * x * (3 - 2 * x);
 
+/** 根据当前已启用的在线音源与本条流转实际问过的节点，动态生成河流中间列的音源航道。 */
+function buildLanes(story: Story | null, activeOnline?: LayerName[]): SourceName[] {
+  const activeSet = new Set<LayerName>(activeOnline ?? []);
+  const visitedSet = new Set<SourceName>(story?.visits.map((v) => v.name) ?? []);
+  const hitSource = story?.route?.decision !== 'native' ? story?.route?.source : undefined;
+  if (hitSource) visitedSet.add(hitSource);
+
+  const servers: SourceName[] = [];
+  const pushServer = (n: SourceName) => {
+    if (isServer(n) && !servers.includes(n)) servers.push(n);
+  };
+  for (const n of activeOnline ?? []) pushServer(n);
+  for (const v of story?.visits ?? []) pushServer(v.name);
+  for (const l of story?.route?.layers ?? []) {
+    if (isServer(l.name) && (l.state !== 'disabled' || activeSet.has(l.name))) pushServer(l.name);
+  }
+  if (hitSource) pushServer(hitSource);
+
+  const hasHub = servers.length > 0;
+  const builtins: SourceName[] = [];
+  for (const b of BUILTINS) {
+    if (!hasHub) {
+      // 未接入任何 Subsonic 服务器时，保留默认四条内置平台河道
+      if (!activeOnline || activeOnline.length === 0 || activeSet.has(b) || visitedSet.has(b)) {
+        builtins.push(b);
+      }
+    } else if (activeSet.has(b) || visitedSet.has(b)) {
+      // 已接入 Subsonic 服务器时，仅展示仍在启用或本次实际流经的内置平台，让画面舒展聚焦
+      builtins.push(b);
+    }
+  }
+  if (!hasHub && builtins.length === 0) builtins.push(...BUILTINS);
+
+  return ['library', 'lx', ...servers, ...builtins, 'xiaomi'];
+}
+
+/** 计算所有节点在宽屏（横向流转）与竖屏（纵向流转）下的归一化坐标。 */
+function buildLayout(lanes: SourceName[], upright: boolean): Record<string, P> {
+  const coords: Record<string, P> = upright
+    ? { ear: [.5, .045], mind: [.5, .235], gate: [.46, .675], spk: [.5, .9] }
+    : { ear: [.065, .5], mind: [.22, .5], gate: [.74, .4], spk: [.92, .5] };
+
+  const count = lanes.length;
+  // 航道越精简，上下留白越从容；航道较多时自动均匀铺满 [0.05, 0.95]
+  const margin = count <= 3 ? .18 : count === 4 ? .12 : count === 5 ? .08 : .05;
+  const span = 1 - margin * 2;
+  lanes.forEach((n, idx) => {
+    const pos = count <= 1 ? .5 : margin + (span * idx) / (count - 1);
+    coords[n] = upright ? [pos, .46] : [.42, pos];
+  });
+  return coords;
+}
+
+/** 提取一层候选曲目中出现过的去重来源分类标识（最多展示 4 个）。 */
+function candidateOrigins(layer?: Layer | null, hitOrigin?: string): string[] {
+  const out: string[] = [];
+  const push = (raw?: string) => {
+    const o = resolveOrigin(layer?.name, raw);
+    if (o && originLabels[o] && !out.includes(o)) out.push(o);
+  };
+  push(hitOrigin);
+  for (const c of layer?.candidates ?? []) push(c.origin);
+  return out.slice(0, 4);
+}
+
 /** The way a request takes, at time `now()`. Everything that happens on it follows recorded times. */
-export function River({ story, now, listening }: { story: Story | null; now: () => number; listening: string[] }) {
+export function River({ story, now, listening, activeSources }: { story: Story | null; now: () => number; listening: string[]; activeSources?: LayerName[] }) {
   const box = useRef<HTMLDivElement>(null);
   const cv = useRef<HTMLCanvasElement>(null);
   const top = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<P>([0, 0]);
+  const [, bumpNames] = useState(0);
+  useEffect(() => {
+    const onNamed = () => bumpNames((x) => x + 1);
+    addEventListener(SERVERS_NAMED, onNamed);
+    return () => removeEventListener(SERVERS_NAMED, onNamed);
+  }, []);
+
   const upright = size[0] < 720;
-  const at = upright ? tall : wide;
-  const ref = useRef({ story, now, ears: listening.length });
-  ref.current = { story, now, ears: listening.length };
+  const lanes = useMemo(() => buildLanes(story, activeSources), [story, activeSources]);
+  const lanesKey = lanes.join(',');
+  const at = useMemo(() => buildLayout(lanes, upright), [lanesKey, upright]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const ref = useRef({ story, now, ears: listening.length, lanes });
+  ref.current = { story, now, ears: listening.length, lanes };
 
   useLayoutEffect(() => {
     const o = new ResizeObserver(([e]) => setSize([e.contentRect.width, e.contentRect.height]));
@@ -62,16 +134,21 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
     const g = c?.getContext('2d'), k = o?.getContext('2d');
     if (!c || !o || !g || !k || !w) return;
     const dpr = Math.min(devicePixelRatio || 1, 2);
-    const low = Math.min(dpr, 1.5); // the water below needs fewer pixels than the fish
+    const low = Math.min(dpr, 1.5);
     c.width = w * low; c.height = h * low; o.width = w * dpr; o.height = h * dpr;
     g.scale(low, low); k.scale(dpr, dpr);
-    const xy = (n: Node): P => [at[n][0] * w, at[n][1] * h];
+
+    const laneSet = new Set<string>(lanes);
+    const xy = (n: Node): P => {
+      const p = at[n] ?? at.library;
+      return [p[0] * w, p[1] * h];
+    };
     // A line leaves a source after its name, not through it, and the ear after its wave.
     const from = (n: Node, b: Node): P => {
       const p = xy(n);
       if (n === 'ear') return upright ? [p[0], p[1] + 16] : [p[0] + 58, p[1]];
-      if (upright) return sources.includes(n as SourceName) ? [p[0], p[1] + 78] : p;
-      return sources.includes(n as SourceName) ? [p[0] + Math.min(190, (xy(b)[0] - p[0]) * .5), p[1]] : p;
+      if (upright) return laneSet.has(n) ? [p[0], p[1] + 78] : p;
+      return laneSet.has(n) ? [p[0] + Math.min(190, (xy(b)[0] - p[0]) * .5), p[1]] : p;
     };
     let seed = 11;
     const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -81,7 +158,6 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       for (let i = 0; i <= N; i++) {
         const f = i / N, q = along(pts, f), y = along(pts, f - .012), z = along(pts, f + .012);
         const dx = z[0] - y[0], dy = z[1] - y[1], d = Math.hypot(dx, dy) || 1;
-        // The current narrows where it begins and ends.
         const off = width * Math.sin(f * Math.PI) ** .6 / d;
         geo.set([q[0], q[1], -dy * off, dx * off], i * 4);
       }
@@ -89,19 +165,38 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       for (let i = 0; i < dust.length; i += 3) dust.set([rnd(), (rnd() + rnd() - 1) * 1.1, .6 + rnd() * .8], i);
       return { pts, geo, dust, width };
     };
-    const es = { hear: edge('ear', 'mind', 5), library: edge('mind', 'library', 7), lx: edge('mind', 'lx', 7), kuwo: edge('mind', 'kuwo', 7), kugou: edge('mind', 'kugou', 7), migu: edge('mind', 'migu', 7), netease: edge('mind', 'netease', 7), xiaomi: edge('mind', 'xiaomi', 7),
-      gl: edge('library', 'gate', 7), gw: edge('lx', 'gate', 7), gk: edge('kuwo', 'gate', 7), gg: edge('kugou', 'gate', 7), gm: edge('migu', 'gate', 7), gn: edge('netease', 'gate', 7), gx: edge('xiaomi', 'spk', 7, upright ? 0 : 26), out: edge('gate', 'spk', 10) };
-    type Name = keyof typeof es;
-    const names = Object.keys(es) as Name[];
+
+    const inKey = (src: SourceName) => `in:${src}`;
+    const outKey = (src: SourceName) => `out:${src}`;
+    const es: Record<string, Edge> = { hear: edge('ear', 'mind', 5) };
+    for (const src of lanes) {
+      es[inKey(src)] = edge('mind', src, 7);
+    }
+    for (const src of lanes) {
+      if (src === 'xiaomi') es[outKey('xiaomi')] = edge('xiaomi', 'spk', 7, upright ? 0 : 26);
+      else es[outKey(src)] = edge(src, 'gate', 7);
+    }
+    es.out = edge('gate', 'spk', 10);
+
+    const names = Object.keys(es);
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let raf = 0, last = 0, seen = true;
+
+    const resolveLane = (raw?: LayerName | null): SourceName => {
+      if (!raw) return 'library';
+      if (laneSet.has(raw)) return raw;
+      if (isServer(raw)) {
+        const firstSrv = lanes.find(isServer);
+        return firstSrv ?? 'library';
+      }
+      return 'library';
+    };
 
     const trace = (p: P[], f0: number, f1: number) => {
       g.beginPath();
       const n = Math.max(2, Math.ceil((f1 - f0) * 48));
       for (let i = 0; i <= n; i++) { const q = along(p, f0 + (f1 - f0) * i / n); if (i) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]); }
     };
-    // The beds never change: painted once.
     const beds = document.createElement('canvas');
     beds.width = c.width; beds.height = c.height;
     const bg = beds.getContext('2d')!;
@@ -112,20 +207,19 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       for (let i = 4; i < q.length; i += 4) bg.lineTo(q[i], q[i + 1]);
       bg.stroke();
     }
-    const dot = (e: Edge, f: number, lane: number, sec: number, start: boolean) => {
+    const dot = (e: Edge, f: number, laneOff: number, sec: number, start: boolean) => {
       const x = Math.max(0, Math.min(1, f)) * N, i = Math.min(N - 1, x | 0), u = x - i, p = i * 4, q = e.geo;
-      const s = lane + .3 * Math.sin(f * 9 + sec * .9 + lane * 4);
+      const s = laneOff + .3 * Math.sin(f * 9 + sec * .9 + laneOff * 4);
       const px = q[p] + (q[p + 4] - q[p]) * u + (q[p + 2] + (q[p + 6] - q[p + 2]) * u) * s;
       const py = q[p + 1] + (q[p + 5] - q[p + 1]) * u + (q[p + 3] + (q[p + 7] - q[p + 3]) * u) * s;
       if (start) g.moveTo(px, py); else g.lineTo(px, py);
     };
-    // How far the dust has come, carried on so that a change of pace never makes it jump.
-    const ran = Object.fromEntries(names.map((n) => [n, 0])) as Record<Name, number>;
-    const pace = Object.fromEntries(names.map((n) => [n, .03])) as Record<Name, number>;
-    const glow = Object.fromEntries(names.map((n) => [n, 0])) as Record<Name, number>;
+    const ran = Object.fromEntries(names.map((n) => [n, 0])) as Record<string, number>;
+    const pace = Object.fromEntries(names.map((n) => [n, .03])) as Record<string, number>;
+    const glow = Object.fromEntries(names.map((n) => [n, 0])) as Record<string, number>;
     let thin = 1, heavy = 0;
-    // Dust over still water is one path for all lines; only coloured water is drawn line by line.
-    const quiet = (sec: number, lit: Partial<Record<Name, Lit>>) => {
+
+    const quiet = (sec: number, lit: Record<string, Lit>) => {
       g.beginPath();
       for (const n of names) {
         const e = es[n], f = lit[n]?.f ?? 0;
@@ -137,7 +231,7 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       }
       g.lineWidth = 1; g.strokeStyle = 'rgba(190,220,228,.3)'; g.stroke();
     };
-    const current = (e: Edge, n: Name, l: Lit, sec: number) => {
+    const current = (e: Edge, n: string, l: Lit, sec: number) => {
       const power = glow[n];
       trace(e.pts, 0, l.f);
       g.lineWidth = e.width * 2.1; g.strokeStyle = `rgba(${l.rgb},${.09 * power})`; g.stroke();
@@ -152,7 +246,6 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       g.lineWidth = 1.6; g.strokeStyle = `rgba(${l.rgb},${.25 + .65 * power})`; g.stroke();
     };
 
-    // Rings on the water, where something was recorded.
     let rings: { p: P; at: number; rgb: string; r: number }[] = [];
     let fired = new Set<string>(), of = '', before = 0;
     const ring = (id: string, when: number | null, t: number, p: P, rgb: string, r: number) => {
@@ -164,7 +257,6 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       g.beginPath(); g.ellipse(p[0], p[1], r, r * .4, 0, 0, 7); g.lineWidth = width; g.strokeStyle = `rgba(${rgb},${a})`; g.stroke();
     };
 
-    // The fish, and what it carries.
     const fishSize = upright ? 86 : 118;
     const swim = new Swimmer();
     const fish = { p: [xy('mind')[0] - 60, xy('mind')[1]] as P, v: [0, 0] as P, face: 1, to: 1, tilt: 0, fast: false };
@@ -176,7 +268,6 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       if (!still && wall - last < 13) return;
       const gap = wall - last, dt = Math.min(.05, gap / 1000);
       last = wall;
-      // A machine that cannot keep up gets less dust, not fewer frames.
       if (gap < 200) heavy += gap > 24 ? 1 : heavy > 0 ? -.25 : 0;
       if (heavy > 40 && thin > .3) { thin *= .6; heavy = 0; }
       const { story: s, now: clock, ears } = ref.current;
@@ -187,8 +278,8 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       if (s?.key !== of || t < before - 60) { of = s?.key ?? ''; fired = new Set(); rings = []; }
       before = t;
 
-      const lit: Partial<Record<Name, Lit>> = {};
-      const put = (n: Name, f: number, rgb: string, power: number, flow: number) => { if (f > 0) lit[n] = { f, rgb, power, flow }; };
+      const lit: Record<string, Lit> = {};
+      const put = (n: string, f: number, rgb: string, power: number, flow: number) => { if (f > 0 && es[n]) lit[n] = { f, rgb, power, flow }; };
       const mind = xy('mind'), spk = xy('spk');
       let want: P = [mind[0] + Math.sin(sec * .45) * 6, mind[1] - 4 + Math.cos(sec * .62) * 5];
       let carry = false, resting: FishFrame = 'idle', hearing = false, sounding = false;
@@ -198,33 +289,36 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
         hearing = heard > 0 && heard < 1;
         if (!made) { put('hear', smooth(heard), GOLD, .8, hearing ? 1 : .15); ring('heard', s.seen, t, mind, GOLD, 70); }
 
-        const end = s.route && s.decided !== null && t >= s.decided ? (s.route.decision === 'native' ? 'xiaomi' : lane(s.route.source ?? 'library')) : null;
-        if (s.kind === 'push') { put('library', smooth(part(t, s.start, s.start + 300)), GOLD, 1, .3); }
+        const end = s.route && s.decided !== null && t >= s.decided ? (s.route.decision === 'native' ? 'xiaomi' : resolveLane(s.route.source)) : null;
+        if (s.kind === 'push') {
+          const pushTarget = resolveLane(s.route?.source);
+          put(inKey(pushTarget), smooth(part(t, s.start, s.start + 300)), GOLD, 1, .3);
+        }
         for (const visit of s.visits) {
           if (t < visit.from) continue;
-          const v = { ...visit, name: lane(visit.name) };
-          const asking = v.to === null || t < v.to;
-          const grow = smooth(part(t, v.from, v.from + Math.min(260, (v.to ?? t + 260) - v.from + 60)));
-          const state = v.layer?.state;
-          const fine = state === 'hit' || state === 'miss' || state === 'skipped' || state === 'ambiguous' || !!v.layer?.opinion;
-          const rgb = asking || end === v.name ? GOLD : fine ? PALE : CORAL;
-          put(v.name, grow, rgb, end === v.name ? 1 : asking ? .6 : .24, asking ? 1 : end === v.name ? .25 : 0);
-          ring(`asked ${v.name}`, v.to, t, xy(v.name), state === 'hit' ? GOLD : rgb, 46);
+          const vName = resolveLane(visit.name);
+          const asking = visit.to === null || t < visit.to;
+          const grow = smooth(part(t, visit.from, visit.from + Math.min(260, (visit.to ?? t + 260) - visit.from + 60)));
+          const state = visit.layer?.state;
+          const fine = state === 'hit' || state === 'miss' || state === 'skipped' || state === 'ambiguous' || !!visit.layer?.opinion;
+          const rgb = asking || end === vName ? GOLD : fine ? PALE : CORAL;
+          put(inKey(vName), grow, rgb, end === vName ? 1 : asking ? .6 : .24, asking ? 1 : end === vName ? .25 : 0);
+          ring(`asked ${vName}`, visit.to, t, xy(vName), state === 'hit' ? GOLD : rgb, 46);
         }
         if (heard === 1 && !end) want = [mind[0] + Math.sin(sec * 1.1) * 26, mind[1] - 4 + Math.sin(sec * 2.2) * 5];
         if (end === 'xiaomi') {
           const f = part(t, s.decided!, s.decided! + 420), f2 = part(t, s.decided! + 320, s.decided! + 1000);
-          put('xiaomi', smooth(f), PALE, .8, .3); put('gx', smooth(f2), PALE, .8, .3);
-          want = along(es.xiaomi.pts, smooth(f) * (upright ? .6 : .72));
+          put(inKey('xiaomi'), smooth(f), PALE, .8, .3); put(outKey('xiaomi'), smooth(f2), PALE, .8, .3);
+          want = along(es[inKey('xiaomi')].pts, smooth(f) * (upright ? .6 : .72));
           ring('native', s.decided! + 900, t, spk, PALE, 80);
         } else if (end) {
-          const e: Name = end === 'library' ? 'gl' : end === 'lx' ? 'gw' : end === 'kuwo' ? 'gk' : end === 'kugou' ? 'gg' : end === 'migu' ? 'gm' : 'gn';
+          const eIn = inKey(end), eOut = outKey(end);
           const f = part(t, s.decided!, s.decided! + 420);
           const goes = !s.route!.preview || !!s.run;
-          put(e, smooth(f) * (goes ? 1 : .5), GOLD, goes ? 1 : .3, goes ? .4 : 0);
+          put(eOut, smooth(f) * (goes ? 1 : .5), GOLD, goes ? 1 : .3, goes ? .4 : 0);
           ring('decided', s.decided, t, xy(end), GOLD, 90);
           const there = smooth(part(t, s.decided!, s.decided! + 380)), on = smooth(part(t, s.decided! + 420, s.decided! + 900));
-          want = on > 0 && goes ? along(es[e].pts, on * .8) : along(es[end].pts, there * .86);
+          want = on > 0 && goes && es[eOut] ? along(es[eOut].pts, on * .8) : along(es[eIn].pts, there * .86);
           carry = on > 0 && goes;
         }
         if (s.run) {
@@ -261,7 +355,6 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       quiet(sec, lit);
       for (const n of names) if (lit[n]) current(es[n], n, lit[n]!, sec);
 
-      // A pool under the fish's place.
       for (let i = 0; i < 2; i++) { const f = ((sec * .2 + i / 2) % 1); oval([mind[0], mind[1] + 22], 16 + f * 52, PALE, .3 * (1 - f)); }
       rings = rings.filter((x) => wall - x.at < 2600);
       for (const x of rings) for (const d of [0, .16, .32]) {
@@ -269,7 +362,6 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
         if (f > 0) oval(x.p, x.r * (1 - (1 - f) ** 2), x.rgb, .7 * (1 - f) ** 1.5, 1.8);
       }
 
-      // What the speakers hear.
       const ear = xy('ear');
       g.beginPath();
       for (let i = 0; i < 25; i++) {
@@ -281,7 +373,6 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       }
       g.lineWidth = 1.8; g.strokeStyle = hearing ? `rgba(${GOLD},1)` : ears ? 'rgba(226,240,240,.82)' : 'rgba(226,240,240,.3)'; g.stroke();
 
-      // Sound leaving the speaker. It stands still when nothing is heard.
       if (sounding) {
         g.beginPath();
         const r0 = upright ? 58 : 78;
@@ -294,8 +385,6 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
         g.lineWidth = 2; g.strokeStyle = `rgba(${GOLD},.85)`; g.stroke();
       }
 
-      // The fish follows, as a fish does.
-      // A damped spring: it gathers way and glides in, without overshooting.
       const room = fishSize * .55;
       want = [Math.max(room, Math.min(w - room, want[0])), Math.max(room, Math.min(h - room, want[1]))];
       if (still) { fish.p = [...want]; fish.v = [0, 0]; } else for (const a of [0, 1] as const) {
@@ -347,14 +436,18 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
     see.observe(box.current!);
     raf = requestAnimationFrame(draw);
     return () => { cancelAnimationFrame(raf); see.disconnect(); };
-  }, [size, upright]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [size, upright, lanesKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const t = now();
   const s = story;
-  const style = (n: Node) => ({ left: `${at[n][0] * 100}%`, top: `${at[n][1] * 100}%` });
+  const style = (n: Node) => {
+    const p = at[n] ?? at.library;
+    return { left: `${p[0] * 100}%`, top: `${p[1] * 100}%` };
+  };
   const heard = !!s && s.kind !== 'test' && s.kind !== 'push' && t >= s.seen;
   const decided = !!s?.route && s.decided !== null && t >= s.decided;
-  const end = decided ? (s!.route!.decision === 'native' ? 'xiaomi' : s!.route!.source ?? 'library') : null;
+  const rawEnd = decided ? (s!.route!.decision === 'native' ? 'xiaomi' : s!.route!.source ?? 'library') : null;
+  const end = rawEnd && !lanes.includes(rawEnd) && isServer(rawEnd) ? (lanes.find(isServer) ?? 'library') : rawEnd;
   const steps = (s?.run?.steps ?? []).filter((x) => s!.run!.started_ms + x.at_ms <= t && (s!.open || !after.has(x.step)));
   const landed = !!s?.landed && t >= s.landed;
   const song = end && end !== 'xiaomi' ? s!.route! : null;
@@ -377,19 +470,55 @@ export function River({ story, now, listening }: { story: Story | null; now: () 
       <div className={`rn rn-mind ${heard && !decided ? 'busy' : ''}`} style={style('mind')}>
         <span><b>{s?.kind === 'push' ? 'TrackFerry' : decided ? `${ms(s!.route!.ms)} 想好` : heard ? '在想' : 'TrackFerry'}</b></span>
       </div>
-      {sources.map((n) => {
+      {lanes.map((n) => {
         const v = s?.visits.find((x) => x.name === n);
         const began = !!v && t >= v.from;
         const over = began && v!.to !== null && t >= v!.to;
         const l = v?.layer;
         const skip = s?.route?.layers.find((x) => x.name === n);
-        const note = n === 'xiaomi' ? (end === 'xiaomi' ? s!.route!.reason || '由小爱处理' : '') : over ? layerSays(l!) : began ? (l && (l.state as string) === 'asking' && l.detail) || '正在问' : decided && skip && (skip.state === 'disabled' || skip.state === 'open') ? layerSays(skip) : '';
+        const isHit = end === n;
+        const srv = isServer(n);
+        const hitOrigin = isHit && srv ? resolveOrigin(n, song?.origin) : undefined;
+        const platforms = srv && (over || isHit) ? candidateOrigins(l ?? skip, hitOrigin) : [];
+        const primaryName = isHit && srv && hitOrigin ? sourceDisplayName(n, hitOrigin) : stopLabel[n];
+        const note = n === 'xiaomi'
+          ? (isHit ? s!.route!.reason || '由小爱处理' : '')
+          : over
+            ? (isHit && srv && hitOrigin ? `经 ${stopLabel[n]}${l?.detail ? ` · ${l.detail}` : ''}` : layerSays(l!))
+            : began
+              ? (l && (l.state as string) === 'asking' && l.detail) || '正在问'
+              : isHit && srv && hitOrigin
+                ? `经 ${stopLabel[n]}`
+                : decided && skip && (skip.state === 'disabled' || skip.state === 'open')
+                  ? layerSays(skip)
+                  : srv && !s
+                    ? '音乐服务器'
+                    : '';
         const bad = over && l && !l.opinion && !['hit', 'miss', 'skipped', 'ambiguous'].includes(l.state);
-        const cover = end === n && song ? song : null;
+        const hitSong = isHit && song ? song : null;
         return (
-          <div key={n} className={`rn rn-src ${end === n ? 'hit' : ''} ${began && !over ? 'busy' : ''} ${bad ? 'bad' : ''} ${over || end === n ? 'done' : ''} ${decided && end !== n ? 'away' : ''}`} style={style(n)}>
-            <i>{cover ? <Cover cover={cover.cover} title={cover.title ?? ''} artist={cover.artist} size={600} /> : <SourceIcon name={n} />}</i>
-            <span><b>{stopLabel[n]}{over && n !== 'xiaomi' && <small className="num">{ms(l!.ms)}</small>}</b>{note && <small>{note}</small>}</span>
+          <div key={n} className={`rn rn-src ${srv ? 'rn-hub' : ''} ${isHit ? 'hit' : ''} ${began && !over ? 'busy' : ''} ${bad ? 'bad' : ''} ${over || isHit ? 'done' : ''} ${decided && !isHit ? 'away' : ''}`} style={style(n)}>
+            <i>
+              {hitSong ? (
+                <>
+                  <Cover cover={hitSong.cover} title={hitSong.title ?? ''} artist={hitSong.artist} size={600} />
+                  {srv && <em className="rn-origin" title={hitOrigin ? `${originLabels[hitOrigin]}（经 ${stopLabel[n]}）` : stopLabel[n]}><SourceIcon name={n} origin={hitOrigin} /></em>}
+                </>
+              ) : (
+                <SourceIcon name={n} origin={platforms[0]} />
+              )}
+            </i>
+            <span>
+              <b>{primaryName}{over && n !== 'xiaomi' && <small className="num">{ms(l!.ms)}</small>}</b>
+              {note && <small>{note}</small>}
+              {platforms.length > (hitOrigin ? 1 : 0) && (
+                <em className="rn-platforms" aria-label={`找到 ${platforms.map((p) => originLabels[p]).join('、')}`}>
+                  {platforms.map((p) => (
+                    <u key={p} title={originLabels[p]}><SourceIcon name={p} /></u>
+                  ))}
+                </em>
+              )}
+            </span>
           </div>
         );
       })}

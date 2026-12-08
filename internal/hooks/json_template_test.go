@@ -31,6 +31,10 @@ func TestJSONTemplatePreservesTypesAndEscapesText(t *testing.T) {
 		len(parsed.Flags) != 2 || parsed.Flags[0] != true || parsed.Flags[1] != nil {
 		t.Fatalf("rendered = %s, %v", rendered, err)
 	}
+	missing, err := PreviewJSON(SongMissing, `{"title":"{{event}}","content":"{{message}}"}`)
+	if err != nil || !strings.Contains(missing, `"content": "有歌放不了：晴天 · 周杰伦\n音箱：客厅音箱\n原因：音箱没有拉取音频"`) {
+		t.Fatalf("message = %s, %v", missing, err)
+	}
 	for _, bad := range []string{
 		`{"total": }`, `{"title":"{{title}}"}`, `{"{{total}}":1}`, `{"total":"{{total"}`, `{} []`, strings.Repeat(" ", MaxJSONTemplateBytes+1),
 	} {

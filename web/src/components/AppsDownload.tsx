@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { api } from '../api';
 
 /**
@@ -6,9 +6,18 @@ import { api } from '../api';
  *
  * 链接按服务器自己的版本拼——发布时资产名里带版本号，所以不能写死 latest。
  * 拿不到版本、或者是自己编的 dev 版就不显示，免得点出 404。
+ * 平时收起，只露一行标题；展开与否记在本机，下次进来保持原样。
  */
+const foldKey = 'trackferry.apps-dl.open';
+
 export function AppsDownload({ className = '' }: { className?: string }) {
   const [version, setVersion] = useState('');
+  const [open, setOpen] = useState(() => localStorage.getItem(foldKey) === '1');
+  const listId = useId();
+  const toggle = () => setOpen((o) => {
+    try { localStorage.setItem(foldKey, o ? '0' : '1'); } catch { /* 存不下就只在这次生效 */ }
+    return !o;
+  });
 
   useEffect(() => {
     api.session().then((s) => setVersion(s.build?.version ?? '')).catch(() => {});
@@ -44,9 +53,14 @@ export function AppsDownload({ className = '' }: { className?: string }) {
   return (
     <section className={`apps-dl ${className}`}>
       <header>
-        <h3>下载应用</h3>
+        <button type="button" className="apps-dl-fold" aria-expanded={open} aria-controls={listId} onClick={toggle}>
+          <h3>下载应用</h3>
+          <small>手机 · 电视 · 飞牛</small>
+          <svg className="apps-dl-chev" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+        </button>
         <a className="apps-dl-all" href="https://github.com/madrays/trackferry/releases" target="_blank" rel="noreferrer"><b>v{version}</b>所有版本 ↗</a>
       </header>
+      {open && <div id={listId} className="apps-dl-body">
       <ul>
         {items.map((it) => (
           <li key={it.title}>
@@ -61,6 +75,7 @@ export function AppsDownload({ className = '' }: { className?: string }) {
         ))}
       </ul>
       <p className="apps-dl-foot">电视盒子拿不准就装 32 位，老盒子也能跑；文件都在 GitHub Releases。</p>
+      </div>}
     </section>
   );
 }

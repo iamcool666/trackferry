@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"trackferry/internal/online"
 	"trackferry/internal/takeover"
 )
 
@@ -15,6 +17,12 @@ type queued struct {
 	Artist     string `json:"artist"`
 	Cover      string `json:"cover,omitempty"`
 	DurationMS int64  `json:"duration_ms,omitempty"`
+	// 在线歌的来源：页面据此画平台图标和 Subsonic 服务器角标
+	Source string `json:"source,omitempty"`
+	Origin string `json:"origin,omitempty"`
+	Online string `json:"online,omitempty"`
+	// 预载情况：已备好、在准备、放不了，以及实际用的那一份
+	Prep *online.Prep `json:"prep,omitempty"`
 }
 
 func (s *Server) named(q queued) queued {
@@ -35,9 +43,16 @@ func (s *Server) queueSong(slot takeover.ListedSlot) queued {
 	if slot.ID >= 0 {
 		return s.named(q)
 	}
+	if _, _, named := online.ByName(item.Online); item.Online != "" && !named {
+		q.Source, _, _ = strings.Cut(item.Online, ":")
+		q.Online = item.Online
+	}
 	if item.Online != "" && s.Router != nil && s.Router.Online != nil {
+		if p := s.Router.Online.Prepared(item.Online, item.Title, item.Artist); p.State != "" || p.As != nil {
+			q.Prep = &p
+		}
 		if song, ok := s.Router.Online.Song(item.Online); ok {
-			q.Cover, q.DurationMS = song.Cover, song.DurationMS
+			q.Cover, q.DurationMS, q.Origin = song.Cover, song.DurationMS, song.Origin
 			if q.Title == "" {
 				q.Title = song.Title
 			}
@@ -117,8 +132,37 @@ func (s *Server) queueChange(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, takeover.ErrNoQueue), errors.Is(err, takeover.ErrMoved), errors.Is(err, takeover.ErrNoSong):
 		writeError(w, http.StatusConflict, "moved", err.Error())
 	case err != nil:
-		writeError(w, http.StatusBadGateway, "not_done", err.Error())
+		logErr("队列操作没做成", r.URL.Path, err)
+		writeError(w, http.StatusBadGateway, "not_done", "音箱没有回应，稍后再试")
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// onlinePrepared 说一批在线歌各自备好了没有、实际用哪一份：播放列表开着时隔几秒问一次。
+func (s *Server) onlinePrepared(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Songs []struct {
+			Key    string `json:"key"`
+			Title  string `json:"title"`
+			Artist string `json:"artist"`
+		} `json:"songs"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	out := map[string]online.Prep{}
+	if s.Router == nil || s.Router.Online == nil {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	for _, x := range req.Songs[:min(len(req.Songs), 40)] {
+		if x.Key == "" || len(x.Key) > 200 {
+			continue
+		}
+		if p := s.Router.Online.Prepared(x.Key, x.Title, x.Artist); p.State != "" || p.As != nil {
+			out[x.Key] = p
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

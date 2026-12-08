@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, setUnauthorizedHandler, type Account as AccountT, type Device, type Session, type SyncInfo } from './api';
 import { href, isLibraryCatalog, morph, readPlace, type Page, type Place } from './nav';
 import { Stage } from './stage/Stage';
@@ -58,6 +58,8 @@ function Inner() {
   const [fatal, setFatal] = useState<string | null>(null);
   const [data, setData] = useState<Data | null>(null);
   const [place, setPlace] = useState<Place | null>(readPlace());
+  const shown = useRef(place);
+  useEffect(() => { shown.current = place; }, [place]);
   const [, arrived] = useState(0);
   const [pairing, setPairing] = useState(false);
   useEffect(() => { if (place?.page === 'home' && place.id) lookAt(tvTarget(place.id)); }, [place]);
@@ -84,9 +86,12 @@ function Inner() {
     loadSession();
     const onPop = () => {
       const p = readPlace();
+      // A plain link (#/partners) arrives here too: another page starts at its top, as navigate's do.
+      const moved = (shown.current?.page ?? 'home') !== (p?.page ?? 'home');
+      const change = () => { setPlace(p); if (moved) scrollTo(0, 0); };
       ready(p?.page ?? 'home').then(() => {
-        if (isLibraryCatalog(p)) setPlace(p);
-        else morph(() => setPlace(p));
+        if (isLibraryCatalog(p)) change();
+        else morph(change);
       });
     };
     window.addEventListener('popstate', onPop);
@@ -171,7 +176,7 @@ function Inner() {
         <TVPresence place={place} navigate={navigate} pairing={pairing} setPairing={setPairing} />
         {place.page !== 'welcome' && (
           <>
-          {(['flow', 'say', 'speakers', 'account', 'tv'] as Page[]).includes(place.page) && <button type="button" className="crumb glass" onClick={() => navigate({ page: 'more' })}><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><path d="M8.5 1.5 2 8l6.5 6.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>更多</button>}
+          {(['flow', 'say', 'speakers', 'account', 'tv', 'partners'] as Page[]).includes(place.page) && <button type="button" className="crumb glass" onClick={() => navigate({ page: place.page === 'partners' ? 'account' : 'more' })}><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><path d="M8.5 1.5 2 8l6.5 6.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>{place.page === 'partners' ? '设置' : '更多'}</button>}
           <nav className="tabs" aria-label="主导航">
             {tabs.map((t) => (
               <a key={t.page} href={href(t)} aria-current={place.page === t.page ? 'page' : undefined} onClick={(e) => { e.preventDefault(); navigate({ page: t.page }); }}>

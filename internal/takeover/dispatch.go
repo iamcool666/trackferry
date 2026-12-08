@@ -225,7 +225,9 @@ func (d *Dispatcher) create(ctx context.Context, dev, name string, add bool) (st
 			d.mu.Unlock()
 			if !ok {
 				said += "，没听出要加哪首歌"
-			} else if _, err := d.PutPlaylist(ctx, p.ID, last.song(), true); err != nil {
+			} else if _, err := d.PutPlaylist(ctx, p.ID, last.song(), true); errors.Is(err, lists.ErrQueued) {
+				said += "，正在转存并加入歌单"
+			} else if err != nil {
 				return said + "：" + err.Error(), said + "，这首歌没能加入"
 			} else {
 				said += "，并把这首加进去了"
@@ -251,7 +253,9 @@ func resultDetails(results []lists.WriteTarget) string {
 	details := make([]string, 0, len(results))
 	for _, result := range results {
 		text := "已更新"
-		if !result.OK() {
+		if result.Status == "queued" && result.Message != "" {
+			text = result.Message
+		} else if !result.OK() {
 			text = result.Message
 		}
 		details = append(details, result.Name+"："+text)
@@ -700,8 +704,9 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 			d.Log.Info("歌单　无法在音箱定位，从单集开头播放", "歌单", rt.List)
 		}
 	}
-	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, StartAt: offset, Trace: tr, Answer: utf8.RuneCountInString(c.Answer), PlaybackEvent: d.playbackEvents(c.DeviceID, rt, rt.List),
-		Song: &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: rt.List, Online: onlineKey(rt)}}
+	// 和网页送歌一样记下是哪首：切换输出、电视跟随、接着放都要从这里读，语音点的歌缺了它就当成不是我们的。
+	song := &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: rt.List, Online: onlineKey(rt), Source: onlineSource(rt), Origin: rt.Origin, MP3: t.MP3}
+	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, StartAt: offset, Trace: tr, Answer: utf8.RuneCountInString(c.Answer), Song: song, PlaybackEvent: d.playbackEvents(c.DeviceID, rt, rt.List)}
 	if ids := rt.Queue(); len(ids) > 0 && d.Next != nil {
 		q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: ids, order: rt.Order(), playlistID: rt.PlaylistID, sessionMS: time.Now().UnixMilli()}
 		if rt.Ordered {

@@ -336,13 +336,21 @@ func (m *Manager) pollLoop(ctx context.Context, login *qrLogin) {
 	}
 }
 
+// linkFailed 是登录通过了、但换不到音箱服务令牌时给人看的话；原始错误已由 link 记进日志。
+func linkFailed(lead string, err error) string {
+	if KindOf(err) == KindNetwork {
+		return lead + "，但这台机器连不上小米音箱服务（api2.mina.mi.com），检查网络和 DNS 后再试"
+	}
+	return lead + "，但没连上小米音箱服务，稍后再试"
+}
+
 func (m *Manager) finishLogin(login *qrLogin, res PollResult) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	info, err := m.link(ctx, Session{UserID: res.UserID, CUserID: res.CUserID, PassToken: res.PassToken, DeviceID: login.code.DeviceID})
 	if err != nil {
 		m.setQR(login, func(st *QRStatus) {
-			st.State, st.Error, st.ErrorKind = QRFailed, "扫码成功，但换取音箱服务令牌失败："+err.Error(), KindOf(err)
+			st.State, st.Error, st.ErrorKind = QRFailed, linkFailed("扫码成功", err), KindOf(err)
 		})
 		return
 	}

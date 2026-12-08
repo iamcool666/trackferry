@@ -248,7 +248,7 @@ func (n *Netease) MyPlaylists(ctx context.Context) ([]NeteaseList, error) {
 		return nil, err
 	}
 	if me.Profile == nil {
-		return nil, errors.New("网易云的登录过期了，到“线上音源”里重新扫码")
+		return nil, errors.New("网易云的登录过期了，到「在线音源」里重新扫码")
 	}
 	uid := strconv.FormatInt(me.Profile.ID, 10)
 	var r struct {

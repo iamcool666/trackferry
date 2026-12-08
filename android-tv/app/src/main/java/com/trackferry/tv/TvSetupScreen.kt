@@ -16,11 +16,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,7 +77,7 @@ internal fun TvSetupScreen(onPaired: (TvLink) -> Unit, demo: () -> Unit, saved: 
         discover(context).collect { scan = it }
     }
     LaunchedEffect(sweep, attempt) { if (attempt == null) { delay(4_000); settled = true } }
-    LaunchedEffect(attempt != null, manual) { first.requestFocus() }
+    LaunchedEffect(attempt != null, manual) { withFrameNanos {}; runCatching { first.requestFocus() } }
     fun cancelAttempt() {
         val previous = attempt ?: return
         attempt = null
@@ -187,7 +187,7 @@ private fun ServerCard(target: Discovered, enabled: Boolean, modifier: Modifier,
                 androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.fish_mark), null, Modifier.size(40.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(target.title, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                FitText(target.title, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Text(listOfNotNull(target.address.host, target.version.takeIf { it.isNotBlank() }?.let { "TrackFerry $it" }).joinToString("  ·  "),
                     color = Muted, fontSize = 14.sp, maxLines = 1)
             }
@@ -212,19 +212,19 @@ private fun PairCode(attempt: PairAttempt, trouble: String, focus: Modifier, can
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(36.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("在手机上输入配对码", color = Ink, fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
+            Text("在网页上输入配对码", color = Ink, fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 attempt.code.forEachIndexed { i, digit ->
                     if (i == 3) Box(Modifier.width(14.dp))
                     KeyCap(digit)
                 }
             }
-            Text("打开 TrackFerry 网页或手机，进入「更多 → 电视」，输入这 6 位数字并批准。", color = Muted, fontSize = 16.sp)
+            Text("打开 TrackFerry 网页，进入「电视和投放」，输入这 6 位数字并批准。", color = Muted, fontSize = 16.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(attempt.server.name, color = Teal, fontSize = 15.sp)
                 Text(if (trouble.isNotBlank()) trouble else "等待批准…", color = if (trouble.isNotBlank()) Accent else Muted, fontSize = 14.sp)
             }
-            TvButton("换一台服务器", focus, onClick = cancel)
+            TvButton("取消配对", focus, onClick = cancel)
         }
         Countdown(left, 300)
     }

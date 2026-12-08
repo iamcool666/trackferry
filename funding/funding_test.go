@@ -115,6 +115,16 @@ func TestSelfComesFirst(t *testing.T) {
 	if v := k.Get(context.Background()); v.From != "self" || v.Raised != 68 {
 		t.Fatalf("a slower service still wins within the wait: %+v", v.Progress)
 	}
+	// 等后台预热头像收尾，避免和 TempDir 清理撞车
+	for range 20 {
+		k.avMu.Lock()
+		busy := k.warming
+		k.avMu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestSlowOrDeadSelfFallsToGitHub(t *testing.T) {
@@ -186,5 +196,29 @@ func TestParsePartnersRejectsBadLists(t *testing.T) {
 	}
 	if ps, err := ParsePartners([]byte(`{"items":[]}`)); err != nil || len(ps) != 0 {
 		t.Fatalf("an empty list is a list: %v", err)
+	}
+}
+
+func TestListSumGoesWithTheNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/self/progress.json": // read a moment before the latest tip
+			_, _ = w.Write([]byte(`{"raised": 200, "backers": 16, "updated": "2026-12-06", "goals": [{"at": 500, "title": "安卓"}]}`))
+		case "/self/partners":
+			_, _ = w.Write([]byte(`{"items":[{"id":1,"name":"a","amount":22390}],"total":22390,"backers":19,"updated":"2026-12-07T23:03:00+08:00"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	was, self := Places, Self
+	Places, Self = nil, srv.URL+"/self"
+	t.Cleanup(func() { Places, Self = was, self })
+	v := (&Keeper{Client: srv.Client(), Enabled: true}).Get(context.Background())
+	if v.From != "self" || v.Raised != 223.9 || v.Backers != 19 || v.Updated != "2026-12-07" || len(v.Partners) != 1 {
+		t.Fatalf("numbers and names disagree: %+v", v)
+	}
+	if _, sum, err := parseList([]byte(`{"items":[],"total":-5,"backers":2}`)); err != nil || sum != nil {
+		t.Fatalf("a bad sum must be left out, not used: %+v %v", sum, err)
 	}
 }

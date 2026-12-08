@@ -3,6 +3,7 @@ package subsonic
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,7 @@ type Server struct {
 	Keep          bool   `json:"keep,omitempty"`     // its songs heard are kept here, as the platforms' are
 	KeepMP3       bool   `json:"keep_mp3,omitempty"` // kept as MP3 rather than as the original file
 	CastMP3       bool   `json:"cast_mp3,omitempty"` // use the compatibility format for casting
+	Badge         string `json:"badge,omitempty"`    // 用户自选的角标图片（data URL）；空为服务器软件徽标
 }
 
 // View is a server as the pages see it: never the password.
@@ -59,10 +61,12 @@ type View struct {
 	Keep          bool   `json:"keep"`     // its songs heard are kept here, as the platforms' are
 	KeepMP3       bool   `json:"keep_mp3"` // kept as MP3 rather than as the original file
 	CastMP3       bool   `json:"cast_mp3"`
+	Badge         string `json:"badge,omitempty"`
 }
 
 func (s Server) view() View {
-	return View{ID: s.ID, Source: Prefix + s.ID, Name: s.Name, URL: s.URL, User: s.User, Type: s.Type, ServerVersion: s.ServerVersion, AddedMS: s.AddedMS, Password: s.Password != "", Keep: s.Keep, KeepMP3: s.KeepMP3, CastMP3: s.CastMP3}
+	brand := knownBrand(s.Type)
+	return View{ID: s.ID, Source: Prefix + s.ID, Name: s.Name, URL: s.URL, User: s.User, Type: brand, ServerVersion: s.ServerVersion, AddedMS: s.AddedMS, Password: s.Password != "", Keep: s.Keep, KeepMP3: s.KeepMP3, CastMP3: s.CastMP3, Badge: s.Badge}
 }
 
 // Draft is what the form sends. An empty password keeps what is kept: the password or the token.
@@ -135,9 +139,10 @@ type Manager struct {
 	path   string
 	online *online.Service
 
-	mu   sync.Mutex
-	list []Server
-	http *http.Client // shared by every server, made once: each its own would keep its own connections
+	mu         sync.Mutex
+	list       []Server
+	http       *http.Client // shared by every server, made once: each its own would keep its own connections
+	publicHTTP *http.Client // 抓取外链图片时使用的公网受限客户端（测试时可替换）
 }
 
 // Open reads the servers from path and adds each to svc.
@@ -153,8 +158,9 @@ func Open(path string, svc *online.Service) (*Manager, error) {
 	if err := json.Unmarshal(raw, &m.list); err != nil {
 		return m, err
 	}
-	for _, s := range m.list {
-		m.attach(s)
+	for i := range m.list {
+		m.list[i].Type = knownBrand(m.list[i].Type)
+		m.attach(m.list[i])
 	}
 	return m, nil
 }
@@ -199,7 +205,7 @@ func (m *Manager) attach(s Server) bool {
 		m.http = online.Client() // it reaches the server now, as it fetches the songs
 	}
 	c.http = m.http
-	m.online.Put(&Source{c: c, name: Prefix + s.ID, label: s.Name, brand: s.Type})
+	m.online.Put(&Source{c: c, name: Prefix + s.ID, label: s.Name, brand: knownBrand(s.Type), badge: s.Badge})
 	return true
 }
 
@@ -216,10 +222,12 @@ func (m *Manager) detach(s Server) {
 	forget(s)
 }
 
-// forget closes the way to s's address. attach again with the same ID keeps its switch.
+// forget closes the way to s's address and drops the answers it gave. attach again with the
+// same ID keeps its switch.
 func forget(s Server) {
 	if u, err := Base(s.URL); err == nil {
 		online.ForgetServer(online.HostPort(u))
+		answers.forget((&Client{base: u, user: s.User}).scope(), []string{""})
 	}
 }
 
@@ -286,6 +294,7 @@ func try(ctx context.Context, d Draft) Report {
 	case err != nil:
 		return fail(StepConnect, err, start)
 	}
+	info.Type = knownBrand(info.Type)
 	r.Info = &info
 	r.Steps = append(r.Steps, Step{Name: StepConnect, OK: true, Detail: describe(info), MS: took})
 	signin := "用令牌登录，密码不保存"
@@ -338,14 +347,31 @@ func describe(i Info) string {
 	return strings.Join(parts, " · ")
 }
 
-// typeName is how a server's kind is written.
-func typeName(t string) string {
-	known := map[string]string{"navidrome": "Navidrome", "gonic": "Gonic", "airsonic": "Airsonic", "airsonic-advanced": "Airsonic-Advanced",
-		"funkwhale": "Funkwhale", "lms": "LMS", "ampache": "Ampache", "subsonic": "Subsonic", "supysonic": "Supysonic", "nextcloud music": "Nextcloud Music"}
-	if n, ok := known[strings.ToLower(t)]; ok {
-		return n
+// knownBrands 仅保留标准已知的自建音乐库软件标识；其余未知实现统一视为通用 Subsonic 兼容服务。
+var knownBrands = map[string]string{
+	"navidrome":         "Navidrome",
+	"gonic":             "Gonic",
+	"airsonic":          "Airsonic",
+	"airsonic-advanced": "Airsonic-Advanced",
+	"funkwhale":         "Funkwhale",
+	"lms":               "LMS",
+	"ampache":           "Ampache",
+	"subsonic":          "Subsonic",
+	"supysonic":         "Supysonic",
+	"nextcloud music":   "Nextcloud Music",
+}
+
+func knownBrand(t string) string {
+	k := strings.ToLower(strings.TrimSpace(t))
+	if _, ok := knownBrands[k]; ok {
+		return k
 	}
-	return t
+	return ""
+}
+
+// typeName 返回已知服务器软件的标准展示名称。
+func typeName(t string) string {
+	return knownBrands[strings.ToLower(strings.TrimSpace(t))]
 }
 
 func defaultName(i Info, host string) string {
@@ -401,7 +427,7 @@ func (m *Manager) Save(ctx context.Context, id string, d Draft) (View, Report, e
 	if name == "" {
 		name = r.Name
 	}
-	s := Server{Name: name, URL: r.Base, User: d.User, Type: r.Info.Type, ServerVersion: r.Info.ServerVersion}
+	s := Server{Name: name, URL: r.Base, User: d.User, Type: knownBrand(r.Info.Type), ServerVersion: r.Info.ServerVersion}
 	switch {
 	case d.Password == "": // not typed again: what was kept still signs in
 		s.Password, s.Salt, s.Token = "", d.salt, d.token
@@ -422,7 +448,7 @@ func (m *Manager) Save(ctx context.Context, id string, d Draft) (View, Report, e
 		if !ok {
 			return View{}, r, ErrNoServer
 		}
-		s.ID, s.AddedMS, s.Keep, s.KeepMP3, s.CastMP3 = id, list[i].AddedMS, list[i].Keep, list[i].KeepMP3, list[i].CastMP3
+		s.ID, s.AddedMS, s.Keep, s.KeepMP3, s.CastMP3, s.Badge = id, list[i].AddedMS, list[i].Keep, list[i].KeepMP3, list[i].CastMP3, list[i].Badge
 		list[i] = s
 	}
 	if err := m.write(list); err != nil {
@@ -518,6 +544,225 @@ func (m *Manager) SetAudioPrefs(id string, keep, keepMP3, castMP3 *bool) (View, 
 			s.CastMP3 = *castMP3
 		}
 	})
+}
+
+// MaxBadge 是角标图片 data URL 的长度上限：前端缩成 96×96 后通常只有几 KB。
+const MaxBadge = 48 << 10
+
+// ErrBadBadge 表示角标不是可用的 PNG、JPEG、WebP 或 GIF 图片。
+var ErrBadBadge = errors.New("角标要是 48 KB 以内的 PNG、JPEG、WebP 或 GIF 图片")
+
+// SetBadge 换上用户自选的角标；badge 为空时恢复服务器软件徽标。
+func (m *Manager) SetBadge(id, badge string) (View, error) {
+	badge = strings.TrimSpace(badge)
+	if badge != "" && !validBadge(badge) {
+		return View{}, ErrBadBadge
+	}
+	v, err := m.change(id, func(s *Server) { s.Badge = badge })
+	if err == nil {
+		m.mu.Lock()
+		if i, ok := m.find(id); ok {
+			m.replace(m.list[i], m.list[i]) // 先放行再收回一次，放行计数不涨
+		}
+		m.mu.Unlock()
+	}
+	return v, err
+}
+
+func validBadge(b string) bool {
+	if len(b) > MaxBadge {
+		return false
+	}
+	for _, t := range []string{"image/png", "image/jpeg", "image/webp", "image/gif"} {
+		if rest, ok := strings.CutPrefix(b, "data:"+t+";base64,"); ok {
+			raw, err := base64.StdEncoding.DecodeString(rest)
+			// 声明的类型要和内容本身对得上，免得把别的东西当图片存下来
+			return err == nil && len(raw) > 0 && http.DetectContentType(raw) == t
+		}
+	}
+	return false
+}
+
+// ClientOf 根据音源标识（subsonic-<id>）构造对应的已认证 Subsonic 客户端，用于下载原文件、拉取歌曲详情与歌词。
+func (m *Manager) ClientOf(source string) (*Client, bool) {
+	id, ok := strings.CutPrefix(source, Prefix)
+	if !ok || id == "" {
+		return nil, false
+	}
+	m.mu.Lock()
+	i, found := m.find(id)
+	var sv Server
+	if found {
+		sv = m.list[i]
+	}
+	hc := m.http
+	m.mu.Unlock()
+	if !found {
+		return nil, false
+	}
+	c, err := client(sv)
+	if err != nil {
+		return nil, false
+	}
+	if hc == nil {
+		hc = online.Client()
+	}
+	c.http = hc
+	return c, true
+}
+
+// BrandOf 返回指定音源（subsonic-<id>）对应的已识别标准服务器软件标识；未知实现返回空字符串。
+func (m *Manager) BrandOf(source string) string {
+	if m == nil {
+		return ""
+	}
+	id, ok := strings.CutPrefix(source, Prefix)
+	if !ok || id == "" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if i, found := m.find(id); found {
+		return knownBrand(m.list[i].Type)
+	}
+	return ""
+}
+
+// ResolveIDOrigin 按对应服务器的协议身份边界，对条目 ID 执行防腐层来源解析。
+func (m *Manager) ResolveIDOrigin(source, songID string) string {
+	return ResolveIDOrigin(m.BrandOf(source), songID)
+}
+
+// EnabledSources 返回当前所有已启用 Subsonic 服务器的音源名称（按优先级顺序）。
+func (m *Manager) EnabledSources() []string {
+	if m == nil || m.online == nil {
+		return nil
+	}
+	var out []string
+	for _, s := range m.online.Order() {
+		if strings.HasPrefix(s, Prefix) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// QuickHit 表示设置页对单台 Subsonic 服务器执行在线试搜时返回的单条曲目摘要。
+type QuickHit struct {
+	Key        string `json:"key"`
+	ID         string `json:"id"`
+	Source     string `json:"source"`
+	Origin     string `json:"origin,omitempty"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist"`
+	Album      string `json:"album,omitempty"`
+	Cover      string `json:"cover,omitempty"`
+	Note       string `json:"note,omitempty"`
+	Format     string `json:"format,omitempty"`
+	Kbps       int    `json:"kbps,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+}
+
+// QuickSearch 直接向指定 ID 的已保存 Subsonic 服务器发起实时检索，不受全局启用开关限制，用于设置页验证音源与平台识别。
+func (m *Manager) QuickSearch(ctx context.Context, id, query string, limit int) ([]QuickHit, int64, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []QuickHit{}, 0, nil
+	}
+	m.mu.Lock()
+	i, found := m.find(id)
+	var sv Server
+	if found {
+		sv = m.list[i]
+	}
+	hc := m.http
+	m.mu.Unlock()
+	if !found {
+		return nil, 0, ErrNoServer
+	}
+	c, err := client(sv)
+	if err != nil {
+		return nil, 0, err
+	}
+	if hc == nil {
+		hc = online.Client()
+	}
+	c.http = hc
+
+	if limit <= 0 || limit > 20 {
+		limit = 8
+	}
+	start := time.Now()
+	sctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	songs, err := c.Search(sctx, query, limit, 0)
+	took := time.Since(start).Milliseconds()
+	if err != nil {
+		return nil, took, err
+	}
+	brand := knownBrand(sv.Type)
+	srcName := Prefix + sv.ID
+	out := make([]QuickHit, 0, len(songs))
+	for _, x := range songs {
+		if x.ID == "" || strings.TrimSpace(x.Title) == "" || x.IsDir || x.IsLocal {
+			continue
+		}
+		art := x.CoverArt
+		if art == "" {
+			art = x.AlbumID
+		}
+		out = append(out, QuickHit{
+			Key:        srcName + ":" + x.ID,
+			ID:         x.ID,
+			Source:     srcName,
+			Origin:     ResolveSongOrigin(brand, x),
+			Title:      strings.TrimSpace(x.Title),
+			Artist:     cleanArtist(x.Artist, x.DisplayArtist, x.Artists),
+			Album:      cleanAlbum(x.Album),
+			Cover:      coverID(sv.ID, art),
+			Note:       note(x),
+			Format:     format(x),
+			Kbps:       x.BitRate,
+			DurationMS: Seconds(x.Duration).Milliseconds(),
+		})
+	}
+	return out, took, nil
+}
+
+// OpenOriginal 为入库下载打开最高规格原始音频流：优先尝试标准 download 端点，被拒时回退到无上限 raw stream。
+func (m *Manager) OpenOriginal(ctx context.Context, source, songID string) (Song, *http.Response, error) {
+	return m.OpenStream(ctx, source, songID, true)
+}
+
+// OpenStream 按音质偏好打开 Subsonic 音频流：preferLossless 为真时优先请求无损原文件，否则优先请求 320k MP3 流。
+func (m *Manager) OpenStream(ctx context.Context, source, songID string, preferLossless bool) (Song, *http.Response, error) {
+	c, ok := m.ClientOf(source)
+	if !ok {
+		return Song{}, nil, ErrNoServer
+	}
+	sg, _ := c.Song(ctx, songID)
+	if sg.ID == "" {
+		sg.ID = songID
+	}
+	addrs := []string{c.Download(songID), c.Original(songID), c.Stream(songID, 320)}
+	if !preferLossless {
+		addrs = []string{c.Stream(songID, 320), c.Original(songID), c.Download(songID)}
+	}
+	for _, addr := range addrs {
+		resp, err := c.Get(ctx, addr, "")
+		if err != nil {
+			if ctx.Err() != nil {
+				return sg, nil, err
+			}
+			continue
+		}
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		if resp.StatusCode == http.StatusOK && !strings.Contains(ct, "json") && !strings.Contains(ct, "xml") && !strings.HasPrefix(ct, "text/") {
+			return sg, resp, nil
+		}
+		resp.Body.Close()
+	}
+	return sg, nil, ErrNotFound
 }
 
 // SetKeepMP3 chooses how a server's songs are kept: as MP3, or as the original file. Songs kept

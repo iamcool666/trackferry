@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"trackferry/internal/library"
+	"trackferry/internal/lists"
 	"trackferry/internal/observe"
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
@@ -36,11 +37,11 @@ func (s *Server) target(w http.ResponseWriter, r *http.Request) (store.Device, b
 		return d, false
 	}
 	if !d.InAccount || d.Mode == store.ModeOff {
-		writeError(w, http.StatusConflict, "device_off", "这台音箱没有接入。先在音箱页把它设为「观察」")
+		writeError(w, http.StatusConflict, "device_off", "这台音箱没有接入。先在音箱页把它设为「观察」或「接管」")
 		return d, false
 	}
 	if err := s.Stream.Ready(); err != nil {
-		writeError(w, http.StatusConflict, "no_public_url", "音箱不知道从哪里取音频：请在 config.yaml 里设置 public_base_url（音箱能访问到的 NAS 地址，例如 http://192.168.1.10:18561）后重启")
+		writeError(w, http.StatusConflict, "no_public_url", "音箱不知道从哪里取歌：在「设置 → 小爱音箱 → 取歌地址」里填上音箱能访问到的地址")
 		return d, false
 	}
 	return d, true
@@ -309,7 +310,8 @@ func (s *Server) collectTracks(w http.ResponseWriter, r *http.Request, source, i
 		}
 	case "album":
 		a, ts := s.Library.AlbumTracks(id)
-		if order == "title" { // as the album's page shows it
+		// as the album's page shows it: its own sort, or the one kept with the album's listening rules
+		if order == "title" || s.Lists != nil && s.Lists.PlaylistListening(r.Context(), lists.AlbumKey(id)).ByTitle {
 			library.ByTitle(ts)
 		}
 		list = "专辑“" + a.Name + "”"

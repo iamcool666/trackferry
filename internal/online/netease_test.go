@@ -225,4 +225,9 @@ func TestPlaylistLinkFollowsTheAppsShortLink(t *testing.T) {
 	if !shortLink.MatchString(srv.URL+"/bmvH7S9M") || !was.MatchString("https://163cn.tv/bmvH7S9M") {
 		t.Fatal("short link pattern")
 	}
+	for _, h := range []string{"163cn.tv", "163.cn"} {
+		if !allowedHost(h) {
+			t.Fatalf("the platform client refuses %s, where share links point", h)
+		}
+	}
 }

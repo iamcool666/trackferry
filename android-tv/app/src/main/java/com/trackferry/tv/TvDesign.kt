@@ -42,7 +42,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,8 +66,7 @@ internal fun TrackTitle(title: String, current: Boolean, playing: Boolean, size:
     val state = if (current) Modifier.semantics { stateDescription = if (playing) "正在播放" else "当前曲目" } else Modifier
     Row(state, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (current && playing) TrackSoundBars()
-        Text(title, color = if (current) CurrentTrackInk else Ink, fontSize = size, fontWeight = weight,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FitText(title, color = if (current) CurrentTrackInk else Ink, fontSize = size, fontWeight = weight)
     }
 }
 
@@ -235,12 +233,12 @@ internal fun FerryCover(seed: String, bitmap: Bitmap?, modifier: Modifier = Modi
 }
 
 @Composable
-internal fun FerryTile(modifier: Modifier = Modifier, onClick: () -> Unit, enabled: Boolean = true, content: @Composable () -> Unit) {
+internal fun FerryTile(modifier: Modifier = Modifier, onClick: () -> Unit, enabled: Boolean = true, onLongClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
     var focus by remember { mutableStateOf(false) }
     val outline by animateColorAsState(if (focus) Accent else Color.White.copy(alpha = .12f), tween(160), label = "focus outline")
     val shape = RoundedCornerShape(13.dp)
     Surface(
-        onClick = onClick, enabled = enabled,
+        onClick = onClick, onLongClick = onLongClick, enabled = enabled,
         modifier = modifier.onFocusChanged { focus = it.isFocused }
             .border(2.dp, outline, shape),
         shape = ClickableSurfaceDefaults.shape(shape),

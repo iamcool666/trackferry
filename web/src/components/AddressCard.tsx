@@ -154,5 +154,5 @@ function Verdict({ c }: { c: PublicURLCheck }) {
   if (c.ok) return <>通了：用这个地址能拿到这台 TrackFerry 的音频（{c.ms} 毫秒）。</>;
   if (c.why === 'status') return <>网页那边有应答，但取歌路径 <code>/stream/</code> 返回 {c.status}。多半是反向代理只转了网页，把 <code>/stream/</code> 也转过来。</>;
   if (c.why === 'other') return <>这个地址有东西应答，但不是这台 TrackFerry。看看 IP 和端口是不是填成了别的服务。</>;
-  return <>从 NAS 连不上这个地址。局域网地址多半是 IP 或端口写错了；公网地址也可能是路由器不让内网绕回来，那种情况音箱在外面是能连上的。</>;
+  return <>NAS 连不上这个地址，检查 IP 和端口。公网地址可能只是路由器不支持内网回环。</>;
 }

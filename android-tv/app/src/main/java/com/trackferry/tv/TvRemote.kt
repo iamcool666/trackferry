@@ -24,13 +24,21 @@ import java.util.UUID
 
 internal const val MAX_QUEUE = 20_000
 private fun String.refKey() = toLongOrNull()?.let { JSONObject().put("id", it) } ?: JSONObject().put("online", this)
-internal val MediaItem.identity: String? get() = mediaId.takeIf { it.startsWith("nas/") }?.split('/')?.getOrNull(1)
+internal val MediaItem.identity: String? get() = mediaRef(mediaId)
+/** 媒体编号「nas/曲目或在线 key/随机串」里的那首歌；按歌名记下的 key 里可能带斜杠，所以从两头切。 */
+internal fun mediaRef(mediaId: String?): String? = mediaId?.takeIf { it.startsWith("nas/") }?.removePrefix("nas/")?.substringBeforeLast('/')?.takeIf { it.isNotEmpty() }
 
 internal fun NasTrack.mediaItem(withUri: Boolean): MediaItem {
     val key = online.ifBlank { id.toString() }
     val media = MediaItem.Builder().setMediaId("nas/$key/${UUID.randomUUID()}")
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
-            .setExtras(Bundle().apply { putString("cover", cover) }).build())
+            .setExtras(Bundle().apply {
+                putString("cover", cover)
+                // 播放页照这些显示来源、收藏在线歌和转存到曲库
+                if (source.isNotBlank()) putString("source", source)
+                if (origin.isNotBlank()) putString("origin", origin)
+                if (byName) putBoolean("by_name", true)
+            }).build())
     if (withUri) media.setUri(mediaUri(key, title, artist))
     return media.build()
 }
@@ -291,7 +299,7 @@ internal class TvRemote(
     private fun checkPending() {
         val active = pending ?: return
         val phase = player.playbackState
-        if (player.playerError != null) { cancelPending(); reply(active.id,false,"电视取流失败"); return }
+        if (player.playerError != null) { cancelPending(); reply(active.id,false,"电视没能加载这首歌"); return }
         if (player.currentMediaItem?.mediaId != active.entry) { reply(active.id,false,"电视已切到另一首歌"); return }
         val timedOut = SystemClock.elapsedRealtime() >= active.until
         val done = when (active.action) {
@@ -342,9 +350,9 @@ internal class TvRemote(
                     if (action == "insert" && player.currentMediaItem?.identity != null) {
                         val at = if (cmd.optString("queue_mode") == "next") player.currentMediaItemIndex+1 else player.mediaItemCount
                         if (player.mediaItemCount >= MAX_QUEUE) { reply(id,false,"播放队列已满"); return }
-                        player.addMediaItem(at,media.single()); reply(id,true); return
+                        player.addMediaItems(at, media.take(MAX_QUEUE - player.mediaItemCount)); reply(id,true); return
                     }
-                    val start = if (action == "insert") 0 else index
+                    val start = if (action == "insert") 0 else index.coerceIn(0, media.lastIndex)
                     player.setMediaItems(media,start,pos)
                     player.setMode(cmd.optString("mode").ifBlank { "loop" })
                     setContinuation(cmd.optBoolean("drift", false), cmd.optString("list"), cmd.optString("playlist_id"), cmd.optLong("session_ms"))

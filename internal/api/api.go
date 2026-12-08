@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"trackferry/internal/fill"
 	"trackferry/internal/netcover"
 
+	"trackferry/internal/acquire"
 	"trackferry/internal/aimode"
 	"trackferry/internal/auth"
 	"trackferry/internal/cache"
@@ -80,22 +82,30 @@ type Options struct {
 	// The two folders the converted copies may go to: in the data folder, and on the disk
 	// mounted for the cache ("" when there is none that can be written).
 	TranscodeData, TranscodeCache string
-	Space                         *space.Budget // the one limit every cache shares; nil: none
-	Router                        *routing.Router
-	Lists                         *lists.Service    // nil: no favourites or playlists
-	Subsonic                      *subsonic.Manager // the music servers people added, as online platforms
-	MediaServers                  []MediaServer     // Navidrome, Jellyfin, Emby: servers that can provide the library
-	Feiniu                        *feiniu.Manager   // nil: no 飞牛音乐 in this server
-	Netease                       *online.Netease   // nil: no 网易云 login
-	Hooks                         *hooks.Service    // nil: no event push
-	Comments                      *comments.Service // 网易云 hot comments; nil: none
-	Live                          *live.Hub         // nil: no live view
-	Home                          *home.Tracker     // nil: no endpoint for home automation
-	Update                        *update.Checker   // nil: never looks for a newer release
-	Funding                       *funding.Keeper   // 赞赏进度；nil: 关于页不显示
-	SetupLog                      func(code string) // prints the setup code where the owner finds it
-	Web                           http.Handler      // embedded UI; nil serves nothing at /
-	Log                           *slog.Logger
+	// PackageCache 是飞牛应用设置里选的缓存目录（和数据目录同一处时为空）。
+	PackageCache string
+	// SongsAt 是听过的歌在缓存目录、数据目录各放哪个文件夹（交给 cache.Move，空串是缓存自己的
+	// data/cache）；nil：没有缓存目录，只能放数据目录。
+	SongsAt map[string]string
+	// CacheDisk 是 Docker 挂给缓存的 /cache 那个文件夹，没挂时为空。
+	CacheDisk    string
+	Space        *space.Budget // the one limit every cache shares; nil: none
+	Router       *routing.Router
+	Lists        *lists.Service    // nil: no favourites or playlists
+	Subsonic     *subsonic.Manager // the music servers people added, as online platforms
+	Acquire      *acquire.Service  // Subsonic 转存与收藏歌单回写服务；nil 表示未配置
+	MediaServers []MediaServer     // Navidrome, Jellyfin, Emby: servers that can provide the library
+	Feiniu       *feiniu.Manager   // nil: no 飞牛音乐 in this server
+	Netease      *online.Netease   // nil: no 网易云 login
+	Hooks        *hooks.Service    // nil: no event push
+	Comments     *comments.Service // 网易云 hot comments; nil: none
+	Live         *live.Hub         // nil: no live view
+	Home         *home.Tracker     // nil: no endpoint for home automation
+	Update       *update.Checker   // nil: never looks for a newer release
+	Funding      *funding.Keeper   // 赞赏进度；nil: 关于页不显示
+	SetupLog     func(code string) // prints the setup code where the owner finds it
+	Web          http.Handler      // embedded UI; nil serves nothing at /
+	Log          *slog.Logger
 }
 
 // Server serves the HTTP API.
@@ -128,6 +138,9 @@ const (
 func New(o Options) *Server {
 	if o.Remote == nil && o.TV != nil {
 		o.Remote = o.TV.Remote
+	}
+	if o.Log != nil {
+		errLog.Store(o.Log)
 	}
 	return &Server{Options: o, started: time.Now(), limiter: auth.NewLimiter(), xmLimiter: auth.NewLimiter(), fnLimiter: auth.NewLimiter()}
 }
@@ -192,7 +205,7 @@ func (s *Server) Handler() http.Handler {
 			writeJSON(w, http.StatusOK, s.Funding.Get(ctx))
 		})
 		authed("GET /api/about/partners/avatar/{name}", func(w http.ResponseWriter, r *http.Request) {
-			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second) // 取到前页面先显示占位头像，这里慢慢等
 			defer cancel()
 			b, kind, err := s.Funding.Avatar(ctx, r.PathValue("name"))
 			if err != nil {
@@ -201,7 +214,7 @@ func (s *Server) Handler() http.Handler {
 			}
 			w.Header().Set("Content-Type", kind)
 			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Cache-Control", "private, max-age=604800, immutable") // the name carries a hash of the picture
+			w.Header().Set("Cache-Control", "private, max-age=31536000, immutable") // the name carries a hash of the picture
 			_, _ = w.Write(b)
 		})
 	}
@@ -380,6 +393,7 @@ func (s *Server) Handler() http.Handler {
 		authed("GET /api/charts", s.charts)
 		authed("GET /api/charts/{platform}", s.chartsOf)
 		authed("POST /api/charts/{platform}/{key}/save", s.chartSave)
+		authed("GET /api/sources", s.sourceList)
 		authed("PATCH /api/sources/{name}", s.sourceUpdate)
 		if s.Subsonic != nil {
 			authed("GET /api/sources/subsonic", s.subsonicList)
@@ -388,7 +402,16 @@ func (s *Server) Handler() http.Handler {
 			authed("PUT /api/sources/subsonic/{id}", s.subsonicSave)
 			authed("DELETE /api/sources/subsonic/{id}", s.subsonicDelete)
 			authed("PUT /api/sources/subsonic/{id}/keep", s.subsonicKeep)
+			authed("PUT /api/sources/subsonic/{id}/badge", s.subsonicBadge)
+			authed("GET /api/sources/subsonic/{id}/search", s.subsonicSearch)
 		}
+		authed("GET /api/acquire", s.acquireOverview)
+		authed("PUT /api/acquire/settings", s.acquireSettingsSave)
+		authed("POST /api/acquire/tasks", s.acquireEnqueue)
+		authed("POST /api/acquire/tasks/retry", s.acquireRetry)
+		authed("POST /api/acquire/scan", s.acquireScan)
+		authed("POST /api/acquire/missing", s.acquireMissing)
+		authed("DELETE /api/acquire/tasks", s.acquireClear)
 		if s.Comments != nil {
 			authed("GET /api/comments", s.songComments)
 			authed("GET /api/comments/settings", s.commentsSettings)
@@ -397,6 +420,7 @@ func (s *Server) Handler() http.Handler {
 		authed("PUT /api/sources/quality", s.qualityUpdate)
 		authed("PUT /api/library/fill", s.fillUpdate)
 		authed("GET /api/online/lyrics", s.onlineLyrics)
+		authed("POST /api/online/prepared", s.onlinePrepared)
 		authed("PUT /api/sources/order", s.sourceOrder)
 		authed("GET /api/lx", s.lxStatus)
 		authed("PUT /api/lx", s.lxSave)
@@ -412,6 +436,7 @@ func (s *Server) Handler() http.Handler {
 	authed("GET /api/storage", s.storage)
 	authed("DELETE /api/storage/{kind}", s.storageClear)
 	authed("PUT /api/storage/transcode", s.storageTranscode)
+	authed("PUT /api/storage/songs", s.storageSongs)
 	if s.Cache != nil {
 		authed("GET /api/cache", s.cacheStatus)
 		authed("PUT /api/cache", s.cacheLimit)
@@ -594,7 +619,7 @@ func clientKey(r *http.Request) string {
 func (s *Server) throttled(w http.ResponseWriter, r *http.Request) bool {
 	if ok, wait := s.limiter.Allow(clientKey(r), time.Now()); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		writeError(w, http.StatusTooManyRequests, "throttled", "尝试次数过多，请 "+wait.Round(time.Minute).String()+" 后再试")
+		writeError(w, http.StatusTooManyRequests, "throttled", fmt.Sprintf("试得太多了，%d 分钟后再试", max(1, int(wait.Round(time.Minute)/time.Minute))))
 		return true
 	}
 	return false
@@ -1014,13 +1039,28 @@ func readJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) b
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_json", "请求格式不对："+err.Error())
+		logErr("请求格式不对", r.URL.Path, err)
+		writeError(w, http.StatusBadRequest, "bad_json", "请求格式不对，刷新页面再试")
 		return false
 	}
 	return true
 }
 
+// errLog 记下接口里的原始错误；用户只看到一句能看懂的话。
+var errLog atomic.Pointer[slog.Logger]
+
+func logErr(msg, where string, err any) {
+	if l := errLog.Load(); l != nil {
+		l.Warn(msg, "位置", where, "细节", err)
+	}
+}
+
+// writeError 返回错误。服务端内部错误的原文只进日志，不直接给用户看。
 func writeError(w http.ResponseWriter, code int, kind, msg string) {
+	if kind == "internal" && code >= 500 {
+		logErr("内部错误", "", msg)
+		msg = "TrackFerry 出了点问题，再试一次；还不行就看看日志"
+	}
 	writeJSON(w, code, map[string]string{"error": kind, "message": msg})
 }
 

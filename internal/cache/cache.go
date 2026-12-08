@@ -71,6 +71,14 @@ type Status struct {
 	FreeBytes int64    `json:"free_bytes,omitempty"` // left on the folder's disk
 	DiskBytes int64    `json:"disk_bytes,omitempty"` // the whole disk
 	Last      *Outcome `json:"last,omitempty"`       // how the last song went, since the start
+	// By is what is kept from each source (netease, subsonic-<id>…): a server's own row says it.
+	By map[string]Tally `json:"by"`
+}
+
+// Tally is how many songs one source has kept, and their size.
+type Tally struct {
+	Songs int   `json:"songs"`
+	Bytes int64 `json:"bytes"`
 }
 
 // Outcome is how keeping one song went.
@@ -794,6 +802,32 @@ func (c *Cache) Items() []space.Item {
 	return out
 }
 
+// Move puts the audio in another folder: mount, or the data folder when mount is "". What was
+// kept is dropped, as a song kept again is fetched once more; the songs are kept anew as they
+// are heard.
+func (c *Cache) Move(mount string) error {
+	to := c.dir
+	if mount != "" {
+		to = mount
+	}
+	if err := os.MkdirAll(to, 0o700); err != nil {
+		return fmt.Errorf("%w：%v", ErrWrite, err)
+	}
+	f, err := os.CreateTemp(to, "*.part")
+	if err != nil {
+		return fmt.Errorf("%w：%v", ErrWrite, err)
+	}
+	f.Close()
+	os.Remove(f.Name())
+	c.Clear()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	os.Remove(c.index())
+	c.audio, c.fallback = to, ""
+	c.save()
+	return nil
+}
+
 // Clear drops every song.
 func (c *Cache) Clear() {
 	c.mu.Lock()
@@ -810,9 +844,13 @@ func (c *Cache) Clear() {
 func (c *Cache) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s := Status{Mounted: c.mounted(), Fallback: c.fallback, Folder: real(c.audio), Index: c.index(), On: c.on, Songs: len(c.songs), Last: c.last}
+	s := Status{Mounted: c.mounted(), Fallback: c.fallback, Folder: real(c.audio), Index: c.index(), On: c.on, Songs: len(c.songs), Last: c.last, By: map[string]Tally{}}
 	for _, e := range c.songs {
 		s.Bytes += e.Size
+		t := s.By[e.Song.Source]
+		t.Songs++
+		t.Bytes += e.Size
+		s.By[e.Song.Source] = t
 	}
 	s.FreeBytes, s.DiskBytes, _ = Space(c.audio)
 	return s

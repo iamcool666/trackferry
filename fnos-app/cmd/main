@@ -393,6 +393,23 @@ start() {
     # 能检查有没有新版本，但安装归应用中心：设 TRACKFERRY_PACKAGED，程序就不会去下载替换自己，
     # 除非用户在设置页打开了「抢先更新」。
     export TRACKFERRY_PACKAGED=1
+    # 缓存目录有两个来源：cache_dir 文件（装的时候、改设置的时候写进去的），
+    # 和飞牛这次启动传进来的 wizard_cache_dir。place_cache 两个都用，这里也一样 ——
+    # 只认文件的话，升级安装（upgrade_callback 不写这个文件）就会漏掉。
+    CACHE_ROOT=""
+    if [ -f "${CACHE_SETTING}" ]; then
+        CACHE_ROOT="$(norm_dir "$(cat "${CACHE_SETTING}" 2>/dev/null)")"
+    fi
+    [ -n "${CACHE_ROOT}" ] || CACHE_ROOT="$(norm_dir "${wizard_cache_dir:-}")"
+    [ -z "${CACHE_ROOT}" ] || [ ! -d "${CACHE_ROOT}" ] || export TRACKFERRY_CACHE_DIR="${CACHE_ROOT}"
+    # 落一行日志：以后有人问"为什么转存没有缓存目录"，看这行就知道卡在哪一步。
+    if [ -n "${TRACKFERRY_CACHE_DIR:-}" ]; then
+        log "缓存目录：${TRACKFERRY_CACHE_DIR}（转存会列出它）"
+    elif [ -z "${CACHE_ROOT}" ]; then
+        log "缓存目录：没设，转存只列数据目录"
+    else
+        log "缓存目录：${CACHE_ROOT} 不可用（不存在或没授权），转存只列数据目录"
+    fi
     FFMPEG_BIN="$(find_ffmpeg)"
     [ -z "${FFMPEG_BIN}" ] || export TRACKFERRY_FFMPEG="${FFMPEG_BIN}"
     export TRIM_PKGVAR TRIM_APPDEST

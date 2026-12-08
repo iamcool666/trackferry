@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, type CacheStatus, type FillStatus, type Quality, type SourceHealth } from '../api';
 import { clock } from '../copy';
-import { Pick } from './Pick';
 import { size } from './Storage';
 import { openSetting, Setting, WavesIcon, type Light } from './Setting';
 import { Netease } from './Netease';
@@ -49,7 +48,7 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
   const light: Light | null = !sources.length ? null : sources.some(down) ? 'warn' : on ? 'ok' : 'off';
   useEffect(() => { if (light) onLight(light); }, [light, onLight]);
   return (
-    <Setting id="sources" icon={<WavesIcon />} title="线上音源" says="曲库里没有的歌到这里找：开着的一起问，用排在前面、能完整听的那家（Subsonic 服务器排最前）" light={light ?? 'off'} state={sources.length ? on ? `启用 ${on} 个` : '都关着' : undefined}>
+    <Setting id="sources" icon={<WavesIcon />} title="在线音源" says="曲库没有的歌到这里找，排在前面的优先" light={light ?? 'off'} state={sources.length ? on ? `启用 ${on} 个` : '都关着' : undefined}>
       <ul className="sources">
         {sources.map((s, i) => {
           const all = s.ok + s.failed;
@@ -78,19 +77,26 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
       {fill && (
         <div className="kept">
           <div><b>补全封面和歌词</b><small>{fill.on
-            ? `曲库里没有封面的专辑、没有歌词的歌，到开着的平台上找同名同歌手、时长相近的那一首${fill.running ? `；正在找，还剩 ${fill.left.toLocaleString('zh-CN')} 张专辑，已补上 ${fill.found.toLocaleString('zh-CN')} 首的封面` : fill.missing ? `；还有 ${fill.missing.toLocaleString('zh-CN')} 首没有封面，每 6 小时再找一轮，找过没有的 30 天后再找` : '；曲库的歌都有封面了'}。歌词在播放时才找，找到就留着。平台一个一个问，每家每秒最多一两次，不会因此被封`
-            : '关着：没有封面的专辑显示占位图，没有歌词的歌不显示歌词'}</small></div>
-          <Pick label="补全封面和歌词" value={fill.on ? 'on' : 'off'} onPick={async (v) => {
-            try { setFill((await api.setFill(v === 'on')).fill); } catch (e) { setError((e as ApiError).message); }
-          }} choices={[{ value: 'on', label: '开' }, { value: 'off', label: '关' }]} />
+            ? `到开着的平台上找同一首的封面和歌词${fill.running ? `，正在找，还剩 ${fill.left.toLocaleString('zh-CN')} 张专辑` : fill.missing ? `，还有 ${fill.missing.toLocaleString('zh-CN')} 首没有封面` : '，曲库都有封面了'}`
+            : '关着：缺的封面显示占位图'}</small></div>
+          <label className="switch"><input type="checkbox" role="switch" checked={fill.on} aria-label="补全封面和歌词" onChange={async (e) => {
+            const on = e.target.checked;
+            try { setFill((await api.setFill(on)).fill); } catch (err) { setError((err as ApiError).message); }
+          }} /><span /></label>
         </div>
       )}
       <Lx onSources={setSources} />
 
       {cache && (
         <div className="kept">
-          <div><b>听过的歌留一份</b><small>{cache.on ? <>音箱放线上的歌满 20 秒就整首存一份，下次直接从家里放。已存 <span className="num">{cache.songs}</span> 首，{size(cache.bytes)}{cache.fallback ? '；缓存盘写不进去，暂时放在数据目录' : ''}</> : '已关闭，每次都从线上取'}。和转码、封面共用一个缓存上限，存在哪、占多少，在“缓存与空间”里看和改</small></div>
+          <div><b>听过的歌留一份</b><small>{cache.on ? <>已存 <span className="num">{cache.songs}</span> 首，{size(cache.bytes)}{cache.fallback ? '；选的位置写不进去，暂放在另一处' : ''}</> : '关着：每次都从线上取'}</small></div>
+          <span className="kept-acts">
           <button className="btn btn-small btn-quiet" onClick={() => { openSetting('storage'); requestAnimationFrame(() => document.getElementById('set-storage')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>去看看</button>
+          <label className="switch"><input type="checkbox" role="switch" checked={cache.on} aria-label="听过的歌留一份" onChange={async (e) => {
+            const on = e.target.checked;
+            try { setCache(await api.setCacheSongs(on)); } catch (err) { setError((err as ApiError).message); }
+          }} /><span /></label>
+          </span>
         </div>
       )}
       {error && <p className="field-error">{error}</p>}

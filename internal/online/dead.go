@@ -16,8 +16,8 @@ import (
 // 跳过它，轮到它时也不再白等一遍。只记确定的失败（版权、试听、平台说没有音频），超时、连不上、
 // 限流这类说不准的不记。打开一个平台时全部忘掉，那时可能就有了。
 //
-// 一首在线歌开始放时，后台先把它在列表里的下一首要好：能放的话轮到它时直接用，放不了的话提前
-// 记下来，再往后看一首。
+// 一首在线歌开始放时，后台先把它在列表里的后两首要好：能放的话轮到它时直接用，放不了的话提前
+// 记下来，再往后看一首。播放列表据此标出哪首已备好、实际用哪一份。
 
 // deadFor is how long a song that could not be had is not tried again by itself.
 const deadFor = 12 * time.Hour
@@ -183,11 +183,14 @@ func (s *Service) readyOne(key string) *Found {
 	return r.f
 }
 
-// Ahead gets the song after key ready in the background: the one a list plays next.
-func (s *Service) Ahead(key string) { s.ahead1(key, aheadMost) }
+// aheadSongs is how many songs after the one that starts are got ready.
+const aheadSongs = 2
 
-func (s *Service) ahead1(key string, left int) {
-	if left <= 0 {
+// Ahead gets the songs after key ready in the background: the ones a list plays next.
+func (s *Service) Ahead(key string) { s.ahead1(key, aheadMost, aheadSongs) }
+
+func (s *Service) ahead1(key string, left, want int) {
+	if left <= 0 || want <= 0 {
 		return
 	}
 	a := &s.ahead
@@ -195,8 +198,12 @@ func (s *Service) ahead1(key string, left int) {
 	w, ok := a.next[key]
 	if ok {
 		r, have := a.ready[w.Key]
-		if a.asking[w.Key] || have && time.Since(r.at) < readyFor/2 {
+		if a.asking[w.Key] {
 			ok = false
+		} else if have && time.Since(r.at) < readyFor/2 {
+			a.mu.Unlock()
+			s.ahead1(w.Key, aheadMost, want-1) // this one is ready: the one after it
+			return
 		}
 	}
 	if ok {
@@ -216,7 +223,7 @@ func (s *Service) ahead1(key string, left int) {
 			a.mu.Unlock()
 		}()
 		if _, dead := s.Dead(w.Key, w.Title, w.Artist); dead {
-			s.ahead1(w.Key, left-1)
+			s.ahead1(w.Key, left-1, want)
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -235,10 +242,55 @@ func (s *Service) ahead1(key string, left int) {
 			}
 			a.ready[w.Key] = ready{at: time.Now(), f: f}
 			a.mu.Unlock()
+			s.ahead1(w.Key, aheadMost, want-1)
 		case errors.Is(err, ErrUnplayable):
-			s.ahead1(w.Key, left-1) // found not to play: the one after it is next
+			s.ahead1(w.Key, left-1, want) // found not to play: the one after it is next
 		}
 	}()
+}
+
+// Via 是一首歌实际用的那一份：平台、条目的来源分类标识、它自己的 key。
+type Via struct {
+	Source string `json:"source"`
+	Origin string `json:"origin,omitempty"`
+	Key    string `json:"key"`
+}
+
+// Prep 是一首在线歌眼下的准备情况，给播放列表看。
+type Prep struct {
+	State string `json:"state,omitempty"` // ready 已备好 | asking 在准备 | dead 放不了
+	Why   string `json:"why,omitempty"`
+	As    *Via   `json:"as,omitempty"` // 实际用的不是它自己那一份时才有
+}
+
+func viaOf(key string, c Candidate) *Via {
+	k := c.Source + ":" + c.ID
+	if c.Source == "" || k == key {
+		return nil
+	}
+	return &Via{Source: c.Source, Origin: c.Origin, Key: k}
+}
+
+// Prepared 说 key 这首歌备好了没有、实际会用哪一份；不查任何平台。
+func (s *Service) Prepared(key, title, artist string) Prep {
+	if why, dead := s.Dead(key, title, artist); dead {
+		return Prep{State: "dead", Why: why}
+	}
+	var p Prep
+	a := &s.ahead
+	a.mu.Lock()
+	if r, ok := a.ready[key]; ok && time.Since(r.at) <= readyFor {
+		p.State, p.As = "ready", viaOf(key, r.f.Candidate)
+	} else if a.asking[key] {
+		p.State = "asking"
+	}
+	a.mu.Unlock()
+	if p.As == nil {
+		if c, ok := s.PlayedAs(key); ok {
+			p.As = viaOf(key, c)
+		}
+	}
+	return p
 }
 
 // definite is a failure that asking again soon would not change.

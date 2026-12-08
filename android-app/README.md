@@ -16,7 +16,7 @@ cd android-app
 
 ## 它到底是什么
 
-不是原生界面，也不是「受信任的网页活动」（TWA）。是**系统 Chrome WebView 装着一个网页**：
+不是原生界面，也不是 TWA（Trusted Web Activity）。是**系统 Chrome WebView 装着一个网页**：
 
 ```
 Activity 全屏

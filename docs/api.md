@@ -31,7 +31,7 @@
 | `POST /api/devices/{id}/takeover-test` | 接管测试，会出声 |
 | `GET·POST /api/devices/{id}/control` | 播放状态与音量；控制：`{"action":"play\|pause\|stop\|next\|previous\|wake"}`、`{"action":"volume","volume":35}`、`{"action":"seek","position":毫秒,"run_id":播放记录ID}` 或 `{"action":"mode","mode":"loop\|shuffle\|one"}`。`run_id` 可选，控制端应传当前记录 ID；换歌后该定位返回 409。成功返回 204；播放中的定位要等音箱回读，暂停中的定位留到恢复播放时生效 |
 | `GET·POST /api/devices/{id}/queue` | 播放列表；点一首放、移出 |
-| `POST /api/devices/{id}/play` | `source` 支持 `favorites`、`playlist`、`artist`、`album`、`picks`、`track`、`online`、`songs`。`songs` 是一串在线歌按给的顺序放（搜索在线源时按歌手、按专辑分出的一组）：`songs` 为 `[{key,title,artist}]`（最多 300 首），`list` 是列表名，`start` 是从第几首（0 起）开始，放完从头循环，不接随机。`id` 为歌单、专辑或线上歌曲，`name` 为歌手（专辑加 `order: "title"` 按歌名排，默认按曲目号），`track_ids` 为本次“随手翻到的”列表（最多 12 首）。列表可用 `track_id` 指定从哪首开始，`track` 用 `track_id` 指定单曲。单曲可用 `next: true` 排到下一首，曲库歌曲也可用 `last: true` 放到队尾。成功时若接替了另一台设备点的歌，返回里带 `took`（那台设备的名字）；队列里的 `by` 是点这首的设备名。 |
+| `POST /api/devices/{id}/play` | `source` 支持 `favorites`、`playlist`、`artist`、`album`、`picks`、`track`、`online`、`songs`。`songs` 是一串在线歌按给的顺序放（搜索在线音源时按歌手、按专辑分出的一组）：`songs` 为 `[{key,title,artist}]`（最多 300 首），`list` 是列表名，`start` 是从第几首（0 起）开始，放完从头循环，不接随机。`id` 为歌单、专辑或线上歌曲，`name` 为歌手（专辑加 `order: "title"` 按歌名排，默认按曲目号），`track_ids` 为本次“随手翻到的”列表（最多 12 首）。列表可用 `track_id` 指定从哪首开始，`track` 用 `track_id` 指定单曲。单曲可用 `next: true` 排到下一首，曲库歌曲也可用 `last: true` 放到队尾。成功时若接替了另一台设备点的歌，返回里带 `took`（那台设备的名字）；队列里的 `by` 是点这首的设备名。 |
 | `GET·PUT /api/playing` `{"single":true,"pool":"library","hours":3}` | 连续播放的设置：`single` 点的歌放完是否随机接上，`pool` 为 `library` 或 `favorites`，`hours` 为 0 不限；没写的不变 |
 | `GET·PUT /api/listening` | 听歌识别：要不要读音箱的对话、多久读一次、没人说话时放慢、睡眠时段等，见[听歌识别](usage.md#听歌识别)；没写的不变 |
 | `GET·POST /api/devices/{id}/handoff` · `POST /api/devices/{id}/handoff/pause` | 音箱和电视、本机之间接力：取这台音箱现在的列表和进度；把列表接到这台音箱；接过去后暂停原来那次播放 |
@@ -54,7 +54,7 @@
 | `GET /api/library/search?q=` · `/shelf` · `/albums/{id}` · `/artist` | 搜索与浏览 |
 | `GET /api/library/artists` · `/api/library/albums` | 完整目录，每页 24 项。`page` 从 1 开始，超出范围时返回末页。`sort=name` 按名称，`tracks` 按歌曲数（歌手默认），`added` 按收录时间（专辑默认）。返回 `items`、`page`、`pages`、`total`。`GET /api/library/albums/{id}` 是一张专辑和它的歌：曲库服务器给了曲目号时按碟号、曲目号排，否则按文件名；`order=title` 按歌名排 |
 | `GET /api/library/favorites` · `/playlists` · `/playlists/{guid}` | 收藏、歌单、歌单详情。列表查询 `source` 可选 `local` 或具体曲库，`playlists?source=all` 读取全部。收藏条目的 `locations` 列出收藏位置，`unavailable` 列出未能读取的曲库 |
-| `GET /api/library/online?q=` | 搜在线源；半天内确认放不了的歌带 `dead`（原因） |
+| `GET /api/library/online?q=` | 搜在线音源；半天内确认放不了的歌带 `dead`（原因） |
 | `GET /api/library/online/albums?q=&page=` · `GET /api/library/online/artists?q=&page=` | 在线的专辑、歌手，一页 20 个：`items` 每个带 `kind`、`id`、`source`、`name`、`artist`、`cover`、`songs`、`albums`、`released_ms`；`total`、`more`、`page`。同时问自己加的 Subsonic 服务器（排最前）、酷我和网易云，同名同主唱的只留先到的一份 |
 | `GET /api/library/online/artists/{source}/{id}/albums?page=` | 一位在线歌手的专辑，新的在前，一页 20 张 |
 | `GET /api/online/lyrics?key=` | 在线歌的歌词，先问它自己的平台，再找曲库和别的平台 |
@@ -78,6 +78,11 @@
 | `PUT /api/library/cast` `{"mp3":true}` | 投屏时曲库里的无损歌转成 MP3 再投；没有 ffmpeg 也没连上曲库服务器（飞牛音乐、Navidrome、Jellyfin、Emby）时打开会回 409 |
 | `GET /api/sources/subsonic` · `POST /api/sources/subsonic/try` · `POST /api/sources/subsonic` · `PUT·DELETE /api/sources/subsonic/{id}` | 找歌用的 Subsonic 服务器：列表与各自状态；按表单试连不保存；新加；改、删。表单 `{"name":"","url":"","user":"","password":""}`，改的时候密码留空表示不变 |
 | `PUT /api/sources/subsonic/{id}/keep` `{"keep":true,"mp3":false,"cast_mp3":false}` | 这台服务器的音频选项，只改带上的字段：`keep` 听过的歌要不要存到本机，`mp3` 存成 MP3（否则存原文件），`cast_mp3` 投屏一律给 MP3（否则优先原文件） |
+| `PUT /api/sources/subsonic/{id}/badge` `{"badge":"data:image/png;base64,…"}` | 换上这台服务器的自选角标（正方形小图），空字符串恢复成服务器软件的徽标 |
+| `GET /api/acquire` · `PUT /api/acquire/settings` | 转存：能存的位置、已存多少、入库后扫描哪些曲库、任务列表；改设置（存到哪里、什么时候转存、音质、文件名排法、标签、封面、歌词等） |
+| `POST /api/acquire/tasks` `{"songs":[{"key":"","title":"","artist":"","album":""}],"favorite":false,"playlists":[]}` | 把歌加进转存队列；带 `favorite` 或 `playlists` 时入库后再点亮收藏、写进那些歌单 |
+| `POST /api/acquire/tasks/retry` `{"id":""}` · `POST /api/acquire/scan` · `POST /api/acquire/missing` `{"limit":0}` · `DELETE /api/acquire/tasks` | 重试一首（不带 `id` 重试全部没下成的）；通知曲库扫描；把缺歌清单排进转存队列；清掉已完成的 |
+| `POST /api/online/prepared` `{"songs":[{"key":"","title":"","artist":""}]}` | 一批在线歌的预载情况，最多 40 首：`state` 为 `ready`、`asking` 或 `dead`，`as` 是实际要用的那一份（`source`、`origin`、`key`） |
 | `GET /api/comments?title=&artist=\|online=&tab=&offset=` · `GET·PUT /api/comments/settings` `{"on":true,"covers":true}` | 一首歌的网易云热评，一页；热评开关，`covers` 为翻唱的歌找原唱的热评 |
 | `GET / POST / DELETE /api/sources/netease/account` | 网易云登录状态 / 用浏览器的 MUSIC_U 登录（`cookie`）/ 退出 |
 | `POST / GET / DELETE /api/sources/netease/qr` | 取二维码内容 / 查扫码进度（waiting、scanned、expired、done）/ 取消 |
@@ -120,7 +125,7 @@
 
 机器人目标可用 `templates` 为各事件保存自定义文本，例如 `{"song.started":"{{device}} 正在播放《{{title}}》"}`。允许的变量从 `GET /api/hooks` 的 `fields` 读取。模板留空使用默认文案。
 
-通用 Webhook 默认请求体为 `{"event":"song.played","at":"RFC 3339 时间","data":{…}}`。也可以用 `templates` 为各事件保存 JSON 文本，支持任意合法 JSON 值。占位变量写在 JSON 字段值里，例如 `{"type":"{{event}}","name":"正在播放 {{title}}","payload":"{{data}}"}`。单独占一个值的变量保留原始类型，例如 `"{{data}}"` 渲染为对象，`"{{total}}"` 渲染为数字。缺少的字段作为独立值时渲染为 `null`，放入一段文字时渲染为空。可用变量见 `GET /api/hooks` 返回的 `json_fields`。
+通用 Webhook 默认请求体为 `{"event":"song.played","at":"RFC 3339 时间","data":{…}}`。也可以用 `templates` 为各事件保存 JSON 文本，支持任意合法 JSON 值。占位变量写在 JSON 字段值里，例如 `{"type":"{{event}}","name":"正在播放 {{title}}","payload":"{{data}}"}`。单独占一个值的变量保留原始类型，例如 `"{{data}}"` 渲染为对象，`"{{total}}"` 渲染为数字。缺少的字段作为独立值时渲染为 `null`，放入一段文字时渲染为空。可用变量见 `GET /api/hooks` 返回的 `json_fields`。`{{message}}` 是一段能直接读的通知文字，给只认文字字段的推送服务用。
 
 请求头 `X-TrackFerry-Event` 是事件名。`X-TrackFerry-Signature` 是 `sha256=` 加上用这个地址的密钥对实际发送的请求体计算的 HMAC-SHA256 十六进制。
 
@@ -157,7 +162,7 @@
 
 ## Android TV
 
-Android TV 使用独立的 HTTPS 端口（默认 `18562`）。`/api/tv/v1/info` 用于发现后的探测，`POST /api/tv/v1/pair`、`/pair/status` 和 `/pair/cancel` 用于配对。`/api/tv/v1/shelf`、`/search`、`/playlists`、`/queue`、`/cover/{id}`、`/cover/find?title=&artist=&album=`（没封面的歌按歌名找，直接回图片，找不到回 404）、`/sources`（在线平台和自己加的音乐服务器的名字）、`/lyrics/{id}`、`/audio?track=`，以及和网页同一份的 `/online`（搜在线源）、`/online/albums`、`/online/artists`、`/online/artists/{source}/{id}/albums`（在线专辑和歌手，点开用 `/queue?source=playlist&id=album:kuwo:1287` 这样放）、`/online-lyrics`、`/tech`、`/versions`、`/comments`，只接受 TV 设备凭据。手机遥控电视时，电视用 `POST /api/tv/v1/sync` 定时报告播放状态并取回待办指令，`GET /pending?command=` 查一条指令是否还在等，`POST /resolve` 把队列里的条目换成歌曲信息。管理员从 Web 端的 `/api/tv/devices` 查看或确认配对，经 `/api/tv/devices/{id}` 撤销。
+Android TV 使用独立的 HTTPS 端口（默认 `18562`）。`/api/tv/v1/info` 用于发现后的探测，`POST /api/tv/v1/pair`、`/pair/status` 和 `/pair/cancel` 用于配对。`/api/tv/v1/shelf`、`/search`、`/playlists`、`/queue`、`/cover/{id}`、`/cover/find?title=&artist=&album=`（没封面的歌按歌名找，直接回图片，找不到回 404）、`/sources`（在线平台和自己加的音乐服务器的名字）、`/lyrics/{id}`、`/audio?track=`，以及和网页同一份的 `/online`（搜在线音源）、`/online/albums`、`/online/artists`、`/online/artists/{source}/{id}/albums`（在线专辑和歌手，点开用 `/queue?source=playlist&id=album:kuwo:1287` 这样放）、`/online-lyrics`、`/tech`、`/versions`、`/comments`、`POST /online-prepared`（播放列表的预载情况，和网页的 `/api/online/prepared` 同样），只接受 TV 设备凭据。手机遥控电视时，电视用 `POST /api/tv/v1/sync` 定时报告播放状态并取回待办指令，`GET /pending?command=` 查一条指令是否还在等，`POST /resolve` 把队列里的条目换成歌曲信息。管理员从 Web 端的 `/api/tv/devices` 查看或确认配对，经 `/api/tv/devices/{id}` 撤销。
 
 已配对设备可通过 `GET /api/tv/v1/tracks/{id}/favorite` 查收藏状态，通过同一路径的 `PUT` 设置 `{"on":true}` 或 `{"on":false}`，并用 `POST /api/tv/v1/playlists/{guid}/tracks` 把 `{"track_id":123}` 加入现有歌单。加入成功后返回 `changed`，歌曲已在歌单中时返回 `false`。
 

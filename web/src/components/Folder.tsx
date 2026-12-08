@@ -109,9 +109,9 @@ export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
     : running ? '正在扫描'
     : `${n(own)} 首`;
   const says = packaged ? '飞牛应用包读不到 NAS 上的文件夹，曲库请用上面的音乐服务器'
-    : notDocker ? '音乐文件夹只在 Docker 部署里能用：在 compose.yaml 里挂上音乐目录后打开'
-    : missing ? '只有 Docker 部署、在 compose.yaml 里挂上音乐目录后才能打开'
-    : !serving ? '打开后扫描挂进来的音乐目录，读标签、封面和歌词'
+    : notDocker ? '音乐文件夹只在 Docker 部署里能用：在 compose.yaml 里挂上音乐文件夹后打开'
+    : missing ? '只有 Docker 部署、在 compose.yaml 里挂上音乐文件夹后才能打开'
+    : !serving ? '打开后扫描挂进来的音乐文件夹，读标签、封面和歌词'
     : !folder!.readable ? '目录在，但程序没有读取权限'
     : empty ? '已经挂上，放歌进去就会扫到'
     : undefined;
@@ -123,7 +123,7 @@ export function FolderCard({ onLight }: { onLight: (l: Light) => void }) {
       aside={<>
         {missing && !packaged && !notDocker && (
           <details className="howto howto-fold">
-            <summary>怎么挂载音乐目录</summary>
+            <summary>怎么挂载音乐文件夹</summary>
             <p>在 compose.yaml 的 volumes 里加一行（改成你的路径，末尾的 <code>:ro</code> 别删），再执行 <code>docker compose up -d</code>：</p>
             <pre>{'- /vol1/1000/Music:/music:ro'}</pre>
             <p className="hint">有几个文件夹就分别挂到 /music 下的不同名字，比如 /vol2/1000/Live:/music/现场:ro，每个会单独统计。</p>

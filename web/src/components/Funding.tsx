@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { api, type Funding as FundingData, type Partner } from '../api';
+import type { Funding as FundingData, Partner } from '../api';
 import fish from '../assets/brand/fish-mark.webp';
 import { PartnerFace } from './PartnerFace';
+import { useFunding } from './useFunding';
 import './funding.css';
 
 /** A wave across w, twice over so it can slide by half and loop without a seam. */
@@ -54,15 +55,17 @@ function PartnersDoor({ list, backers }: { list: Partner[]; backers: number }) {
 function useCount(to: number) {
   const [v, setV] = useState(0);
   const ref = useRef<HTMLElement>(null);
+  const at = useRef(0); // a new total counts on from the one shown, not from zero
   useEffect(() => {
     const el = ref.current;
-    if (!el || matchMedia('(prefers-reduced-motion: reduce)').matches) { setV(to); return; }
+    if (!el || matchMedia('(prefers-reduced-motion: reduce)').matches) { at.current = to; setV(to); return; }
     let raf = 0;
     const run = () => {
-      const start = performance.now();
+      const start = performance.now(), from = at.current;
       const step = (t: number) => {
         const k = Math.min(1, (t - start) / 1400);
-        setV(to * (1 - Math.pow(1 - k, 4)));
+        at.current = from + (to - from) * (1 - Math.pow(1 - k, 4));
+        setV(at.current);
         if (k < 1) raf = requestAnimationFrame(step);
       };
       raf = requestAnimationFrame(step);
@@ -87,10 +90,8 @@ function source(f: FundingData) {
 
 /** How far the tips have carried the native apps, with the QQ group and the tip jar folded below. */
 export function Funding({ crew }: { crew: ReactNode }) {
-  const [f, setF] = useState<FundingData | null>(null);
+  const { f, failed } = useFunding();
   const [open, setOpen] = useState(false);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { api.funding().then(setF).catch(() => setFailed(true)); }, []);
   const [shown, numRef] = useCount(f?.raised ?? 0);
   const goals = f?.goals ?? [];
   const top = goals.at(-1)?.at ?? 1;

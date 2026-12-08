@@ -88,7 +88,7 @@ export async function commandTV(id: string, command: TVCommand, signal?: AbortSi
   const stop = () => deadline.abort(signal?.reason);
   signal?.throwIfAborted();
   signal?.addEventListener('abort', stop, { once: true });
-  const timeout = setTimeout(() => deadline.abort(new Error('电视没有及时确认，源设备继续播放')), 26_000);
+  const timeout = setTimeout(() => deadline.abort(new Error('电视没及时接上，原来的设备继续放')), 26_000);
   let pending: string | undefined;
   try {
     const first = await api.tvCommand(id, command, deadline.signal);
@@ -98,7 +98,7 @@ export async function commandTV(id: string, command: TVCommand, signal?: AbortSi
       const r = await api.tvCommandStatus(id, pending, deadline.signal);
       if (r.state === 'pending') continue;
       pending = undefined;
-      if (r.state !== 'done') throw new Error(r.message || (r.state === 'superseded' ? '已被更新的操作替代' : '电视未完成此操作'));
+      if (r.state !== 'done') throw new Error(r.message || (r.state === 'superseded' ? '被新操作取代了' : '电视没做成'));
       const started = Date.now();
       void api.tvOutputs(signal).then((result) => apply(result, started), () => {});
       return;

@@ -26,7 +26,7 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 | `internal/library` | 曲库：多个来源同步进内存索引，检索、专辑与歌手浏览、孪生副本、小封面、缺歌清单 |
 | `internal/feiniu` | 飞牛音乐客户端：登录、证书钉扎、曲目、封面、歌词、取流与转码，局域网探测 |
 | `internal/mediasrv` | Navidrome、Jellyfin、Emby 的账号，作为曲库来源 |
-| `internal/subsonic` | Subsonic 兼容服务器：作为找歌来源只读；Navidrome 当曲库时也用它收藏、加歌单 |
+| `internal/subsonic` | Subsonic 兼容服务器：作为找歌来源只读，也给转存到曲库供歌；Navidrome 当曲库时也用它收藏、加歌单 |
 | `internal/online` | 线上源：酷我、酷狗、咪咕、网易云的查找与取链，网易云登录，榜单，网易云歌单 |
 | `internal/routing` | 决定谁来放：曲库 → 线上源 → 小爱；同名歌、换版本、歌手、专辑、收藏与榜单连播 |
 | `internal/lists` | 收藏写入结果、指定曲库的歌单、随机排除和歌单进度 |
@@ -35,6 +35,7 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 | `internal/cache` | 听过的线上歌另存一份，再点时不用问线上 |
 | `internal/space` | 所有缓存共用一个上限：线上歌、转好的 MP3、平台封面、曲库小封面 |
 | `internal/netcover` | 平台封面落盘缓存，同一张只取一次，取不到的一段时间内不再问 |
+| `internal/acquire` | 转存到曲库：经 Subsonic 服务器下载、写标签封面歌词、存进选定目录，通知曲库扫描，扫到后回写收藏和歌单 |
 | `internal/fill` | 曲库缺的封面在后台补，没歌词的歌播放时再找；严格匹配，逐个平台慢慢问 |
 | `internal/comments` | 播放时读网易云热评，只读、不登录 |
 | `internal/hooks` | 事件推送、消息模板、通用 Webhook 和群机器人 |

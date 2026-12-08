@@ -43,7 +43,7 @@ import kotlin.math.sin
 
 internal val StageGlass = Brush.linearGradient(listOf(Color(0xFFBDEDF4), Color(0x66A2C1CA), Color(0xFFE8A994)))
 
-internal enum class TvGlyph { Back, Play, Pause, Previous, Next, Shuffle, Repeat, RepeatOne, Volume, Queue, Favorite, Home, Discover, Search, Profile, Add, Lyrics, Lock, Settings, About, Close, Talk, Speaker, Screen }
+internal enum class TvGlyph { Back, Play, Pause, Previous, Next, Shuffle, Repeat, RepeatOne, Volume, Queue, Favorite, Home, Discover, Search, Profile, Add, Lyrics, Lock, Settings, About, Close, Talk, Speaker, Screen, Download }
 
 @Composable
 internal fun GlyphButton(label: String, glyph: TvGlyph, modifier: Modifier = Modifier, size: Dp = 38.dp,
@@ -107,13 +107,14 @@ internal fun StageIcon(glyph: TvGlyph, modifier: Modifier = Modifier, color: Col
             TvGlyph.Close -> { line(6f, 6f, 18f, 18f); line(6f, 18f, 18f, 6f) }
             TvGlyph.Speaker -> { path(6f, 3f, 18f, 3f, 18f, 21f, 6f, 21f, close = true); circle(12f, 14.5f, 3.3f); circle(12f, 7.3f, 1.1f, true) }
             TvGlyph.Screen -> { path(3f, 4.5f, 21f, 4.5f, 21f, 16f, 3f, 16f, close = true); line(12f, 16f, 12f, 20f); line(8f, 20f, 16f, 20f) }
+            TvGlyph.Download -> { line(12f, 3f, 12f, 15f); path(7f, 10f, 12f, 15f, 17f, 10f); line(4f, 20f, 20f, 20f) }
             TvGlyph.Talk -> { path(4f, 5f, 20f, 5f, 20f, 16f, 12f, 16f, 7.5f, 20f, 7.5f, 16f, 4f, 16f, close = true); line(8f, 10.5f, 16f, 10.5f) }
         }
     }
 }
 
 @Composable
-internal fun StageTile(modifier: Modifier, enabled: Boolean = true, quiet: Boolean = false, onClick: () -> Unit, content: @Composable () -> Unit) {
+internal fun StageTile(modifier: Modifier, enabled: Boolean = true, quiet: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit, content: @Composable () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(11.dp)
     val rim = Brush.verticalGradient(listOf(Color(0x557CC1DC), Color(0x1AB9D1E0), Color(0x12728B9F)))
@@ -122,7 +123,7 @@ internal fun StageTile(modifier: Modifier, enabled: Boolean = true, quiet: Boole
         quiet -> Modifier
         else -> Modifier.border(.8.dp, rim, shape)
     }
-    Surface(onClick = onClick, enabled = enabled,
+    Surface(onClick = onClick, onLongClick = onLongClick, enabled = enabled,
         modifier = modifier.onFocusChanged { focused = it.isFocused }.clip(shape).then(edge),
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = if (quiet) Color.Transparent else Backdrop, focusedContainerColor = Color(0xFF2A3846)),

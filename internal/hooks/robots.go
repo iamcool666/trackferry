@@ -194,12 +194,6 @@ func robotMessage(raw []byte, keyword string, templates map[string]string) strin
 		Data  map[string]any `json:"data"`
 	}
 	_ = json.Unmarshal(raw, &event)
-	text := func(key string, maxLength int) string {
-		value, _ := event.Data[key].(string)
-		return limitText(value, maxLength)
-	}
-	title, artist, device := text("title", 100), text("artist", 70), text("device", 50)
-	song := strings.Trim(strings.Join([]string{title, artist}, " · "), " ·")
 	lines := []string{"TrackFerry"}
 	if keyword != "" {
 		lines[0] = keyword + " · TrackFerry"
@@ -212,7 +206,24 @@ func robotMessage(raw []byte, keyword string, templates map[string]string) strin
 			return limitBytes(custom, 1800)
 		}
 	}
-	switch event.Event {
+	lines = append(lines, eventLines(event.Event, event.Data)...)
+	if event.Event == Test {
+		lines = append(lines, "这是一条事件推送测试消息。")
+	}
+	return limitBytes(strings.Join(lines, "\n"), 1800)
+}
+
+// eventLines says what happened in plain words, a line each: the song, the speaker, and why it
+// failed when it did.
+func eventLines(kind string, data map[string]any) []string {
+	text := func(key string, maxLength int) string {
+		value, _ := data[key].(string)
+		return limitText(value, maxLength)
+	}
+	title, artist, device := text("title", 100), text("artist", 70), text("device", 50)
+	song := strings.Trim(strings.Join([]string{title, artist}, " · "), " ·")
+	var lines []string
+	switch kind {
 	case SongPlayed:
 		lines = append(lines, "已发出点播请求："+song)
 	case SongStarted:
@@ -227,8 +238,13 @@ func robotMessage(raw []byte, keyword string, templates map[string]string) strin
 		lines = append(lines, "音箱指令："+text("said", 120))
 	case ListSynced:
 		lines = append(lines, "歌单已刷新："+text("list", 90))
-		if total, ok := event.Data["total"].(float64); ok {
+		switch total := data["total"].(type) {
+		case float64:
 			lines = append(lines, fmt.Sprintf("共 %d 首", int(total)))
+		case int:
+			lines = append(lines, fmt.Sprintf("共 %d 首", total))
+		case json.Number:
+			lines = append(lines, "共 "+total.String()+" 首")
 		}
 	case ListSyncFailed:
 		lines = append(lines, "歌单刷新失败："+text("list", 90))
@@ -236,10 +252,10 @@ func robotMessage(raw []byte, keyword string, templates map[string]string) strin
 	if device != "" {
 		lines = append(lines, "音箱："+device)
 	}
-	if event.Event == Test {
-		lines = append(lines, "这是一条事件推送测试消息。")
+	if reason := text("reason", 120); reason != "" && (kind == SongFailed || kind == SongMissing || kind == ListSyncFailed) {
+		lines = append(lines, "原因："+reason)
 	}
-	return limitBytes(strings.Join(lines, "\n"), 1800)
+	return lines
 }
 
 func limitText(raw string, maxLength int) string {
@@ -325,7 +341,7 @@ func robotReceipt(h Hook, response *http.Response) (string, bool) {
 		}
 		return fmt.Sprintf("%s返回 HTTP %d", p.label(), response.StatusCode), false
 	}
-	return p.label() + "未返回有效的发送回执", false
+	return p.label() + "没有确认收到消息", false
 }
 
 func retryRobotCode(p Provider, code int64) bool {

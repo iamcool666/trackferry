@@ -20,6 +20,7 @@ type tvChartEntry struct {
 	Cover      string   `json:"cover,omitempty"`
 	Key        string   `json:"key,omitempty"`
 	Source     string   `json:"source,omitempty"`
+	Origin     string   `json:"origin,omitempty"` // Subsonic 服务器上的歌背后的原始平台
 	ByName     bool     `json:"by_name,omitempty"`
 }
 
@@ -37,7 +38,7 @@ func (s *Server) tvChart(w http.ResponseWriter, r *http.Request) {
 	out := make([]tvChartEntry, 0, len(es))
 	for _, e := range es {
 		x := tvChartEntry{Title: e.Title, Artist: e.Artist, Album: e.Album, DurationMS: e.DurationMS, State: e.State,
-			Cover: e.Cover, Key: e.Key, Source: e.Source, ByName: e.ByName}
+			Cover: e.Cover, Key: e.Key, Source: e.Source, Origin: e.Origin, ByName: e.ByName}
 		if e.Track != nil {
 			t := tvTrackFrom(*e.Track)
 			x.Track = &t

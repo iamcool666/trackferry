@@ -27,6 +27,7 @@ import (
 	"trackferry/internal/tv"
 	"unicode/utf8"
 
+	"trackferry/internal/acquire"
 	"trackferry/internal/aimode"
 	"trackferry/internal/api"
 	"trackferry/internal/auth"
@@ -114,28 +115,111 @@ const dataMount = "/data"
 // has no /cache, so the folder above exists only then.
 const cacheMount = "/cache/trackferry"
 
+// acquireCachePlace 说「缓存目录」这一项指向哪里，返回空的 root 就表示不列这一项。
+//
+// 优先用 TRACKFERRY_CACHE_DIR：飞牛包是软链实现缓存目录的，程序眼里路径没变，
+// 但转存要让人看见这块盘，所以包脚本把应用设置里选的目录显式传进来。
+// 没设时退回 Docker 的老约定 /cache/trackferry；两处都没有就返回空，
+// 界面上那一项自然不出现（acquire 只列已挂载的位置）。
+func acquireCachePlace(dataDir string) (root, label, says string) {
+	if d := cacheDirSetting(dataDir); d != "" {
+		if filepath.Clean(d) == filepath.Clean(dataDir) {
+			return "", "", "" // 就是数据目录那块盘，别和下面那一项重复
+		}
+		return filepath.Join(d, "downloads"), "缓存目录",
+			"应用设置里选的缓存目录下的 downloads，不占缓存上限，也不会被清理"
+	}
+	if isDir(filepath.Dir(cacheMount)) {
+		return filepath.Join(cacheMount, "downloads"), "缓存目录",
+			"挂给缓存的那块盘里的 trackferry/downloads，不占缓存上限，也不会被清理"
+	}
+	return "", "", ""
+}
+
+// cacheDirSetting 是应用设置里选的缓存目录，没有或不可用时是空串。
+//
+// 两个来源，任一可用即可：
+//  1. TRACKFERRY_CACHE_DIR：Docker 在 compose 里设的，或 fpk 启动脚本 export 的；
+//  2. 数据目录旁边的 cache_dir 文件：飞牛的应用设置把选的目录写在这里。
+//
+// 第二个来源是必须的：飞牛装完后不保证 cmd/ 还在（安装、改设置那会儿才临时跑一次
+// 脚本），光靠脚本 export，抢先更新或者应用中心自己拉起进程时就传不进来。
+// 程序自己读这个文件，装完立刻生效，不用重装应用包。
+func cacheDirSetting(dataDir string) string {
+	if d := strings.TrimSpace(os.Getenv("TRACKFERRY_CACHE_DIR")); d != "" && isDir(d) {
+		return d
+	}
+	// dataDir 是 <应用数据目录>/data，设置文件就在它的上一级。
+	for _, name := range []string{"cache_dir", "cache-dir"} {
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(dataDir), name))
+		if err != nil {
+			continue
+		}
+		if d := strings.TrimSpace(string(b)); d != "" && isDir(d) {
+			return d
+		}
+	}
+	return ""
+}
+
+// packageCache 是飞牛应用设置里另选的缓存目录；没另选、或就是数据目录那块时为空。
+func packageCache(dataDir string) string {
+	d := cacheDirSetting(dataDir)
+	if d == "" || filepath.Clean(d) == filepath.Clean(dataDir) || filepath.Clean(d) == filepath.Clean(filepath.Dir(dataDir)) {
+		return ""
+	}
+	return d
+}
+
 func isDir(p string) bool {
 	fi, err := os.Lstat(p)
 	return err == nil && fi.IsDir()
 }
 
-// openCache uses the mounted folder if it can be written, else the data folder.
-func openCache(data string, on bool, log *slog.Logger) (*cache.Cache, error) {
+// openCache 按设置把听过的歌放进 at 里选的那个位置；那里写不进去就放另一个，记下原因。
+// at 为空：没有缓存目录，只能放在 data/cache。
+func openCache(data string, on bool, place string, at map[string]string, log *slog.Logger) (*cache.Cache, error) {
 	dir := filepath.Join(data, "cache")
-	if isDir(filepath.Dir(cacheMount)) {
-		c, err := cache.Open(dir, cacheMount, on, log)
-		if err == nil {
-			return c, nil
-		}
-		fix := fmt.Sprintf("给身份 %d:%d 写权限，然后重启容器", os.Getuid(), os.Getgid())
-		log.Warn("缓存　挂载的目录不能写，这次放在 data/cache", "目录", filepath.Dir(cacheMount), "原因", err, "解决", fix)
-		c, err = cache.Open(dir, "", on, log)
-		if c != nil {
-			c.Unmounted(filepath.Dir(cacheMount) + " 挂上了但写不进去，" + fix)
-		}
-		return c, err
+	if at == nil {
+		return cache.Open(dir, "", on, log)
 	}
-	return cache.Open(dir, "", on, log)
+	want, other := "cache", "data"
+	if place == "data" {
+		want, other = "data", "cache"
+	}
+	c, err := cache.Open(dir, at[want], on, log)
+	if err == nil {
+		return c, nil
+	}
+	name := map[string]string{"cache": "缓存目录", "data": "数据目录"}
+	fix := fmt.Sprintf("给身份 %d:%d 写权限，然后重启", os.Getuid(), os.Getgid())
+	log.Warn("缓存　听过的歌放不进"+name[want]+"，这次放在"+name[other], "原因", err, "解决", fix)
+	c, err = cache.Open(dir, at[other], on, log)
+	if c != nil {
+		c.Unmounted(name[want] + "写不进去，" + fix)
+	}
+	return c, err
+}
+
+// linkedInto 说 data 下的 name 是不是飞牛启动脚本软链进缓存目录 pkg 的那个文件夹。
+// 脚本没搬成（目录没授权）时它还是数据目录里的普通文件夹，那就不算。
+func linkedInto(dataDir, name, pkg string) bool {
+	if pkg == "" {
+		return false
+	}
+	p := filepath.Join(dataDir, name)
+	if fi, err := os.Lstat(p); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	if pr, err := filepath.EvalSymlinks(pkg); err == nil {
+		pkg = pr
+	}
+	rel, err := filepath.Rel(pkg, r)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
 // drop leaves root behind, after handing over the folders the command is the owner of.
@@ -277,16 +361,23 @@ func serve() error {
 	limitMB, keepSongs := cacheSettings(ctx, st)
 	// The converted copies go in the data folder, or on the disk mounted for the cache when
 	// so chosen (#55): one can then keep them off a small system disk.
+	pkgCache := packageCache(cfg.DataDir)
 	mp3Data, mp3Cache := filepath.Join(cfg.DataDir, "mp3"), ""
-	if isDir(filepath.Dir(cacheMount)) {
+	if linkedInto(cfg.DataDir, "mp3", pkgCache) {
+		// 飞牛包：启动脚本把 data/mp3 软链到了缓存目录，选数据目录时另放在 data/mp3-data
+		mp3Data, mp3Cache = filepath.Join(cfg.DataDir, "mp3-data"), filepath.Join(cfg.DataDir, "mp3")
+	} else if isDir(filepath.Dir(cacheMount)) {
 		if d := filepath.Join(cacheMount, "mp3"); os.MkdirAll(d, 0o755) == nil && fscheck.CheckData(d).Writable {
 			mp3Cache = d
 		}
 	}
 	placed, _ := st.Setting(ctx, api.SettingTranscode)
+	if placed == "" && pkgCache != "" {
+		placed = "cache" // 飞牛包没选过时照旧放缓存目录
+	}
 	mp3Dir, mp3Place := api.TranscodePlace(placed, mp3Data, mp3Cache)
 	if placed == "cache" && mp3Place != "cache" {
-		log.Warn("缓存　转码的文件设在缓存盘，但缓存盘没挂上或写不进去，这次放在数据目录", "目录", mp3Dir)
+		log.Warn("缓存　转码的文件设在缓存目录，但缓存目录没挂上或写不进去，这次放在数据目录", "目录", mp3Dir)
 	}
 	var streamsMP3 *stream.MP3
 	spaces := []api.Space{
@@ -494,8 +585,39 @@ func serve() error {
 		log.Warn("Subsonic　服务器列表读不出来，按没加过处理")
 	}
 	shelf.Online = sources
+	shelf.Origins = servers
 	shelf.Netease, shelf.Charts = netease, &online.ChartReader{Client: client, Netease: netease}
 	shelf.Catalog = &online.Catalog{Online: sources, Kuwo: &online.KuwoCatalog{Client: client}, Netease: netease}
+	acq := acquire.New("", st, lib, sources, servers, log)
+	// 下载存到哪：优先识别应用设置里配置的缓存目录（含飞牛软链）或 Docker 已有挂载；没挂载的不列出来。
+	cacheRoot, cacheLabel, cacheSays := acquireCachePlace(cfg.DataDir)
+	acq.Places = []acquire.Place{
+		{ID: "music", Label: "音乐文件夹", Root: cfg.MusicDir, Says: "挂成曲库的音乐文件夹，存进去的歌 TrackFerry 自己的曲库也能扫到", Default: true,
+			ReadOnlyFix: "compose.yaml 里这一行挂载末尾是 :ro（只读），去掉 :ro 后重新启动；写进去的文件属主跟 PUID / PGID 走"},
+		{ID: "cache", Label: cacheLabel, Root: cacheRoot, Says: cacheSays, Make: true},
+		{ID: "data", Label: "数据目录", Root: filepath.Join(cfg.DataDir, "downloads"), Says: "data/downloads，和数据库在同一块盘；要让曲库服务器扫到，得把这个文件夹也加进它的媒体库", Make: true},
+	}
+	acq.OnImportedFavorites = func(c context.Context, trackID int64, targets []string) error {
+		res, werr := shelf.WriteFavorites(c, lists.Song{Track: trackID}, true, targets)
+		if werr != nil {
+			return werr
+		}
+		_, _, failed := lists.WriteCounts(res)
+		if len(failed) > 0 {
+			return fmt.Errorf("%s 收藏未更新", strings.Join(failed, "、"))
+		}
+		return nil
+	}
+	acq.OnImportedPlaylists = func(c context.Context, trackID int64, playlistIDs []string) error {
+		res := shelf.WritePlaylists(c, lists.Song{Track: trackID}, playlistIDs, true)
+		_, _, failed := lists.WriteCounts(res)
+		if len(failed) > 0 {
+			return fmt.Errorf("%s 歌单未写入", strings.Join(failed, "、"))
+		}
+		return nil
+	}
+	acq.Start(ctx)
+	shelf.Acquire = acq
 	pushes := &hooks.Service{File: filepath.Join(private, "hooks.json"), Log: log}
 	if err := pushes.Load(); err != nil {
 		log.Warn("推送　私有配置无法读取")
@@ -508,7 +630,17 @@ func serve() error {
 	filler := fill.New(lib, st, sources, log)
 	go filler.Run(ctx)
 	router.LoadSettings(ctx, st)
-	kept, err := openCache(cfg.DataDir, keepSongs, log)
+	// 听过的歌两个位置各放哪个文件夹（交给 cache.Open/Move，空串是缓存自己的 data/cache）
+	var songsAt map[string]string
+	cacheDisk := ""
+	if linkedInto(cfg.DataDir, "cache", pkgCache) {
+		// 飞牛包：data/cache 软链到了缓存目录，选数据目录时放在 data/heard
+		songsAt = map[string]string{"cache": "", "data": filepath.Join(cfg.DataDir, "heard")}
+	} else if isDir(filepath.Dir(cacheMount)) {
+		songsAt, cacheDisk = map[string]string{"cache": cacheMount, "data": ""}, cacheMount
+	}
+	songsPlace, _ := st.Setting(ctx, api.SettingSongsPlace)
+	kept, err := openCache(cfg.DataDir, keepSongs, songsPlace, songsAt, log)
 	if err != nil {
 		log.Warn("缓存　打不开，这次不用", "原因", err)
 	} else {
@@ -715,7 +847,7 @@ func serve() error {
 	options := api.Options{
 		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, LxFile: filepath.Join(private, "lx.json"), Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
-		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
+		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, SongsAt: songsAt, CacheDisk: cacheDisk, PackageCache: pkgCache, Router: router, Lists: shelf, Subsonic: servers, Acquire: acq, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
 	}
 	if tvEndpoint != nil {
 		defer tvEndpoint.Close()
@@ -733,7 +865,7 @@ func serve() error {
 			},
 			Prepare: func(ctx context.Context, ref tv.Ref) (cast.Media, error) {
 				if streams.Ready() != nil {
-					return cast.Media{}, errors.New("还没设置 TRACKFERRY_URL，设备取不到歌")
+					return cast.Media{}, errors.New("还没填取歌地址（设置 → 小爱音箱 → 取歌地址），设备取不到歌")
 				}
 				if ref.ID > 0 {
 					t, ok := lib.Track(ref.ID)

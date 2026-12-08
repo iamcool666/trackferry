@@ -12,9 +12,9 @@ const words: Record<HookEvent | 'test', string> = {
   'song.started': '音箱开始播放',
   'song.finished': '音箱播放完毕',
   'song.failed': '音箱播放失败',
-  'song.played': '已发出点播请求',
+  'song.played': '发出播放请求',
   'song.missing': '歌曲未找到',
-  command: '音箱识别到指令',
+  command: '音箱听到口令',
   'list.synced': '歌单刷新成功',
   'list.sync_failed': '歌单刷新失败',
   test: '测试消息',
@@ -30,10 +30,10 @@ const variableNames: Record<string, string> = {
   title: '歌名', artist: '歌手', album: '专辑', device: '音箱', list: '歌单', source: '来源',
   said: '识别原话', reason: '原因', decision: '处理结果', total: '总曲数', library: '曲库曲数',
   online: '在线曲数', missing: '缺歌数', event: '事件名', at: '时间',
-  data: '完整事件数据', from: '来源类型', intent: '识别意图', note: '备注', id: '歌单 ID',
+  message: '通知文字', data: '完整事件数据', from: '来源类型', intent: '识别意图', note: '备注', id: '歌单 ID',
 };
 
-const jsonExample = '{\n  "event": "{{event}}",\n  "timestamp": "{{at}}",\n  "payload": "{{data}}"\n}';
+const jsonExample = '{\n  "title": "{{event}}",\n  "content": "{{message}}",\n  "timestamp": "{{at}}",\n  "payload": "{{data}}"\n}';
 const isTest = (result: HookResult) => result.event === 'test' || result.sample === true;
 
 const presets: Record<HookProvider, { name: string; logo?: string; host: string; help: string; signed?: boolean }> = {
@@ -335,7 +335,7 @@ function HookForm({ events, fields, jsonFields, jsonLimit, initial, hook, onDone
           {events.includes('song.played') && <details className="st-more hook-advanced" open={pick.includes('song.played') || undefined}>
             <summary>旧版事件</summary>
             <label className="hook-check"><input type="checkbox" checked={pick.includes('song.played')} disabled={busy}
-              onChange={(change) => setPick(change.target.checked ? [...pick, 'song.played'] : pick.filter((item) => item !== 'song.played'))} />已发出点播请求</label>
+              onChange={(change) => setPick(change.target.checked ? [...pick, 'song.played'] : pick.filter((item) => item !== 'song.played'))} />发出播放请求</label>
           </details>}
           {pick.includes('command') && <p className="hook-muted">此事件会发送音箱识别到的原话。</p>}
         </section>
@@ -425,7 +425,7 @@ function HookRow({ hook, events, fields, jsonFields, jsonLimit, history, last, o
       ) : <>
         <p className="hook-subscriptions">{hook.events.length ? hook.events.map((event) => words[event]).join(' · ') : '未选择事件'}</p>
         {asking ? <div className="confirm">
-          <p>{asking === 'secret' ? '后续投递将使用新密钥，请同步更新接收端。' : `删除「${label}」的推送设置？`}</p>
+          <p>{asking === 'secret' ? '换新后旧密钥立即失效，接收端也要换成新的。' : `删除「${label}」的推送设置？`}</p>
           <div className="card-actions">
             <button type="button" className="btn btn-danger" disabled={!!busy} onClick={() => void work(asking, async () => {
               if (asking === 'secret') await api.hookSecret(hook.id);
@@ -461,7 +461,7 @@ function HookRow({ hook, events, fields, jsonFields, jsonLimit, history, last, o
           </div>
         </details>}
         {status && <details className="st-more hook-log">
-          <summary>最近投递</summary>
+          <summary>最近发送</summary>
           <ol>{records.map((result, index) =>
             <li key={`${result.at_ms}-${index}`} className={result.cancelled ? '' : result.ok ? 'ok' : 'bad'}>
               <time dateTime={new Date(result.at_ms).toISOString()}>{new Date(result.at_ms).toLocaleString('zh-CN', { hour12: false })}</time>

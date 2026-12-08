@@ -19,7 +19,7 @@ func JSONTemplateFields(event string) []string {
 	if fields == nil {
 		return nil
 	}
-	fields = append(fields, "data")
+	fields = append(fields, "message", "data")
 	switch event {
 	case SongStarted, SongFinished, SongFailed, SongPlayed:
 		fields = append(fields, "from")
@@ -96,6 +96,8 @@ func renderJSONTemplate(event, template string, raw []byte) ([]byte, error) {
 			return eventBody.Event, nil
 		case "at":
 			return eventBody.At, nil
+		case "message":
+			return strings.Join(eventLines(eventBody.Event, eventBody.Data), "\n"), nil
 		case "data":
 			return eventBody.Data, nil
 		}

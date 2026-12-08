@@ -10,7 +10,7 @@ import { EQ_BANDS, eqPreamp, eqPreset, eqWidth, type EQName } from './eq';
 
 // Songs played by the browser itself, on the phone or computer that shows this page.
 
-export interface HereSong extends Slot { title: string; artist: string; album?: string; cover?: string; duration_ms: number; track_id?: number; online?: string; source?: OnlineSong['source']; automatic?: boolean }
+export interface HereSong extends Slot { title: string; artist: string; album?: string; cover?: string; duration_ms: number; track_id?: number; online?: string; source?: OnlineSong['source']; origin?: string; automatic?: boolean }
 type New = Omit<HereSong, 'n'>;
 export interface Here extends QueueScope { songs: HereSong[]; i: number; list: string; mode: PlayMode; on: boolean; waiting: boolean; at: number; since: number; total: number; drift: boolean; seeking: number | null; seekable: MediaRange[]; buffered: MediaRange[]; volume: number; canVolume: boolean; canEQ: boolean; eq: EQName; kbps: number; /** what a smaller copy is made as (#55) */ codec: HereCodec; said: { text: string; n: number } | null }
 
@@ -421,10 +421,10 @@ export const canSendOn = () => typeof window !== 'undefined' && ('WebKitPlayback
  * the page itself, which those devices do not get, so it is said rather than left to puzzle. */
 export async function sendOn(): Promise<string> {
   const a = element() as Picker;
-  if (a.webkitShowPlaybackTargetPicker) { a.webkitShowPlaybackTargetPicker(); return graph ? '用过均衡器后投出去可能没声音，刷新页面再投即可' : ''; }
+  if (a.webkitShowPlaybackTargetPicker) { a.webkitShowPlaybackTargetPicker(); return graph ? '用过音效后投出去可能没声音，刷新页面再投即可' : ''; }
   if (a.remote) {
     try { await a.remote.prompt(); } catch (e) { const n = (e as DOMException).name; return n === 'NotFoundError' ? '附近没找到能投放的设备' : n === 'AbortError' ? '' : '这首还没开始放，先在本机放起来再投'; }
-    return graph ? '用过均衡器后投出去可能没声音，刷新页面再投即可' : '';
+    return graph ? '用过音效后投出去可能没声音，刷新页面再投即可' : '';
   }
   return '这个浏览器不支持从本机投放';
 }
@@ -548,10 +548,10 @@ export function playHere(x: New, how: 'now' | 'next' | 'last' = 'now') {
 }
 
 const ofListed = (t: HereListed): New => t.online && !t.id
-  ? { key: t.online, title: t.title, artist: singer(t.artist), album: singer(t.album), cover: t.cover, duration_ms: t.duration_ms, online: t.online, source: t.source as HereSong['source'] }
+  ? { key: t.online, title: t.title, artist: singer(t.artist), album: singer(t.album), cover: t.cover, duration_ms: t.duration_ms, online: t.online, source: t.source as HereSong['source'], origin: t.origin }
   : ({ key: `t${t.id}`, title: t.title, artist: singer(t.artist), album: singer(t.album), cover: t.cover, duration_ms: t.duration_ms, track_id: t.id });
 export const trackHere = (t: Track): New => ofListed({ ...t, duration_ms: t.duration_ms ?? 0 });
-export const onlineHere = (o: OnlineSong): New => ({ key: o.key, title: o.title, artist: o.artist, album: o.album, cover: o.cover, duration_ms: o.duration_ms, online: o.key, source: o.source });
+export const onlineHere = (o: OnlineSong): New => ({ key: o.key, title: o.title, artist: o.artist, album: o.album, cover: o.cover, duration_ms: o.duration_ms, online: o.key, source: o.source, origin: o.origin });
 
 /** A song of a decision that was shown. */
 export const routeHere = (r: { track_id?: number; title?: string; artist?: string; album?: string; cover?: string; duration_ms?: number }): New => ofListed({ id: r.track_id!, title: r.title ?? '', artist: r.artist ?? '', album: r.album, cover: r.cover, duration_ms: r.duration_ms ?? 0 });
@@ -745,7 +745,7 @@ export function receiveHere(items: import('./api').TVTrack[], index: number, at:
     const failed = () => {
       cleanup();
       if (load === loadID && s.on) here.toggle();
-      reject(new Error('本机没有确认接续，电视继续播放'));
+      reject(new Error('本机没接上，电视继续放'));
     };
     const superseded = () => { cleanup(); reject(new Error('本机播放已变化，电视继续播放')); };
     const playing = () => {

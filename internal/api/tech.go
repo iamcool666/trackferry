@@ -11,6 +11,7 @@ import (
 	"trackferry/internal/library"
 	"trackferry/internal/online"
 	"trackferry/internal/store"
+	"trackferry/internal/subsonic"
 )
 
 // techView is what a song really plays as, said the same way on every screen.
@@ -25,6 +26,10 @@ type techView struct {
 	Origin     string `json:"origin,omitempty"`
 	OriginName string `json:"origin_name,omitempty"`
 	Brand      string `json:"brand,omitempty"`
+	// Upstream 表示 Subsonic 服务器条目的来源分类标识。
+	Upstream string `json:"upstream,omitempty"`
+	// Source 是在线歌实际从哪个音源放的：按键要的那家关着、换了别家代放时才写。
+	Source string `json:"source,omitempty"`
 }
 
 // keptIn says where a library song is kept, for the page to name its source.
@@ -103,18 +108,47 @@ func (s *Server) tech(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "要 track 或 online")
 		return
 	}
+	// 别家代放的：按实际放的那一份说来源和规格。
+	played, playedOrigin := "", ""
+	if c, ok := s.Router.Online.PlayedAs(key); ok {
+		key, played, playedOrigin = c.Source+":"+c.ID, c.Source, c.Origin
+	}
+	candTech, upstream, hasCand := s.Router.Online.CandidateMeta(key)
+	if upstream == "" {
+		upstream = playedOrigin
+	}
+	if upstream == "" {
+		if source, id, ok := strings.Cut(key, ":"); ok && strings.HasPrefix(source, subsonic.Prefix) {
+			if s.Subsonic != nil {
+				upstream = s.Subsonic.ResolveIDOrigin(source, id)
+			} else {
+				upstream = subsonic.ResolveIDOrigin("", id)
+			}
+		}
+	}
 	if t, ok := s.Router.Online.TechOf(key); ok {
-		writeJSON(w, http.StatusOK, viewOf(t, true))
+		v := viewOf(t, true)
+		v.Upstream, v.Source = upstream, played
+		writeJSON(w, http.StatusOK, v)
 		return
 	}
 	if source, id, ok := strings.Cut(key, ":"); ok && s.Cache != nil {
 		if t, ok := s.Cache.Tech(source, id); ok {
-			writeJSON(w, http.StatusOK, viewOf(t, true))
+			v := viewOf(t, true)
+			v.Upstream, v.Source = upstream, played
+			writeJSON(w, http.StatusOK, v)
 			return
 		}
 	}
-	// Every platform serves MP3 here; its bit rate is read once the song is played.
-	writeJSON(w, http.StatusOK, viewOf(online.Tech{Format: "mp3"}, false))
+	if hasCand && candTech.Format != "" {
+		v := viewOf(candTech, candTech.Kbps > 0 || candTech.SampleRate > 0)
+		v.Upstream, v.Source = upstream, played
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
+	v := viewOf(online.Tech{Format: "mp3"}, false)
+	v.Upstream, v.Source = upstream, played
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (s *Server) trackTech(t store.TrackRow) techView {

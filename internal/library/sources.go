@@ -170,7 +170,7 @@ func (l *Library) SetFolder(ctx context.Context, on bool) error {
 		case s.FolderWhy == FolderNotDocker:
 			return ErrSourceRule("音乐文件夹只在 Docker 部署里能用。")
 		case !s.FolderAllowed:
-			return ErrSourceRule("还没有把音乐目录挂进来，先在 compose.yaml 里挂上再打开。")
+			return ErrSourceRule("还没有把音乐文件夹挂进来，先在 compose.yaml 里挂上再打开。")
 		}
 	}
 	return l.toggle(ctx, SourceFiles, on)

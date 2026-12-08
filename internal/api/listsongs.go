@@ -12,10 +12,18 @@ import (
 )
 
 func (s *Server) playlistScope(r *http.Request, source, id string) (key string, rules lists.Listening) {
-	if source == "playlist" && s.Lists != nil {
-		key = s.Lists.PlaylistKey(r.Context(), id)
-		rules = s.Lists.PlaylistListening(r.Context(), key)
+	if s.Lists == nil || id == "" {
+		return
 	}
+	switch source {
+	case "playlist":
+		key = s.Lists.PlaylistKey(r.Context(), id)
+	case "album":
+		key = lists.AlbumKey(id)
+	default:
+		return
+	}
+	rules = s.Lists.PlaylistListening(r.Context(), key)
 	return
 }
 
@@ -25,6 +33,7 @@ type listSong struct {
 	takeover.Item
 	Ref        string // what the list calls it, so a song not in the library can be started from
 	Source     string // the platform an online song is from
+	Origin     string // Subsonic 服务器条目的来源分类标识
 	Album      string
 	Cover      string
 	DurationMS int64
@@ -87,7 +96,7 @@ func (s *Server) collectSongs(w http.ResponseWriter, r *http.Request, source, id
 				continue
 			}
 			seenKey[e.Key] = true
-			songs = append(songs, listSong{Item: takeover.Item{Online: e.Key, Title: e.Title, Artist: e.Artist}, Ref: e.Ref, Source: e.Source, Album: e.Album, Cover: e.Cover, DurationMS: e.DurationMS})
+			songs = append(songs, listSong{Item: takeover.Item{Online: e.Key, Title: e.Title, Artist: e.Artist}, Ref: e.Ref, Source: e.Source, Origin: e.Origin, Album: e.Album, Cover: e.Cover, DurationMS: e.DurationMS})
 		}
 	}
 	if s.Router != nil && s.Router.Online != nil {

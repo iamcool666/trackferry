@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, ApiError, type LayerName } from '../api';
+import { stopLabel } from '../route';
+import { SourceIcon } from './SourceIcon';
 import { length } from '../copy';
 import { position, type Sounding } from '../live';
 import { lineAt, parseLRC, plainLyrics, restAt, spanOf, type Line } from '../lyrics';
@@ -22,13 +24,17 @@ export function useWords(trackID?: number, online?: string): Words | null {
   const [saveError, setSaveError] = useState<number>();
   useEffect(() => {
     if (!key) return;
-    let on = true;
-    (trackID ? api.lyrics(trackID) : api.onlineLyrics(online!)).then((r) => {
+    let on = true, timer: ReturnType<typeof setTimeout> | undefined;
+    // 歌刚开始放时服务器正忙着找这首，歌词可能一时读不到：隔几秒再问，最多问四次
+    const ask = (n: number) => (trackID ? api.lyrics(trackID) : api.onlineLyrics(online!)).then((r) => {
       if (!on) return;
+      // 按歌名找的歌：开头那会儿还不知道放的是哪一份，空着回来的过一会儿再问一次
+      if (!r.lyrics?.trim() && online?.startsWith('name:') && n < 2) { timer = setTimeout(() => ask(2), 8_000); return; }
       const lines = parseLRC(r.lyrics ?? '');
       setGot({ id: key, lines: lines.length ? lines : plainLyrics(r.lyrics ?? ''), timed: lines.length > 0, offset: r.offset_ms ?? 0, from: r.from ?? '' });
-    }).catch(() => {});
-    return () => { on = false; };
+    }).catch(() => { if (on && n < 3) timer = setTimeout(() => ask(n + 1), [3_000, 8_000, 20_000][n]); });
+    ask(0);
+    return () => { on = false; clearTimeout(timer); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   const setOffset = useCallback((ms: number) => {
     const to = Math.max(-60000, Math.min(60000, ms));
@@ -63,11 +69,10 @@ export function useWords(trackID?: number, online?: string): Words | null {
 }
 
 const SIZE = 'trackferry.lyrics.size';
-const fromName: Record<string, string> = { library: '曲库', kuwo: '酷我', kugou: '酷狗', migu: '咪咕', netease: '网易云' };
 const sizes = [{ v: 'small', label: '小' }, { v: '', label: '中' }, { v: 'large', label: '大' }];
 
 /** All of the words. The line being sung stays in view unless the reader has scrolled away; a tap on a line goes there. */
-export function LyricSheet({ words, now, big, seek }: { words: Words; now: Sounding | null; big: boolean; seek?: (ms: number) => void }) {
+export function LyricSheet({ words, now, big, seek, own }: { words: Words; now: Sounding | null; big: boolean; seek?: (ms: number) => void; /** 这首歌实际放的音源：歌词就来自它时不用再注明 */ own?: string }) {
   const box = useRef<HTMLOListElement>(null);
   const [i, setI] = useState(-1);
   const line = useRef(-1);
@@ -159,7 +164,7 @@ export function LyricSheet({ words, now, big, seek }: { words: Words; now: Sound
           );
         })}
       </ol>
-      {words.from && <p className="lyric-from">歌词来自{fromName[words.from] ?? words.from}，这首歌自己没有</p>}
+      {words.from && words.from !== own && <p className="lyric-from">歌词来自<SourceIcon name={words.from} />{stopLabel[words.from as LayerName]}，这首歌自己没有</p>}
       {tools ? (
         <div className="lyric-tools" role="group" aria-label="调整歌词">
           {timed && <div><button type="button" onClick={() => words.setOffset(offset - 100)} aria-label="歌词延后 0.1 秒">−0.1 秒</button><button type="button" className="num" onClick={() => words.setOffset(words.saveError ? offset : 0)} disabled={!offset && !words.saveError} aria-label={words.saveError ? '重试保存歌词校准' : '歌词时间还原'}>{words.saveError ? '重试保存' : offset ? `${offset > 0 ? '提前' : '延后'} ${Math.abs(offset / 1000).toFixed(1)} 秒` : '还原'}</button><button type="button" onClick={() => words.setOffset(offset + 100)} aria-label="歌词提前 0.1 秒">+0.1 秒</button></div>}

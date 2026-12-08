@@ -63,7 +63,7 @@ export function LibraryOrderCard({ onLight }: { onLight: (l: Light) => void }) {
   const state = order.length === 0 ? '没有开着的来源' : order.length === 1 ? `只开了${nameOf(order[0])}` : `${order.length} 个来源`;
   const says = order.length > 1
     ? `同一首歌几处都有时只显示一份，放排在前面的；它连不上就换下一份${merged ? `。现在合并了 ${n(merged)} 首重复的` : ''}`
-    : '下面的曲库可以同时开。开了不止一个，就在这里排先后';
+    : '上面的曲库可以同时开。开了不止一个，就在这里排先后';
 
   return (
     <Setting id="order" icon={icon} title="来源顺序" light={light ?? 'off'} state={state} says={says}>

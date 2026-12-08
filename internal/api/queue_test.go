@@ -73,9 +73,9 @@ func TestSpeakerQueueShowsOnlineSongsBeforePlayingThem(t *testing.T) {
 		t.Fatalf("GET queue: %d %s (%v)", rec.Code, rec.Body, err)
 	}
 	want := []queued{
-		{Pick: takeover.Pick{Slot: takeover.Slot{ID: -2, At: 1}}, Title: "第二首", Artist: "歌手", Cover: "art-2", DurationMS: 210000},
+		{Pick: takeover.Pick{Slot: takeover.Slot{ID: -2, At: 1}}, Title: "第二首", Artist: "歌手", Cover: "art-2", DurationMS: 210000, Source: "netease", Online: "netease:2"},
 		{Pick: takeover.Pick{Slot: takeover.Slot{ID: 99, At: 2}}, Title: "曲库里没有这首歌了"},
-		{Pick: takeover.Pick{Slot: takeover.Slot{ID: -4, At: 3}}, Title: "第四首", Artist: "歌手"},
+		{Pick: takeover.Pick{Slot: takeover.Slot{ID: -4, At: 3}}, Title: "第四首", Artist: "歌手", Source: "netease", Online: "netease:4"},
 	}
 	if queue.Total != len(songs) || !reflect.DeepEqual(queue.Songs, want) {
 		t.Fatalf("unexpected queue: %+v", queue)

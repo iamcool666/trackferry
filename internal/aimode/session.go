@@ -338,7 +338,7 @@ func (s *Service) run(t *turn, id string, c Config, continuous bool, question st
 			step("投放音乐", "正在提交到 "+a.output.name)
 			if err = s.music.submit(ctx, *a); err == nil {
 				if !a.next && a.output.id == id {
-					finish("已提交本音箱播放，等待播放器回读")
+					finish("已让音箱播放，等它确认")
 					return
 				}
 				if a.next && a.output.kind == "speaker" {
@@ -444,7 +444,7 @@ func (s *Service) run(t *turn, id string, c Config, continuous bool, question st
 	if entering {
 		stage = "等待首问"
 	}
-	s.listen(t, id, start, 20*time.Second, true, stage, "音箱唤醒接口已回执，等待新的识别记录")
+	s.listen(t, id, start, 20*time.Second, true, stage, "已唤醒音箱，等你开口")
 }
 
 var errSynthesis = errors.New("语音合成失败")
@@ -465,7 +465,7 @@ func (s *Service) interruptReply(ctx context.Context, id string, step func(strin
 	case err != nil:
 		step("原生回复", "打断或恢复音量失败，继续检查播放器："+err.Error())
 	case sent:
-		step("打断回执", "音箱已接受停止指令，随后尝试播报 AI")
+		step("打断", "音箱已停下，接着播报回答")
 	default:
 		step("原生回复", "已有曲目或播放器状态不足，保留当前播放")
 	}
@@ -531,7 +531,7 @@ func (s *Service) say(ctx context.Context, d store.Device, v Voice, text string,
 	}
 	sent := time.Now()
 	recordSpeech(ctx, v, text, sent)
-	step("投放", "播报接口已回执")
+	step("投放", "音箱已收到播报")
 	if h != nil {
 		select {
 		case <-h.Fetched():
@@ -570,7 +570,7 @@ func (s *Service) say(ctx context.Context, d store.Device, v Voice, text string,
 		case stopped := <-clipDone:
 			clipDone = nil
 			if stopped {
-				step("停止语音循环", "只停止本次语音，停止接口已回执")
+				step("停止语音循环", "只停了这段语音")
 				return true, nil
 			}
 			if h.SpeechDelivered() {
@@ -586,21 +586,21 @@ func (s *Service) say(ctx context.Context, d store.Device, v Voice, text string,
 			if p.Playing() {
 				idleReads = 0
 				if clipEstimated && p.AudioID == "" {
-					step("续听未确认", "语音已提交，播放器仍报告无标识的播放，等待手动唤醒")
+					step("续听未确认", "语音已送出，但没法确认音箱放的是它，等你手动唤醒")
 					return false, errSpeechEnd
 				}
 				if p.AudioID != "" && p.AudioID != clipID {
 					if h != nil && !seen && time.Since(sent) < 3*time.Second {
 						continue
 					}
-					step("续听未确认", "播放器回读了其它音频，保留当前播放")
+					step("续听未确认", "音箱在放别的，不打断")
 					return false, errSpeechEnd
 				}
 				if h != nil && !seen {
 					if p.AudioID == clipID {
-						step("播放确认", "音箱回读到本次语音标识")
+						step("播放确认", "音箱正在放这段语音")
 					} else {
-						step("播放器活动", "音箱正在播放，但未回读语音标识")
+						step("播放器活动", "音箱在放东西，但没法确认是这段语音")
 					}
 				}
 				seen = true
@@ -647,7 +647,7 @@ func (s *Service) submitSpeech(ctx context.Context, d store.Device, text string,
 				return errSpeakerBusy
 			}
 			if !speakerIdle(p) {
-				step("接管播报", "打断已回执，播放器仍是无曲目标识的播放状态，提交 AI 播报")
+				step("接管播报", "已打断，没法确认音箱在放什么，直接播报回答")
 			}
 			if h != nil {
 				return s.speaker.PlaySpeechURL(ctx, d.DeviceID, d.Hardware, h.URL, clipID)
@@ -658,7 +658,7 @@ func (s *Service) submitSpeech(ctx context.Context, d store.Device, text string,
 			return err
 		}
 		if attempt == 0 {
-			info := "没有回读到曲目标识"
+			info := "没法确认音箱在放哪首"
 			if busy.HasMedia() {
 				info = "有曲目信息"
 			}

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -35,7 +36,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,7 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class ChartShow(val label: String) { All("全榜"), Library("只看曲库有的"), Plays("只看能放的") }
+internal enum class ChartShow(val label: String) { All("全榜"), Library("只看曲库有的"), Plays("隐藏放不了的") }
 
 /** 榜单页记住的东西：离开再回来还在原来那张榜、原来那一行。 */
 internal class TvChartsState {
@@ -119,6 +119,9 @@ internal fun TvChartsScreen(nas: NasConnection, state: TvChartsState, gutter: Dp
             ChartShow.Plays -> all.filter { it.playable != null }
         }
     }
+    // 长按一首：收藏、加入歌单、转存到曲库、去搜一下
+    var acting by remember { mutableStateOf<NasTrack?>(null) }
+    acting?.let { t -> TvSongActions(nas, t, onDismiss = { acting = null }, look = { q -> acting = null; look(q) }) }
     // 从这首起按名次往下放，放得了的才排进去
     fun playFrom(entry: ChartEntry?) {
         val ok = rows.filter { it.playable != null }
@@ -126,7 +129,9 @@ internal fun TvChartsScreen(nas: NasConnection, state: TvChartsState, gutter: Dp
         val start = if (entry == null) 0 else ok.indexOfFirst { it.rank == entry.rank }.coerceAtLeast(0)
         play(ok.mapNotNull { it.playable }, start)
     }
-    LaunchedEffect(Unit) {
+    // 第一个榜单按钮等平台列表读到才出现，读到了再把焦点放上去
+    LaunchedEffect(!platforms.isNullOrEmpty()) {
+        if (platforms.isNullOrEmpty()) return@LaunchedEffect
         withFrameNanos {}
         runCatching { firstFocus.requestFocus() }
     }
@@ -158,12 +163,12 @@ internal fun TvChartsScreen(nas: NasConnection, state: TvChartsState, gutter: Dp
             else -> {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("这 ${page.total} 首里，你的曲库有 ${page.library} 首" + if (page.online > 0) "，另有 ${page.online} 首在线能放" else "",
-                            color = Ink, fontSize = if (short) 15.sp else 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(listOfNotNull(said.ifBlank { null },
-                            if (p?.plays == false) "QQ 音乐的歌这里放不了：曲库没有的，按歌名到开着的平台上找" else null,
-                            ago(page.synced)).joinToString("  ·  "),
-                            color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        FitText("这 ${page.total} 首里，你的曲库有 ${page.library} 首" + page.entries.count { it.state == "online" && it.byName }.let { named -> listOfNotNull((page.online - named).takeIf { it > 0 }?.let { "平台有 $it 首" }, named.takeIf { it > 0 }?.let { "按歌名找 $it 首" }).joinToString("、").let { if (it.isEmpty()) "" else "，$it" } },
+                            color = Ink, fontSize = if (short) 15.sp else 18.sp)
+                        FitText(listOfNotNull(said.ifBlank { null },
+                            if (p?.plays == false) "QQ 音乐的歌按歌名找" else null,
+                            ago(page.synced), "长按更多操作").joinToString("  ·  "),
+                            color = Muted, fontSize = 12.sp)
                     }
                     ChartShow.entries.forEach { s -> TvButton(s.label, selected = state.show == s) { state.show = s; state.focused = 0 } }
                     TvButton("按名次放", primary = true, enabled = rows.any { it.playable != null }) { playFrom(null) }
@@ -184,7 +189,8 @@ internal fun TvChartsScreen(nas: NasConnection, state: TvChartsState, gutter: Dp
                 LazyColumn(state = list, modifier = Modifier.fillMaxSize().focusRestorer(), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     itemsIndexed(rows, key = { _, e -> "${id}/${state.show}/${e.rank}" }) { i, e ->
-                        ChartRow(nas, e, short, Modifier.onFocusChanged { if (it.isFocused) state.focused = i }) {
+                        ChartRow(nas, e, short, Modifier.onFocusChanged { if (it.isFocused) state.focused = i },
+                            hold = { e.playable?.let { acting = it } ?: look("${e.title} ${e.artist}".trim()) }) {
                             state.focused = i
                             if (e.playable != null) playFrom(e) else look("${e.title} ${e.artist}".trim())
                         }
@@ -202,12 +208,12 @@ private fun ago(ms: Long): String {
 }
 
 @Composable
-private fun ChartRow(nas: NasConnection, e: ChartEntry, short: Boolean, modifier: Modifier, open: () -> Unit) {
+private fun ChartRow(nas: NasConnection, e: ChartEntry, short: Boolean, modifier: Modifier, hold: () -> Unit, open: () -> Unit) {
     val bitmap = rememberSongArt(nas, e.track?.cover?.ifBlank { null } ?: e.cover, e.title, e.artist, e.album)
     val top = e.rank <= 3
     val mine = e.state == "library"
     Column(Modifier.fillMaxWidth()) {
-        StageTile(modifier.fillMaxWidth(), quiet = true, onClick = open) {
+        StageTile(modifier.fillMaxWidth(), quiet = true, onLongClick = hold, onClick = open) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = if (short) 3.dp else 5.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 // 前三名的名次字最大，和网页一样
                 Text(e.rank.toString().padStart(2, '0'), Modifier.width(44.dp), color = if (top) Accent else Muted,
@@ -215,12 +221,18 @@ private fun ChartRow(nas: NasConnection, e: ChartEntry, short: Boolean, modifier
                 FerryCover(e.title, bitmap, Modifier.size(if (short) 34.dp else 40.dp), radius = 7)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     // 曲库有的歌名标成金色，像网页那样一眼看出来
-                    Text(e.title, color = if (mine) Gold else Ink.copy(alpha = if (e.playable == null) .6f else 1f),
-                        fontSize = if (top) 18.sp else 16.sp, fontWeight = if (mine || top) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(singers(e.artist).joinToString(" / ").ifBlank { "没有歌手信息" }, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    FitText(e.title, color = if (mine) Gold else Ink.copy(alpha = if (e.playable == null) .6f else 1f),
+                        fontSize = if (top) 18.sp else 16.sp, fontWeight = if (mine || top) FontWeight.SemiBold else FontWeight.Medium)
+                    FitText(singers(e.artist).joinToString(" / ").ifBlank { "没有歌手信息" }, color = Muted, fontSize = 12.sp)
                 }
-                Text(when (e.state) { "library" -> "曲库有"; "online" -> if (e.byName) "按歌名找" else "在线"; else -> "放不了" },
-                    color = when (e.state) { "library" -> Gold; "online" -> Teal; else -> Muted }, fontSize = 12.sp)
+                // 在线的标出自哪家，Subsonic 上的歌带服务器角标
+                val online = e.playable?.takeIf { e.state == "online" }
+                when {
+                    e.state == "library" -> Text("曲库有", color = Gold, fontSize = 12.sp)
+                    online == null -> Text("放不了", color = Muted, fontSize = 12.sp)
+                    e.byName || online.source.isBlank() -> Text("按歌名找", color = Teal, fontSize = 12.sp)
+                    else -> SourceTag(online.source, online.origin, Modifier.widthIn(max = 150.dp))
+                }
                 val d = e.track?.duration?.takeIf { it > 0 } ?: e.duration
                 Text(if (d > 0) clock(d) else "", Modifier.width(44.dp), color = Muted, fontSize = 12.sp, textAlign = TextAlign.End)
                 StageIcon(if (e.playable == null) TvGlyph.Search else TvGlyph.Play, Modifier.size(14.dp), if (e.playable == null) Muted else Teal)
@@ -230,4 +242,4 @@ private fun ChartRow(nas: NasConnection, e: ChartEntry, short: Boolean, modifier
     }
 }
 
-private val Gold = Color(0xFFE8C468)
+internal val Gold = Color(0xFFE8C468)

@@ -8,6 +8,7 @@ import (
 // Saved is a found song in a form that can be stored.
 type Saved struct {
 	Source     string `json:"source"`
+	Origin     string `json:"origin,omitempty"` // Subsonic 条目的来源分类标识
 	ID         string `json:"id"`
 	Ref        string `json:"ref,omitempty"`
 	Title      string `json:"title"`
@@ -26,7 +27,7 @@ type Saved struct {
 // Save returns what identifies f. Its address is left out: addresses expire.
 func Save(f *Found) Saved {
 	c := f.Candidate
-	saved := Saved{Source: c.Source, ID: c.ID, Ref: c.ref, Title: c.Title, Artist: c.Artist,
+	saved := Saved{Source: c.Source, Origin: c.Origin, ID: c.ID, Ref: c.ref, Title: c.Title, Artist: c.Artist,
 		DurationMS: f.Stream.Duration.Milliseconds(), ListedMS: c.Duration.Milliseconds(), Kbps: f.Stream.Kbps, SampleRate: f.Stream.SampleRate,
 		Album: c.Album, Cover: c.Cover, Lyric: c.lyric, Format: c.Format}
 	if c.File != (Tech{}) {
@@ -42,7 +43,7 @@ func (s Saved) Found() *Found {
 	if s.File != nil {
 		file = *s.File
 	}
-	return &Found{Candidate: Candidate{Source: s.Source, ID: s.ID, Key: s.Source + ":" + s.ID, ref: s.Ref, Title: s.Title, Artist: s.Artist,
+	return &Found{Candidate: Candidate{Source: s.Source, Origin: s.Origin, ID: s.ID, Key: s.Source + ":" + s.ID, ref: s.Ref, Title: s.Title, Artist: s.Artist,
 		Duration: time.Duration(s.ListedMS) * time.Millisecond, DurationMS: s.ListedMS, Album: s.Album, Cover: s.Cover, Format: s.Format, File: file, lyric: s.Lyric},
 		Stream: Stream{Duration: time.Duration(s.DurationMS) * time.Millisecond, Type: "audio/mpeg", Kbps: s.Kbps, SampleRate: s.SampleRate}}
 }

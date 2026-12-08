@@ -65,6 +65,9 @@ func TestNextSongIsGotReady(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if got := s.Prepared(next, "", ""); got.State != "ready" || got.As == nil || got.As.Source != "kuwo" {
+		t.Fatalf("prepared %+v", got)
+	}
 	p.kuwo = "500" // what is ready is used without asking
 	if f, err := s.TakeOr(context.Background(), next, "", ""); err != nil || f == nil {
 		t.Fatalf("%v", err)
@@ -89,6 +92,21 @@ func TestDeadNextIsSteppedOver(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("b %v c %v", deadB, deadC)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestTwoSongsAreGotReady(t *testing.T) {
+	p := platform{kuwo: kuwo(kitem("1", "晴天", "周杰伦", 0), kitem("2", "稻香", "周杰伦", 0)), migu: `[]`, size: full}
+	s := p.start(t)
+	a, b, c := NameKey("七里香", "周杰伦"), NameKey("晴天", "周杰伦"), NameKey("稻香", "周杰伦")
+	s.Follow([]Want{{Key: a}, {Key: b}, {Key: c}})
+	s.Ahead(a)
+	deadline := time.Now().Add(5 * time.Second)
+	for s.Prepared(b, "", "").State != "ready" || s.Prepared(c, "", "").State != "ready" {
+		if time.Now().After(deadline) {
+			t.Fatalf("b %+v c %+v", s.Prepared(b, "", ""), s.Prepared(c, "", ""))
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

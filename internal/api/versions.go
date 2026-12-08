@@ -8,13 +8,15 @@ import (
 	"time"
 
 	"trackferry/internal/names"
+	"trackferry/internal/online"
 )
 
 // version is one way to play the song on screen: a file of the library or a platform's copy.
 type version struct {
 	TrackID    int64    `json:"track_id,omitempty"`
 	Online     string   `json:"online,omitempty"` // key to play it by
-	Source     string   `json:"source"`           // library | kuwo | kugou | migu | netease
+	Source     string   `json:"source"`           // library | kuwo | kugou | migu | netease | subsonic-*
+	Origin     string   `json:"origin,omitempty"` // Subsonic 条目的来源分类标识
 	Title      string   `json:"title"`
 	Artist     string   `json:"artist"`
 	Album      string   `json:"album,omitempty"`
@@ -70,32 +72,43 @@ func (s *Server) versions(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	found, _ := s.Router.Online.Search(ctx, title+" "+artist)
 	picked := map[string]bool{}
-	var online []version
+	var candidates []online.Candidate
+	var onlineVers []version
 	for _, c := range found {
-		if picked[c.Source] || c.Restricted || c.Key == "" || names.Norm(c.Title) != plain || artist != "" && !names.ArtistMatch(c.Artist, artist) {
+		pickKey := c.Source + "\x00" + c.Origin
+		if picked[pickKey] || c.Restricted || c.Key == "" || names.Norm(c.Title) != plain || artist != "" && !names.ArtistMatch(c.Artist, artist) {
 			continue
 		}
-		picked[c.Source] = true
-		online = append(online, version{Online: c.Key, Source: c.Source, Title: c.Title, Artist: c.Artist, Album: c.Album, Cover: c.Cover, DurationMS: c.DurationMS})
+		picked[pickKey] = true
+		candidates = append(candidates, c)
+		onlineVers = append(onlineVers, version{Online: c.Key, Source: c.Source, Origin: c.Origin, Title: c.Title, Artist: c.Artist, Album: c.Album, Cover: c.Cover, DurationMS: c.DurationMS})
 	}
 	var wg sync.WaitGroup
-	for i := range online {
+	for i := range onlineVers {
+		cand := candidates[i]
 		wg.Add(1)
-		go func(v *version) {
+		go func(v *version, c online.Candidate) {
 			defer wg.Done()
 			f, err := s.Router.Online.Take(ctx, v.Online)
 			if err != nil {
 				v.Error = err.Error()
 				return
 			}
-			v.Tech = viewOf(onlineTech(f.Stream.Kbps, f.Stream.SampleRate), f.Stream.Kbps > 0)
+			// 若音源提供原始高规格文件（如无损 FLAC），展示其原始规格而非兼容转码流规格
+			if c.Format != "" && c.Format != "mp3" && s.Router.Online.Shapes(c.Source) {
+				t := c.File
+				t.Format = c.Format
+				v.Tech = viewOf(t, t.Kbps > 0 || t.SampleRate > 0)
+			} else {
+				v.Tech = viewOf(onlineTech(f.Stream.Kbps, f.Stream.SampleRate), f.Stream.Kbps > 0)
+			}
 			if d := f.Stream.Duration.Milliseconds(); d > 0 {
 				v.DurationMS = d
 			}
-		}(&online[i])
+		}(&onlineVers[i], cand)
 	}
 	wg.Wait()
-	out = append(out, online...)
+	out = append(out, onlineVers...)
 	rank := map[string]int{"hires": 0, "lossless": 1, "high": 2, "standard": 3, "": 4}
 	sort.SliceStable(out, func(i, j int) bool {
 		if (out[i].Error == "") != (out[j].Error == "") {

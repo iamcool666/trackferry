@@ -41,9 +41,9 @@ func (s *Server) netCover(w http.ResponseWriter, r *http.Request, id string) {
 // answer for it tomorrow. Lyrics found are kept.
 const onlineLyricsAgain = 10 * time.Minute
 
-// onlineLyrics gets an online song's lyrics: ?key=. Its own platform first; when that has none,
-// the same way a library song's are found: the library's copy of the song, then the other
-// platforms. Kept once found, misses for a while.
+// onlineLyrics gets an online song's lyrics: ?key=. The copy that really played first, then its own
+// platform; when that has none, the same way a library song's are found: the library's copy of the
+// song, then the other platforms. Kept once found, misses for a while.
 func (s *Server) onlineLyrics(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("key")
 	source, _, ok := strings.Cut(key, ":")
@@ -51,12 +51,26 @@ func (s *Server) onlineLyrics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "要 key")
 		return
 	}
-	if text, from, at, ok, err := s.Store.OnlineLyrics(r.Context(), key); err == nil && ok && (text != "" || time.Since(at) < onlineLyricsAgain) {
-		writeJSON(w, http.StatusOK, map[string]any{"lyrics": text, "from": elsewhere(from, source)})
+	kept, keptFrom, at, hit, err := s.Store.OnlineLyrics(r.Context(), key)
+	hit = hit && err == nil
+	if hit && kept != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"lyrics": kept, "from": elsewhere(keptFrom, source)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
+	// 这首实际放的那一份（按歌名找来的、别家代放的）先问：和正在听的版本对得上，也比按歌名再找一遍快
+	if c, ok := s.Router.Online.PlayedAs(key); ok {
+		if text, err := s.Router.Online.LyricsOf(ctx, c); err == nil && strings.TrimSpace(text) != "" {
+			_ = s.Store.KeepOnlineLyrics(context.WithoutCancel(ctx), key, text, c.Source)
+			writeJSON(w, http.StatusOK, map[string]any{"lyrics": text, "from": elsewhere(c.Source, source)})
+			return
+		}
+	}
+	if hit && time.Since(at) < onlineLyricsAgain {
+		writeJSON(w, http.StatusOK, map[string]any{"lyrics": "", "from": ""})
+		return
+	}
 	if title, artist, ok := online.ByName(key); ok { // a song known by its names only: wherever has them
 		text, from := s.lyricsByName(ctx, title, artist, 0, "")
 		if text == "" && ctx.Err() != nil {

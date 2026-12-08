@@ -32,4 +32,13 @@ rm -f "${TRIM_PKGVAR}/app.pid" 2>/dev/null
 
 echo "$(date '+%Y-%m-%d %H:%M:%S') 升级完成，原有数据与设置保留" >> "${LOG}" 2>/dev/null
 
+# 升级换掉的是 cmd/main 与 server/ 这两个，已经跑着的进程还是升级前拉起来的（环境变量
+# 也是旧的），不重启的话用户看到的还是老行为 —— 比如转存少了缓存目录这一项。
+# upgrade_init 已经停过一次，这里 status 有反应就说明飞牛又拉起来了，再重启一次让它吃新脚本。
+CMD="$(dirname "$0")/main"
+if [ -f "${CMD}" ] && bash "${CMD}" status >/dev/null 2>&1; then
+    bash "${CMD}" restart >> "${LOG}" 2>&1
+    echo "$(date '+%Y-%m-%d %H:%M:%S') 已用新版本重启" >> "${LOG}" 2>/dev/null
+fi
+
 exit 0

@@ -47,7 +47,7 @@ func (f Feiniu) Rows(ctx context.Context, page, size int) ([]Row, int, error) {
 	out := make([]Row, 0, len(songs))
 	for _, s := range songs {
 		t, why := remoteRow(s)
-		out = append(out, Row{Track: t, Skip: why, Name: skippedName(s)})
+		out = append(out, Row{Track: t, FilePath: s.Audio.Path, Skip: why, Name: skippedName(s)})
 	}
 	return out, total, err
 }
@@ -76,6 +76,34 @@ func (f Feiniu) CreatePlaylist(ctx context.Context, name string, cover []byte) (
 		return creator.CreatePlaylist(ctx, name, cover)
 	}
 	return "", ErrPlaylistCreate
+}
+
+// TriggerScan 通知飞牛音乐立即执行媒体目录增量扫描。
+func (f Feiniu) TriggerScan(ctx context.Context) error {
+	if sc, ok := f.FeiniuAPI.(Scanner); ok {
+		return sc.TriggerScan(ctx)
+	}
+	return nil
+}
+
+// RecentRows 拉取飞牛音乐最新入库的曲目行，供新下载音频快速建立索引。
+func (f Feiniu) RecentRows(ctx context.Context, _ string, limit int) ([]Row, error) {
+	rc, ok := f.FeiniuAPI.(interface {
+		RecentSongs(ctx context.Context, size int) ([]feiniu.Song, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	songs, err := rc.RecentSongs(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Row, 0, len(songs))
+	for _, s := range songs {
+		t, why := remoteRow(s)
+		out = append(out, Row{Track: t, FilePath: s.Audio.Path, Skip: why, Name: skippedName(s)})
+	}
+	return out, nil
 }
 
 func feiniuSongs(songs []feiniu.Song) []RemoteSong {

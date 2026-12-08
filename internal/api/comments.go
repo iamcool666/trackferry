@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"trackferry/internal/comments"
+	"trackferry/internal/subsonic"
 )
 
 // Settings of the hot comments; both are on unless turned off.
@@ -68,6 +70,12 @@ func (s *Server) songComments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	// 当在线歌曲来自 Subsonic 聚合的网易云条目时，直接映射为网易云歌曲 ID 以精准获取原曲热评
+	if src, songID, ok := strings.Cut(key, ":"); ok && strings.HasPrefix(src, subsonic.Prefix) {
+		if nid := subsonic.NeteaseSongID(songID); nid != "" {
+			key = "netease:" + nid
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	p, err := s.Comments.Get(ctx, comments.Query{Title: title, Artist: artist, Online: key, Covers: prefs.Covers}, q.Get("tab"), offset)

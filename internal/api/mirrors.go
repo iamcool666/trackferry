@@ -91,7 +91,8 @@ func (s *Server) listImport(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_json", "请求格式不对："+err.Error())
+		logErr("请求格式不对", r.URL.Path, err)
+		writeError(w, http.StatusBadRequest, "bad_json", "请求格式不对，刷新页面再试")
 		return
 	}
 	if !s.hasLists(w) {

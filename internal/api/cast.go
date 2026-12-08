@@ -21,7 +21,7 @@ func (s *Server) castListing() cast.Listing {
 	return l
 }
 
-const noBaseURL = "还没设置 TRACKFERRY_URL（设备取歌用的局域网地址），打开的设备取不到歌"
+const noBaseURL = "还没填取歌地址（设置 → 小爱音箱 → 取歌地址），设备取不到歌"
 
 // castScan searches the network again.
 func (s *Server) castScan(w http.ResponseWriter, _ *http.Request) {

@@ -17,6 +17,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -167,14 +169,7 @@ type response struct {
 		Playlist   *Playlist `json:"playlist"`
 		Song       *Song     `json:"song"`
 		LyricsList *struct {
-			StructuredLyrics []struct {
-				Synced bool `json:"synced"`
-				Offset int  `json:"offset"`
-				Line   []struct {
-					Start *int   `json:"start"`
-					Value string `json:"value"`
-				} `json:"line"`
-			} `json:"structuredLyrics"`
+			StructuredLyrics []structuredLyric `json:"structuredLyrics"`
 		} `json:"lyricsList"`
 		Lyrics *struct {
 			Value string `json:"value"`
@@ -187,50 +182,122 @@ type response struct {
 }
 
 // call asks the server and reads its answer. Errors never carry the address.
+// 只读的接口先看记下的回答（answers.go），写操作做完让相关的回答作废。
 func (c *Client) call(ctx context.Context, method string, q url.Values, r *response) error {
 	if q == nil {
 		q = url.Values{}
 	}
 	q.Set("f", "json")
+	scope := c.scope()
+	ttl, cached := keepFor[method]
+	if method == "search3" && strings.TrimSpace(q.Get("query")) == "" {
+		cached = false // 空关键词是把整个曲库一页页翻一遍（同步曲库用），要的就是此刻的样子
+	}
+	if !cached {
+		_, err := c.ask(ctx, method, q, r)
+		if ms, ok := changes[method]; ok && err == nil {
+			answers.forget(scope, ms)
+		}
+		return err
+	}
+	key := answerKey(scope, method, q) // 签名前算：键里不带登录参数
+	if v, ok := answers.get(key); ok {
+		if v.err != nil {
+			return v.err
+		}
+		if json.Unmarshal(v.body, r) == nil {
+			return nil
+		}
+	}
+	gen := answers.gen(scope)
+	mine := false
+	body, err, ok := answers.share(key, ctx.Done(), func() ([]byte, error) {
+		mine = true
+		return c.ask(ctx, method, q, r)
+	})
+	if !ok { // 等的那次没问成，或者自己等不及了
+		if ctx.Err() != nil {
+			return ErrTimeout
+		}
+		mine = true
+		body, err = c.ask(ctx, method, q, r)
+	}
+	if mine {
+		switch {
+		case err == nil:
+			answers.put(scope, gen, key, body, nil, ttl)
+		case isMiss(err):
+			answers.put(scope, gen, key, nil, err, min(ttl, missFor))
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if !mine && json.Unmarshal(body, r) != nil {
+		return ErrNotSubsonic
+	}
+	return nil
+}
+
+// ask 真去问服务器：每台服务器同时在问的有上限。答得好时把原始回答一并交回，好记下来。
+func (c *Client) ask(ctx context.Context, method string, q url.Values, r *response) ([]byte, error) {
+	gate := answers.gate(c.scope())
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ErrTimeout
+	}
+	defer func() { <-gate }()
+	for {
+		body, retry, err := c.once(ctx, method, q, r)
+		if !retry {
+			return body, err
+		}
+	}
+}
+
+// once 问一次；retry 是该换成十六进制密码再问一次（服务器不认令牌）。
+func (c *Client) once(ctx context.Context, method string, q url.Values, r *response) (body []byte, retry bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint(method, q), nil)
 	if err != nil {
-		return ErrAddress
+		return nil, false, ErrAddress
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) && ue.Timeout() || errors.Is(err, context.DeadlineExceeded) {
-			return ErrTimeout
+			return nil, false, ErrTimeout
 		}
-		return ErrUnreachable
+		return nil, false, ErrUnreachable
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return ErrUnreachable
+		return nil, false, ErrUnreachable
 	}
+	*r = response{}
 	if json.Unmarshal(body, r) != nil || r.Body.Status == "" {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return ErrSignIn
+			return nil, false, ErrSignIn
 		}
-		return ErrNotSubsonic
+		return nil, false, ErrNotSubsonic
 	}
 	if e := r.Body.Error; r.Body.Status != "ok" && e != nil {
 		switch e.Code {
 		case 40, 44: // wrong user or password; 44: not this kind of sign-in
-			return ErrSignIn
+			return nil, false, ErrSignIn
 		case 41: // tokens not supported (LDAP accounts and the like): the hex password then
 			if c.token == "" && !c.plain.Swap(true) {
-				return c.call(ctx, method, q, r)
+				return nil, true, nil
 			}
-			return ErrSignIn
+			return nil, false, ErrSignIn
 		case 20, 30:
-			return ErrTooOld
+			return nil, false, ErrTooOld
 		}
-		return ServerError{Code: e.Code, Message: e.Message}
+		return nil, false, ServerError{Code: e.Code, Message: e.Message}
 	}
-	return nil
+	return body, false, nil
 }
 
 // Info is what a server says about itself.
@@ -265,51 +332,56 @@ func (c *Client) Count(ctx context.Context) (n int64, scanning, ok bool) {
 
 // Song is one song of the server.
 type Song struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	Artist       string `json:"artist"`
-	Album        string `json:"album"`
-	AlbumID      string `json:"albumId"`
-	CoverArt     string `json:"coverArt"`
-	Duration     int    `json:"duration"` // seconds
-	Suffix       string `json:"suffix"`
-	ContentType  string `json:"contentType"`
-	BitRate      int    `json:"bitRate"`
-	Track        int    `json:"track"`
-	DiscNumber   int    `json:"discNumber"`
-	Year         int    `json:"year"`
-	Size         int64  `json:"size"`
-	Path         string `json:"path"`
-	Starred      string `json:"starred"` // when it was starred; empty: it is not
-	Created      string `json:"created"`
-	SamplingRate int    `json:"samplingRate"` // OpenSubsonic
-	BitDepth     int    `json:"bitDepth"`     // OpenSubsonic
-	IsDir        bool   `json:"isDir"`
-	Type         string `json:"type"` // music, podcast…
-	// IsLocal: a file of the server's own, from servers that mix those with songs found
-	// online. Only some send it.
-	IsLocal bool `json:"isLocal"`
+	ID            string      `json:"id"`
+	Title         string      `json:"title"`
+	Artist        string      `json:"artist"`
+	ArtistID      string      `json:"artistId"`
+	DisplayArtist string      `json:"displayArtist"` // OpenSubsonic 完整歌手署名
+	Artists       []ArtistRef `json:"artists"`       // OpenSubsonic 多歌手列表
+	Album         string      `json:"album"`
+	AlbumID       string      `json:"albumId"`
+	CoverArt      string      `json:"coverArt"`
+	Duration      int         `json:"duration"` // seconds
+	Suffix        string      `json:"suffix"`
+	ContentType   string      `json:"contentType"`
+	BitRate       int         `json:"bitRate"`
+	Track         int         `json:"track"`
+	DiscNumber    int         `json:"discNumber"`
+	Year          int         `json:"year"`
+	Size          int64       `json:"size"`
+	Path          string      `json:"path"`
+	Parent        string      `json:"parent"`
+	Starred       string      `json:"starred"` // when it was starred; empty: it is not
+	Created       string      `json:"created"`
+	SamplingRate  int         `json:"samplingRate"` // OpenSubsonic
+	BitDepth      int         `json:"bitDepth"`     // OpenSubsonic
+	IsDir         bool        `json:"isDir"`
+	Type          string      `json:"type"` // music, podcast…
+	IsLocal       bool        `json:"isLocal"`
 }
 
 // Album is an album as the server keeps it; Song is filled when it is read whole.
 type Album struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Artist    string `json:"artist"`
-	ArtistID  string `json:"artistId"`
-	CoverArt  string `json:"coverArt"`
-	SongCount int    `json:"songCount"`
-	Year      int    `json:"year"`
-	Song      []Song `json:"song"`
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	Artist        string      `json:"artist"`
+	ArtistID      string      `json:"artistId"`
+	DisplayArtist string      `json:"displayArtist"`
+	Artists       []ArtistRef `json:"artists"`
+	CoverArt      string      `json:"coverArt"`
+	SongCount     int         `json:"songCount"`
+	Year          int         `json:"year"`
+	Song          []Song      `json:"song"`
 }
 
 // Artist is an artist as the server keeps them; Album is filled when they are read whole.
 type Artist struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	CoverArt   string  `json:"coverArt"`
-	AlbumCount int     `json:"albumCount"`
-	Album      []Album `json:"album"`
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	CoverArt       string  `json:"coverArt"`
+	ArtistImageURL string  `json:"artistImageUrl"`
+	AlbumCount     int     `json:"albumCount"`
+	Album          []Album `json:"album"`
 }
 
 // Playlist is one of the account's playlists; Entry is filled when it is read whole.
@@ -387,9 +459,20 @@ func (c *Client) Stream(id string, kbps int) string {
 	return c.endpoint("stream", url.Values{"id": {id}, "format": {"mp3"}, "maxBitRate": {strconv.Itoa(kbps)}, "estimateContentLength": {"true"}})
 }
 
-// Original is the address of a song's file as the server keeps it, not converted.
+// Original 返回不限码率、不经转码的原始音频流地址。
 func (c *Client) Original(id string) string {
-	return c.endpoint("stream", url.Values{"id": {id}, "format": {"raw"}})
+	return c.endpoint("stream", url.Values{"id": {id}, "format": {"raw"}, "maxBitRate": {"0"}})
+}
+
+// Download 返回标准 Subsonic 的原始文件下载端点地址。
+func (c *Client) Download(id string) string {
+	return c.endpoint("download", url.Values{"id": {id}})
+}
+
+// StartScan 触发 Subsonic 服务器执行曲库增量扫描。
+func (c *Client) StartScan(ctx context.Context) error {
+	var r response
+	return c.call(ctx, "startScan", nil, &r)
 }
 
 // Seconds is a duration in seconds as the API counts.
@@ -478,32 +561,160 @@ func (c *Client) PutInPlaylist(ctx context.Context, playlist, id string, on bool
 	return true, c.call(ctx, "updatePlaylist", q, &r)
 }
 
-// Lyrics reads a song's lyrics as LRC when the server keeps them by song (OpenSubsonic), else
-// by title and artist, as plain text.
-func (c *Client) Lyrics(ctx context.Context, s Song) (string, error) {
-	var r response
-	if c.call(ctx, "getLyricsBySongId", url.Values{"id": {s.ID}}, &r) == nil && r.Body.LyricsList != nil {
-		for _, l := range r.Body.LyricsList.StructuredLyrics {
-			var b strings.Builder
-			for _, line := range l.Line {
-				if l.Synced && line.Start != nil {
-					ms := *line.Start + l.Offset
-					ms = max(ms, 0)
-					fmt.Fprintf(&b, "[%02d:%02d.%02d]", ms/60000, ms/1000%60, ms%1000/10)
+type structuredLyric struct {
+	Lang   string `json:"lang"`
+	Synced bool   `json:"synced"`
+	Offset int    `json:"offset"`
+	Line   []struct {
+		Start *int   `json:"start"`
+		Value string `json:"value"`
+	} `json:"line"`
+}
+
+// inlineMetaRe 匹配行内残留的控制标签或畸形负时间戳（如 [ver:v1.0]、[00:-1.000]）。
+var inlineMetaRe = regexp.MustCompile(`^\s*(?:\[[a-zA-Z0-9_-]+:[^\]]*\]|\[\d+:-?[0-9.:-]+\])\s*`)
+
+func cleanLyricValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	for {
+		next := strings.TrimSpace(inlineMetaRe.ReplaceAllString(s, ""))
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return s
+}
+
+func isTranslationLang(lang string) bool {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	return l == "zh" || l == "zho" || l == "chi" || strings.HasPrefix(l, "zh-") || strings.HasPrefix(l, "zh_")
+}
+
+func isPlaceholderLyrics(s string) bool {
+	l := strings.ToLower(strings.TrimSpace(s))
+	if l == "" {
+		return true
+	}
+	return strings.Contains(l, "lyrics not found") ||
+		strings.Contains(l, "getlyricsbysongid") ||
+		l == "no lyrics" || l == "暂无歌词"
+}
+
+type timedLine struct {
+	ms   int
+	text string
+}
+
+func formatStructuredLyrics(items []structuredLyric) string {
+	var syncedTracks [][]timedLine
+	var syncedLangs []string
+	var plainFallback string
+
+	for _, item := range items {
+		if item.Synced {
+			var lines []timedLine
+			for _, ln := range item.Line {
+				if ln.Start == nil {
+					continue
 				}
-				b.WriteString(line.Value)
-				b.WriteByte('\n')
+				val := cleanLyricValue(ln.Value)
+				if val == "" {
+					continue
+				}
+				ms := max(*ln.Start+item.Offset, 0)
+				lines = append(lines, timedLine{ms: ms, text: val})
 			}
-			if t := strings.TrimSpace(b.String()); t != "" {
-				return t, nil
+			if len(lines) > 0 {
+				syncedTracks = append(syncedTracks, lines)
+				syncedLangs = append(syncedLangs, item.Lang)
+				continue
 			}
 		}
+		if plainFallback == "" {
+			var pb strings.Builder
+			for _, ln := range item.Line {
+				if val := cleanLyricValue(ln.Value); val != "" {
+					pb.WriteString(val)
+					pb.WriteByte('\n')
+				}
+			}
+			plainFallback = strings.TrimSpace(pb.String())
+		}
+	}
+
+	if len(syncedTracks) == 0 {
+		if isPlaceholderLyrics(plainFallback) {
+			return ""
+		}
+		return plainFallback
+	}
+
+	primary := syncedTracks[0]
+	var trans []timedLine
+	if len(syncedTracks) > 1 {
+		for i := 1; i < len(syncedTracks); i++ {
+			if isTranslationLang(syncedLangs[i]) && !isTranslationLang(syncedLangs[0]) {
+				trans = syncedTracks[i]
+				break
+			}
+		}
+		if trans == nil && !isTranslationLang(syncedLangs[0]) && isTranslationLang(syncedLangs[1]) {
+			trans = syncedTracks[1]
+		}
+	}
+
+	merged := make([]timedLine, 0, len(primary)+len(trans))
+	merged = append(merged, primary...)
+	// 若存在中文译文轨，将毫秒级微小偏差（≤350ms）吸附到主歌词行时间戳，并按时间稳定排序为标准双语 LRC
+	for _, tr := range trans {
+		snap := tr.ms
+		bestDiff := 351
+		sameText := false
+		for _, p := range primary {
+			diff := p.ms - tr.ms
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff < bestDiff {
+				bestDiff = diff
+				snap = p.ms
+				sameText = strings.EqualFold(strings.TrimSpace(p.text), strings.TrimSpace(tr.text))
+			}
+		}
+		if sameText || tr.text == "//" {
+			continue
+		}
+		merged = append(merged, timedLine{ms: snap, text: tr.text})
+	}
+	slices.SortStableFunc(merged, func(a, b timedLine) int {
+		return a.ms - b.ms
+	})
+
+	var b strings.Builder
+	for _, ln := range merged {
+		fmt.Fprintf(&b, "[%02d:%02d.%02d]%s\n", ln.ms/60000, ln.ms/1000%60, ln.ms%1000/10, ln.text)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// Lyrics 优先通过 OpenSubsonic getLyricsBySongId 获取结构化同步/双语歌词并格式化为 LRC，
+// 若服务端不支持或无结果则回退到 getLyrics。
+func (c *Client) Lyrics(ctx context.Context, s Song) (string, error) {
+	var r response
+	if s.ID != "" && c.call(ctx, "getLyricsBySongId", url.Values{"id": {s.ID}}, &r) == nil && r.Body.LyricsList != nil {
+		if text := formatStructuredLyrics(r.Body.LyricsList.StructuredLyrics); text != "" {
+			return text, nil
+		}
+	}
+	if strings.TrimSpace(s.Title) == "" {
+		return "", nil
 	}
 	r = response{}
 	if err := c.call(ctx, "getLyrics", url.Values{"artist": {s.Artist}, "title": {s.Title}}, &r); err != nil {
 		return "", err
 	}
-	if r.Body.Lyrics == nil {
+	if r.Body.Lyrics == nil || isPlaceholderLyrics(r.Body.Lyrics.Value) {
 		return "", nil
 	}
 	return strings.TrimSpace(r.Body.Lyrics.Value), nil

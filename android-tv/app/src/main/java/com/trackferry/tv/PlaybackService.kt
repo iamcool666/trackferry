@@ -83,8 +83,8 @@ class PlaybackService : MediaSessionService() {
             try {
                 val more = withContext(Dispatchers.IO) { nas.drift() }
                 if (player.mediaItemCount == 0 || player.getMediaItemAt(0).mediaId != first) return
-                val had = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId.split('/').getOrNull(1) }
-                val add = more.map { it.mediaItem(true) }.filter { had.add(it.mediaId.split('/').getOrNull(1)) }
+                val had = (0 until player.mediaItemCount).mapTo(HashSet()) { mediaRef(player.getMediaItemAt(it).mediaId) }
+                val add = more.map { it.mediaItem(true) }.filter { had.add(mediaRef(it.mediaId)) }
                 if (add.isNotEmpty()) {
                     if (player.repeatMode == Player.REPEAT_MODE_OFF) player.setMode("loop")
                     player.addMediaItems(add.take(MAX_QUEUE - player.mediaItemCount))

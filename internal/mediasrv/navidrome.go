@@ -159,7 +159,7 @@ func (n *Navidrome) row(s subsonic.Song) library.Row {
 	if s.CoverArt != "" {
 		t.Cover = n.prefix + s.CoverArt
 	}
-	return library.Row{Track: t, Name: name}
+	return library.Row{Track: t, FilePath: s.Path, Name: name}
 }
 
 // root is how the library page names where the songs come from.
@@ -287,6 +287,32 @@ func (n *Navidrome) PutInPlaylist(ctx context.Context, playlist, guid string, on
 	}
 	changed, err := c.PutInPlaylist(ctx, playlist, guid, on)
 	return changed, n.done(err)
+}
+
+// TriggerScan 通知 Navidrome 立即扫描媒体目录。
+func (n *Navidrome) TriggerScan(ctx context.Context) error {
+	c, err := n.client()
+	if err != nil {
+		return err
+	}
+	return n.done(c.StartScan(ctx))
+}
+
+// RecentRows 按标题搜索 Navidrome 中刚刚扫描入库的候选曲目。
+func (n *Navidrome) RecentRows(ctx context.Context, title string, limit int) ([]library.Row, error) {
+	c, err := n.client()
+	if err != nil {
+		return nil, err
+	}
+	songs, err := c.Search(ctx, title, max(limit, 20), 0)
+	if err = n.done(err); err != nil {
+		return nil, err
+	}
+	out := make([]library.Row, 0, len(songs))
+	for _, s := range songs {
+		out = append(out, n.row(s))
+	}
+	return out, nil
 }
 
 func remoteSongs(songs []subsonic.Song) []library.RemoteSong {

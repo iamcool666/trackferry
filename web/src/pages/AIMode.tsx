@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Device } from '../api';
 import { aiJSON, send } from './ai-api';
 import { SourceIcon } from '../components/SourceIcon';
+import { sourceDisplayName } from '../route';
 import { Pick } from '../components/Pick';
 import { Sheet } from '../components/Sheet';
 import { AIHistory } from './AIHistory';
@@ -146,7 +147,7 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
         await player.current.resume();
       }
       const response = await send('POST', '/preview', { voice: draft.speech, text: sampleText, device }, signal);
-      if (device) { setFeedback({ text: '已向音箱提交试听，可在音箱旁确认声音。' }); return; }
+      if (device) { setFeedback({ text: '已送到音箱试听，到音箱旁听听声音。' }); return; }
       const audio = player.current;
       if (!audio) return;
       const buffer = await audio.decodeAudioData(await response.arrayBuffer());
@@ -183,7 +184,7 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
     </footer>}>
       {draft ? <fieldset className="ai-editor" disabled={!!busy}>
       <legend className="ai-sr">AI 问答配置</legend>
-      <p className="ai-beta-note" role="note">实验性功能：还在随真实使用调整，不同型号音箱的打断、收音表现不一样，设置和行为以后可能会变。出了问题在“运行记录”里能看到每一步，反馈时附上它最有用。</p>
+      <p className="ai-beta-note" role="note">实验性功能，不同音箱表现不一。出问题时附上“运行记录”反馈。</p>
       <div className="ai-console">
         <aside className="ai-sidebar">
           <nav aria-label="AI 问答配置">{sections.map(([id, title]) => <button key={id} type="button" aria-current={id === tab ? 'page' : undefined} onClick={() => { setTab(id); setFeedback(undefined); }}>{title}<span aria-hidden="true">›</span></button>)}</nav>
@@ -254,7 +255,7 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
               </div>
               <p className="ai-note">试找会查曲库和目标设备，无需启动播放。</p>
               {musicResult && <div className="ai-music-result">
-                {musicResult.candidates?.map((t, i) => <div className="ai-music-track" key={`${t.title}-${t.artist}-${t.album}-${i}`}><strong>{t.title}</strong><span>{[t.artist, t.album].filter(Boolean).join(' · ')}</span><small>{({ library: '曲库', netease: '网易云', migu: '咪咕', kugou: '酷狗', kuwo: '酷我' } as Record<string, string>)[t.source] ?? t.source}</small></div>)}
+                {musicResult.candidates?.map((t, i) => <div className="ai-music-track" key={`${t.title}-${t.artist}-${t.album}-${i}`}><strong>{t.title}</strong><span>{[t.artist, t.album].filter(Boolean).join(' · ')}</span><small><SourceIcon name={t.source} />{sourceDisplayName(t.source)}</small></div>)}
                 <output className="ai-answer"><span>{musicResult.tool ? '找歌结果' : '问答回复'}{musicResult.destination && ` · ${musicResult.destination}`}</span>{musicResult.text}</output>
               </div>}
             </div>
@@ -262,7 +263,7 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
           {tab === 'devices' && <>
             <PanelTitle title="启用音箱" note="与当前小米账号的音箱共用接入和识别设置。" />
             <label className="ai-field"><span>进入口令</span><input value={draft.phrase} maxLength={30} onChange={(e) => setDraft({ ...draft, phrase: e.target.value })} /></label>
-            <div className="ai-device-list">{available.length === 0 && <p className="ai-note">当前账号还没有音箱，请先在上方同步。</p>}{targets.map((d) => {
+            <div className="ai-device-list">{available.length === 0 && <p className="ai-note">当前账号还没有音箱，先回音箱页点「从小米同步」。</p>}{targets.map((d) => {
               const target = draft.devices.find((item) => item.id === d.device_id);
               return <div className={`ai-device ${initially === d.device_id ? 'ai-device-focus' : ''}`} key={d.device_id}><label><input type="checkbox" checked={!!target} disabled={(!d.in_account || d.mode === 'off') && !target} onChange={(e) => updateTarget(d.device_id, e.target.checked)} /><span><strong>{displayName(d)}</strong><small>{d.hardware} · {!d.in_account ? '已不在账号中' : d.mode === 'off' ? '需设为观察或接管' : d.presence === 'online' ? '在线' : '离线'}</small></span></label>
                 {target && d.in_account && <label className="ai-continue"><input type="checkbox" disabled={!d.can_wake || d.mode === 'off'} checked={target.continuous} onChange={(e) => updateTarget(d.device_id, true, e.target.checked)} />每次答完后继续收音（实验）</label>}</div>;
@@ -271,7 +272,7 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
             <p className="ai-note">先说「小爱同学，{draft.phrase}」。听到进入提示后，等收音灯亮再说第一句。没有自动开麦时，再喊「小爱同学」就能继续。</p>
           </>}
           {tab === 'history' && <>
-            <PanelTitle title="运行记录" note="每次主动唤醒是一场会话。打开会话，再点一轮查看完整回答和各阶段回执。" />
+            <PanelTitle title="运行记录" note="每次主动唤醒是一场会话。打开会话，再点一轮看完整回答和每一步。" />
             <AIHistory devices={devices} />
           </>}
         </div>

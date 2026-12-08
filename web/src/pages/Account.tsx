@@ -19,12 +19,13 @@ import { ThisDevice } from '../components/ThisDevice';
 import { Sources } from '../components/Sources';
 import { QualityCard } from '../components/QualityCard';
 import { ServersCard } from '../components/Servers';
+import { AcquireCard } from '../components/AcquireCard';
 import { StorageCard } from '../components/Storage';
 import { CommentsCard } from '../components/Comments';
 import { useBackdrop } from '../stage/Stage';
 import { LinkAccount } from '../components/LinkAccount';
 import { AppsDownload } from '../components/AppsDownload';
-import { explainSync, timeAgo } from '../copy';
+import { explainSync, qqGroup, timeAgo } from '../copy';
 import fish from '../assets/brand/fish-mark.webp';
 import word from '../assets/brand/wordmark.svg';
 import { Funding } from '../components/Funding';
@@ -38,7 +39,7 @@ const groups = [
   ['曲库', [['feiniu', '飞牛音乐'], ['navidrome', 'Navidrome'], ['jellyfin', 'Jellyfin'], ['emby', 'Emby'], ['folder', '音乐文件夹'], ['order', '来源顺序'], ['lists', '收藏和歌单']]],
   ['播放', [['quality', '音质']]],
   ['小爱音箱', [['xiaomi', '小米账号'], ['address', '取歌地址'], ['listen', '听歌识别'], ['playing', '连续播放']]],
-  ['找歌', [['sources', '线上音源'], ['servers', 'Subsonic 服务器'], ['comments', '歌曲热评']]],
+  ['找歌', [['sources', '在线音源'], ['servers', 'Subsonic 服务器'], ['acquire', '转存'], ['comments', '歌曲热评']]],
   ['设备与安全', [['storage', '缓存与空间'], ['me', '这台设备'], ['home', 'Home Assistant'], ['hooks', '事件推送'], ['password', '管理密码']]],
   ['', [['about', '关于']]],
 ] as const;
@@ -92,6 +93,7 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
   const orderLight = useCallback((l: Light) => { setLights((x) => ({ ...x, order: l === 'off' ? undefined : l })); setLibs((x) => ({ ...x, order: l })); }, []);
   const sourceLight = useCallback((l: Light) => setLights((x) => ({ ...x, sources: l })), []);
   const serverLight = useCallback((l: Light) => setLights((x) => ({ ...x, servers: l })), []);
+  const acquireLight = useCallback((l: Light) => setLights((x) => ({ ...x, acquire: l === 'ok' ? undefined : l })), []);
   const addressLight = useCallback((l: Light) => setLights((x) => ({ ...x, address: l === 'ok' ? undefined : l })), []);
   const storageLight = useCallback((l: Light) => setLights((x) => ({ ...x, storage: l === 'ok' ? undefined : l })), []);
   const homeLight = useCallback((l: Light) => setLights((x) => ({ ...x, home: l })), []);
@@ -199,6 +201,7 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
       <SettingGroup title="找歌">
       <Sources onLight={sourceLight} />
       <ServersCard onLight={serverLight} />
+      <AcquireCard onLight={acquireLight} />
       <CommentsCard />
       </SettingGroup>
 
@@ -244,7 +247,7 @@ function PasswordCard({ onLogout }: { onLogout: () => void }) {
       actions={<>{!open && <button className="btn" onClick={() => setOpen(true)}>修改密码</button>}<button className="btn btn-quiet" onClick={onLogout}>退出登录</button></>}>
       {msg && <p className={msg.ok ? 'ok-text' : 'field-error'}>{msg.text}</p>}
       {open && (
-        <form className="form form-inline" onSubmit={submit}>
+        <form className="pw-form" onSubmit={submit}>
           <label className="field"><span>当前密码</span><input type="password" value={cur} onChange={(e) => setCur(e.target.value)} autoComplete="current-password" required /></label>
           <label className="field"><span>新密码（至少 8 位）</span><input type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" minLength={8} required /></label>
           <div className="card-actions">
@@ -315,7 +318,7 @@ function Crew() {
       <div className="crew-codes">
         <figure className="crew-code crew-qq">
           <img src={qrQQ} alt="QQ 交流群二维码" width={333} height={333} loading="lazy" />
-          <figcaption><b>QQ 交流群</b><small>群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span></small></figcaption>
+          <figcaption><b>QQ 交流群</b><small>群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span></small><a className="crew-join" href={qqGroup} target="_blank" rel="noreferrer">一键加群<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg></a></figcaption>
         </figure>
         <figure className="crew-code crew-wx">
           <img src={qrWX} alt="微信赞赏二维码" width={333} height={333} loading="lazy" />
@@ -425,8 +428,8 @@ function EarlySwitch({ up, onStatus }: { up: UpdateStatus; onStatus: (u: UpdateS
         <div>
           <b>抢先更新</b>
           <small>{on
-            ? '已打开：有新版本时，这页会出现「更新到」按钮，点了就装。关掉后不再抢先装，已经装上的版本照常用，等应用中心追上来再换回去。'
-            : '打开后，新版本一发布就能在这页直接装，不用等应用中心审核。装之前会先备份数据，新版本起不来会自动退回原来的版本。'}</small>
+            ? '已打开：有新版本时这里会出现「更新到」按钮。'
+            : '新版本一发布就能在这里装，装前自动备份，起不来会自动退回。'}</small>
           {on && <small>个别版本改的是安装包本身（比如端口、权限），那部分仍要等应用中心更新才生效，更新说明里会写明。</small>}
         </div>
         <label className="switch"><input type="checkbox" role="switch" checked={on} disabled={busy || !!up.install} onChange={(e) => void set(e.target.checked)} aria-label="抢先更新" /><span /></label>

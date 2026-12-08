@@ -44,7 +44,7 @@ export function CastDevices() {
   return <>
     <header className="cast-head"><h2>投放</h2>{available && <button type="button" className="btn btn-quiet" disabled={!!list?.scanning} onClick={() => void scan()}>{list?.scanning ? '正在搜索…' : '重新搜索'}</button>}</header>
     {available && <>
-      <p className="muted">打开的设备会和电视一样出现在“切换到”里：放歌、暂停、切歌、跳进度、调音量都由服务器直接控制，手机关了也照样放。</p>
+      <p className="muted">打开的设备会出现在「播放到」和「切换输出」里，由服务器直接控制，手机关了也照样放。</p>
       {list && !list.devices.length && <p className="muted">{list.scanning ? '正在局域网里找 DLNA 和 Chromecast 设备…' : list.error || '局域网里没找到 DLNA 或 Chromecast 设备。确认设备已开机、和服务器在同一个网段。'}</p>}
       {!!list?.devices.length && <ul>{list.devices.map((d) => {
         const state = d.on ? (d.online ? '在线' : d.present ? '连接中' : '不在网络上') : d.present ? '未打开' : '';

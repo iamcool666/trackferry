@@ -37,6 +37,7 @@ type Reading struct {
 // Candidate is a song a platform offers.
 type Candidate struct {
 	Source     string        `json:"source"`
+	Origin     string        `json:"origin,omitempty"` // Subsonic 条目的来源分类标识（如 qq、netease、qishui 等）
 	ID         string        `json:"-"`
 	Key        string        `json:"key,omitempty"` // names it to Take
 	ref        string        // second platform ID, when resolving needs one
@@ -78,6 +79,16 @@ type Labeled interface {
 	Label() string
 	Kind() string
 	Brand() string // the software it runs, lower case: navidrome, gonic… "" when unknown
+}
+
+// Badged 是用户为自己添加的音源换上的角标图片（data URL）。
+type Badged interface {
+	Badge() string
+}
+
+// SlowSource 表示异地或实时聚合型音源，可声明比默认平台更宽裕的搜索超时预算。
+type SlowSource interface {
+	SearchBudget() time.Duration
 }
 
 // Kinds of failure.
@@ -129,6 +140,7 @@ type Health struct {
 	Label     string `json:"label,omitempty"` // what people call it, for a platform not built in
 	Kind      string `json:"kind,omitempty"`
 	Brand     string `json:"brand,omitempty"`
+	Badge     string `json:"badge,omitempty"` // 用户自选的角标图片
 	Enabled   bool   `json:"enabled"`
 	OK        int    `json:"ok"`
 	Failed    int    `json:"failed"`
@@ -175,6 +187,8 @@ type Service struct {
 	quality atomic.Value // Quality
 	techMu  sync.Mutex
 	tech    map[string]Tech // what each played song really was
+	// as 记下按某个键要的歌实际是哪一份：键所属的平台关着、只知道歌名时，放的是别家找到的同一首。
+	as map[string]Candidate
 
 	ahead ahead // songs found not to play, and the next ones got ready
 
@@ -272,6 +286,9 @@ func (s *Service) Health() []Health {
 		if l, ok := e.src.(Labeled); ok {
 			h.Label, h.Kind, h.Brand = l.Label(), l.Kind(), l.Brand()
 		}
+		if b, ok := e.src.(Badged); ok {
+			h.Badge = b.Badge()
+		}
 		if time.Now().Before(e.open) {
 			h.OpenUntil = e.open.UnixMilli()
 		}
@@ -360,7 +377,7 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 	if tell == nil {
 		tell = func(Outcome) {}
 	}
-	ctx, cancel := context.WithTimeout(ctx, totalBudget)
+	ctx, cancel := context.WithTimeout(ctx, s.findBudget())
 	defer cancel()
 	srcs := s.all()
 	outs := make([]Outcome, len(srcs))
@@ -386,7 +403,11 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 		wg.Go(func() {
 			start := time.Now()
 			tell(Outcome{Source: e.src.Name(), State: StateAsking, Detail: "正在搜", Candidates: []Candidate{}})
-			sctx, done := context.WithTimeout(ctx, searchTimeout)
+			budget := searchTimeout
+			if slow, ok := e.src.(SlowSource); ok && slow.SearchBudget() > budget {
+				budget = slow.SearchBudget()
+			}
+			sctx, done := context.WithTimeout(ctx, budget)
 			defer done()
 			s.sem <- struct{}{}
 			cands, err := s.search(sctx, e.src, query)
@@ -793,6 +814,19 @@ func (s *Service) TechOf(key string) (Tech, bool) {
 	return t, ok
 }
 
+// CandidateMeta 返回搜索或列表缓存过的候选曲目原始技术规格及其原始来源平台。
+func (s *Service) CandidateMeta(key string) (Tech, string, bool) {
+	c, ok := s.candidate(key)
+	if !ok {
+		return Tech{}, "", false
+	}
+	t := c.File
+	if c.Format != "" {
+		t.Format = c.Format
+	}
+	return t, c.Origin, true
+}
+
 // freely is a source asked without its session.
 type freely struct {
 	Source
@@ -1184,7 +1218,22 @@ func unaddressed(err error) error {
 
 type httpError int
 
-func (e httpError) Error() string { return fmt.Sprintf("平台返回 HTTP %d", int(e)) }
+// Error says what the platform's answer means for the one who asked; the code itself stays
+// in the value for logs and tests.
+func (e httpError) Error() string {
+	switch c := int(e); {
+	case c == 401 || c == 403:
+		return "平台这次不让读，可能是限制了访问，过一会儿再试"
+	case c == 404:
+		return "平台上已经没有这一项了"
+	case c == 429:
+		return "问平台问得太勤了，过一会儿再试"
+	case c >= 500:
+		return "平台那边暂时出错了，过一会儿再试"
+	default:
+		return fmt.Sprintf("平台没有给出内容（%d）", c)
+	}
+}
 
 // looksAudio reads the first bytes of a whole-track answer and says whether they are an audio
 // container. The body is put back together, so a response that does hold audio is returned as
@@ -1247,7 +1296,9 @@ func (s *Service) alternate(ctx context.Context, f *Found, tried string) (string
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 // hosts are the only domains TrackFerry talks to, directly or through redirects.
-var hosts = []string{"kuwo.cn", "kugou.com", "migu.cn", "music.163.com", "music.126.net", "y.qq.com", "y.gtimg.cn"}
+// 163cn.tv and 163.cn are where the 网易云 app's share links point: they only send on to
+// music.163.com, and PlaylistLink reads that one answer without following it.
+var hosts = []string{"kuwo.cn", "kugou.com", "migu.cn", "music.163.com", "music.126.net", "y.qq.com", "y.gtimg.cn", "163cn.tv", "163.cn"}
 
 func allowedHost(h string) bool {
 	for _, d := range hosts {
@@ -1306,11 +1357,49 @@ func ServerClient(hostport string) *http.Client {
 	return &http.Client{Transport: guard{tr, func(u *url.URL) bool { return only(HostPort(u)) }}, CheckRedirect: redirects}
 }
 
-func redirects(_ *http.Request, via []*http.Request) error {
+type serverRedirectKey struct{}
+
+// PublicClient 返回仅允许连接公网单播地址（拒绝任何私网/回环地址）的通用媒体拉取客户端，
+// 用于拉取授信音源返回的外部公开封面图床等静态资源。
+func PublicClient() *http.Client {
+	tr := &http.Transport{DialContext: dialPublicOnly(), TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: 6 * time.Second,
+		MaxIdleConnsPerHost: 4, IdleConnTimeout: time.Minute, ForceAttemptHTTP2: true}
+	return &http.Client{Transport: guard{tr, func(u *url.URL) bool { return u.Scheme == "http" || u.Scheme == "https" }}, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) > 4 {
+			return errors.New("too many redirects")
+		}
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		return nil
+	}}
+}
+
+func redirects(req *http.Request, via []*http.Request) error {
 	if len(via) > 4 {
 		return errors.New("too many redirects")
 	}
+	// 当首跳目标是用户显式授信添加的音乐服务器（如 Subsonic）时，允许其 302 重定向到外部公网音频/图片 CDN；
+	// 同时剥离潜在的认证头，且底层 dial 仍强制走公网 IP 校验，杜绝私网 SSRF。
+	if len(via) > 0 && servers.has(HostPort(via[0].URL)) {
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		*req = *req.WithContext(context.WithValue(req.Context(), serverRedirectKey{}, true))
+	}
 	return nil
+}
+
+func dialPublicOnly() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	public := &net.Dialer{Timeout: 4 * time.Second, Control: func(_, addr string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(addr)
+		if err != nil {
+			return err
+		}
+		if ip := ap.Addr().Unmap(); ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return errors.New("refusing a private address")
+		}
+		return nil
+	}}
+	return public.DialContext
 }
 
 // dial refuses private addresses, except for the servers people added.
@@ -1386,10 +1475,26 @@ type guard struct {
 }
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Scheme != "http" && r.URL.Scheme != "https" || !g.ok(r.URL) {
+	relayed, _ := r.Context().Value(serverRedirectKey{}).(bool)
+	if r.URL.Scheme != "http" && r.URL.Scheme != "https" || (!relayed && !g.ok(r.URL)) {
 		return nil, errors.New("host not allowed")
 	}
 	return g.next.RoundTrip(r)
+}
+
+func (s *Service) findBudget() time.Duration {
+	for _, e := range s.all() {
+		s.mu.Lock()
+		on := e.enabled && !time.Now().Before(e.open)
+		s.mu.Unlock()
+		if !on {
+			continue
+		}
+		if slow, ok := e.src.(SlowSource); ok && slow.SearchBudget()+1500*time.Millisecond > totalBudget {
+			return slow.SearchBudget() + 1500*time.Millisecond
+		}
+	}
+	return totalBudget
 }
 
 // maxOffered bounds the songs shown that can still be picked.
@@ -1417,7 +1522,11 @@ func (s *Service) Search(ctx context.Context, q string) ([]Candidate, []Outcome)
 		}
 		wg.Go(func() {
 			start := time.Now()
-			c, done := context.WithTimeout(ctx, 4*time.Second)
+			wait := 4 * time.Second
+			if slow, ok := e.src.(SlowSource); ok && slow.SearchBudget() >= wait {
+				wait = slow.SearchBudget() + 1500*time.Millisecond
+			}
+			c, done := context.WithTimeout(ctx, wait)
 			defer done()
 			cands, err := s.search(c, e.src, q)
 			if ctx.Err() == nil {
@@ -1560,7 +1669,36 @@ func (s *Service) take(ctx context.Context, key string) (*Found, []Outcome, erro
 // Fresh), and one got ready ahead of time is used as it is. Once it is had, or not, the song a
 // list plays after it is got ready in the background.
 func (s *Service) TakeOr(ctx context.Context, key, title, artist string) (*Found, error) {
-	return s.takeOr(ctx, key, title, artist, true)
+	f, err := s.takeOr(ctx, key, title, artist, true)
+	if f != nil {
+		s.noteAs(key, f.Candidate)
+	}
+	return f, err
+}
+
+// noteAs 记下 key 这次实际放的是哪一份；就是它自己时清掉旧记录。
+func (s *Service) noteAs(key string, c Candidate) {
+	s.techMu.Lock()
+	defer s.techMu.Unlock()
+	if c.Source+":"+c.ID == key {
+		delete(s.as, key)
+		return
+	}
+	if s.as == nil {
+		s.as = map[string]Candidate{}
+	}
+	if len(s.as) >= maxTech {
+		clear(s.as)
+	}
+	s.as[key] = c
+}
+
+// PlayedAs 是按 key 要的歌最近一次实际放的那一份：别家找来代放时才有。
+func (s *Service) PlayedAs(key string) (Candidate, bool) {
+	s.techMu.Lock()
+	defer s.techMu.Unlock()
+	c, ok := s.as[key]
+	return c, ok
 }
 
 func (s *Service) takeOr(ctx context.Context, key, title, artist string, now bool) (*Found, error) {
@@ -1588,24 +1726,29 @@ func (s *Service) takeOr(ctx context.Context, key, title, artist string, now boo
 	if ctx.Err() != nil {
 		return nil, err
 	}
+	if said(err) != err.Error() {
+		s.log.Info("音源　取不到这首", "歌", key, "细节", err)
+	}
 	if _, _, byName := ByName(key); byName {
 		if settled(outs) {
-			s.markDead(key, "", "", err.Error())
-			return nil, deadError{err.Error()}
+			why := said(err)
+			s.markDead(key, "", "", why)
+			return nil, deadError{why}
 		}
 		return nil, err
 	}
 	if strings.TrimSpace(title) == "" {
 		if definite(err) && !errors.Is(err, ErrGone) {
-			s.markDead(key, "", "", err.Error())
-			return nil, deadError{err.Error()}
+			why := said(err)
+			s.markDead(key, "", "", why)
+			return nil, deadError{why}
 		}
 		return nil, err
 	}
 	g, outs := s.Find(ctx, []Reading{{Title: title, Artist: artist}}, strings.TrimSpace(title+" "+artist))
 	if g == nil {
 		if definite(err) && settled(outs) && ctx.Err() == nil {
-			why := err.Error() + "，别家也没有"
+			why := said(err) + "，别家也没有"
 			if errors.Is(err, ErrGone) || errors.Is(err, ErrSourceOff) {
 				why = "在线没找到能放的《" + title + "》"
 			}
@@ -1715,3 +1858,13 @@ func (s *Service) SetLx(src Source) {
 // PageOf is the page of search results a Search is asked for, from 1: the first 15 when
 // nobody said.
 func PageOf(ctx context.Context) (n, size int) { return pageOf(ctx) }
+
+// said 是放不了的原因给人看的那一句：认得的只说是哪一种，类型、字节数、平台代码这些细节留在日志里。
+func said(err error) string {
+	for _, e := range []error{ErrTrial, ErrRestricted, ErrNoAudio} {
+		if errors.Is(err, e) {
+			return e.Error()
+		}
+	}
+	return err.Error()
+}

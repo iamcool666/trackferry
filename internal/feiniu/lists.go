@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"strconv"
+	"sync"
 )
 
 // Playlist is one of the account's playlists.
@@ -37,7 +38,30 @@ func (m *Manager) Playlists(ctx context.Context) ([]Playlist, error) {
 	}
 	err = c.call(ctx, http.MethodGet, "/playlist/list", nil, nil, &out)
 	m.note(c, err)
-	return out.List, err
+	if err != nil {
+		return out.List, err
+	}
+	// 飞牛音乐的歌单列表不带歌曲数，逐张读第一页的 total 补上；读不到的保持 0。
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i := range out.List {
+		if out.List[i].Tracks > 0 || !idRe.MatchString(out.List[i].GUID) {
+			continue
+		}
+		wg.Add(1)
+		go func(p *Playlist) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var page songPage
+			q := url.Values{"playlistGUID": {p.GUID}, "page": {"1"}, "size": {"1"}}
+			if c.call(ctx, http.MethodGet, "/track/playlist-detail/list", q, nil, &page) == nil {
+				p.Tracks = page.Total
+			}
+		}(&out.List[i])
+	}
+	wg.Wait()
+	return out.List, nil
 }
 
 // CreatePlaylist uploads TrackFerry's default cover and creates the list in 飞牛音乐.

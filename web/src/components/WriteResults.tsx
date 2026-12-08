@@ -5,7 +5,7 @@ export function WriteResults({ targets }: { targets: WriteTarget[] }) {
     {targets.map((target) => <li key={target.id}>
       <b>{target.name}</b>
       <small className={target.status === 'failed' ? 'field-error' : 'muted'}>
-        {target.message || (target.status === 'changed' ? '已更新' : '已是所选状态')}
+        {target.message || (target.status === 'changed' ? '已更新' : target.status === 'queued' ? '正在转存到曲库，完成后自动同步' : '没变化')}
       </small>
     </li>)}
   </ul>;

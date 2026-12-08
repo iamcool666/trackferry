@@ -203,8 +203,11 @@ func (m *Manager) finishPassword(ctx context.Context, login *pwLogin, s Session)
 	m.CancelPassword()
 	login.a = nil // drop the password hash and cookies
 	info, err := m.link(ctx, s)
+	if errors.Is(err, ErrUnlinked) {
+		return PasswordStatus{}, err
+	}
 	if err != nil {
-		return PasswordStatus{}, errf(KindOf(err), "密码正确，但换取音箱服务令牌失败：%v", err)
+		return PasswordStatus{}, errf(KindOf(err), "%s", linkFailed("密码正确", err))
 	}
 	login.status.State, login.status.Sync, login.status.Message = PwStateLinked, &info, ""
 	login.status.VerifyURL = ""

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"trackferry/internal/live"
+	"trackferry/internal/online"
 	"trackferry/internal/store"
 	"trackferry/internal/tv"
 )
@@ -118,6 +119,11 @@ func speakerFollow(flows []live.Flow, device string, now time.Time) followView {
 		}
 		p := f.Player
 		v.Song = &tvTrack{ID: song.TrackID, Online: song.Online, Title: song.Title, Artist: song.Artist, Album: song.Album, Cover: song.Cover, DurationMS: song.DurationMS}
+		if song.TrackID <= 0 {
+			// 在线歌带上出自哪家，跟随页和播放页一样显示来源和服务器角标
+			_, _, named := online.ByName(song.Online)
+			v.Song.Source, v.Song.Origin, v.Song.ByName = song.Source, song.Origin, named
+		}
 		v.DurationMS = song.DurationMS
 		if v.DurationMS == 0 && p.Duration > 0 {
 			v.DurationMS = p.Duration

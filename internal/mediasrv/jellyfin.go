@@ -449,7 +449,7 @@ func (j *Jellyfin) row(it item) library.Row {
 		t.AlbumID = j.prefix + it.AlbumID
 	}
 	t.Cover = j.cover(it)
-	return library.Row{Track: t, Name: name}
+	return library.Row{Track: t, FilePath: it.Path, Name: name}
 }
 
 // cover is the cover ID of an item: its own picture, else its album's.
@@ -658,6 +658,29 @@ func (j *Jellyfin) PutInPlaylist(ctx context.Context, playlist, guid string, on 
 	}
 	j.note(err)
 	return err == nil, err
+}
+
+// TriggerScan 通知 Jellyfin 或 Emby 刷新媒体库索引。
+func (j *Jellyfin) TriggerScan(ctx context.Context) error {
+	return j.do(ctx, http.MethodPost, "/Library/Refresh", nil, nil)
+}
+
+// RecentRows 按创建时间倒序拉取 Jellyfin/Emby 中最新入库的音频项。
+func (j *Jellyfin) RecentRows(ctx context.Context, _ string, limit int) ([]library.Row, error) {
+	q := songQuery()
+	q.Set("SortBy", "DateCreated,SortName")
+	q.Set("SortOrder", "Descending")
+	q.Set("StartIndex", "0")
+	q.Set("Limit", strconv.Itoa(max(limit, 30)))
+	got, err := j.items(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]library.Row, 0, len(got.Items))
+	for _, it := range got.Items {
+		out = append(out, j.row(it))
+	}
+	return out, nil
 }
 
 func (j *Jellyfin) remoteSongs(all []item) []library.RemoteSong {

@@ -64,7 +64,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -252,7 +251,8 @@ internal fun TvLibraryScreen(
                         play = { tracks, index -> play(tracks, index, drift = discover == Discover.Picks) }, playEntry = { playEntry(discover) }, open = ::open,
                         shuffle = { if (!busy) state.batch = Random.nextLong(1, Long.MAX_VALUE) }, back = { state.discover = null })
                     section == TvSection.Search -> TvSearchScreen(nas, state.search, gutter, short, revoked, ::open,
-                        playOne = { play(listOf(it), 0, drift = true) }, playInOrder = { list, i -> play(list, i) })
+                        playOne = { play(listOf(it), 0, drift = true) }, playInOrder = { list, i -> play(list, i) },
+                        changed = { state.shelf = null })
                     section == TvSection.Charts -> TvChartsScreen(nas, state.charts, gutter, short, revoked,
                         play = { list, i -> play(list, i) },
                         look = { text -> state.search.lookOnline(text); land(TvSection.Search) },
@@ -318,7 +318,7 @@ private fun Catalog(
             target.rail.startsWith("entry:") -> entryFocus[runCatching { Discover.valueOf(target.rail.removePrefix("entry:")) }.getOrNull()]
             else -> nowFocus
         } ?: nowFocus
-        runCatching { to.requestFocus() }.onFailure { runCatching { column.scrollToItem(0); withFrameNanos {}; nowFocus.requestFocus() } }
+        if (runCatching { to.requestFocus() }.isFailure) orNull { column.scrollToItem(0); withFrameNanos {}; nowFocus.requestFocus() }
     }
     // The stage and the whole 发现 row fit on the first screen; the playlists show their top below.
     val hero = (height * if (short) .60f else .58f).coerceAtLeast(200.dp)
@@ -351,7 +351,7 @@ private fun Catalog(
         }
         item("discover") {
             Column(Modifier.padding(horizontal = gutter).rise(arrive, 3).onFocusChanged { if (it.hasFocus) rest(0) }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ShelfHeading("发现", "按 OK 就放，往右到“更多”看全部", heading)
+                ShelfHeading("发现", "按确认键就放，往右到「更多」看全部", heading)
                 Row(Modifier.fillMaxWidth().height(if (short) 88.dp else 112.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Discover.entries.forEach { kind ->
                         val next = state.nextOf(kind)
@@ -458,14 +458,13 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                         (androidx.compose.animation.fadeIn(tween(520, 120)) + androidx.compose.animation.slideInVertically(tween(620, easing = Settle)) { it / 5 })
                             .togetherWith(androidx.compose.animation.fadeOut(tween(260)))
                     }) { title ->
-                    Text(title, Modifier.padding(top = if (short) 6.dp else 10.dp), color = Ink, fontFamily = FontFamily.SansSerif,
-                        fontSize = if (short) 30.sp else 42.sp, lineHeight = if (short) 35.sp else 48.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis, letterSpacing = (-.5).sp)
+                    FitText(title, Modifier.padding(top = if (short) 6.dp else 10.dp), color = Ink, fontFamily = FontFamily.SansSerif,
+                        fontSize = if (short) 30.sp else 42.sp, lineHeight = if (short) 35.sp else 48.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.5).sp)
                 }
-                Text(if (active) listOf(playback.artist, playback.album).filter { it.isNotBlank() }.joinToString("  ·  ")
-                    else "按一下封面，从曲库里随手挑十二首；也可以用手机把歌送到这台电视。",
+                FitText(if (active) listOf(playback.artist, playback.album).filter { it.isNotBlank() }.joinToString("  ·  ")
+                    else "按一下封面，随手挑十二首",
                     Modifier.padding(top = if (short) 4.dp else 6.dp).widthIn(max = 620.dp), color = Ink.copy(alpha = .72f),
-                    fontSize = if (short) 14.sp else 17.sp, lineHeight = if (short) 20.sp else 24.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    fontSize = if (short) 14.sp else 17.sp, lineHeight = if (short) 20.sp else 24.sp)
                 if (active) {
                     Column(Modifier.padding(top = if (short) 10.dp else 16.dp).widthIn(max = 640.dp)) {
                         FishTrack(position, playback.duration, Modifier.fillMaxWidth(), fish = if (short) 22.dp else 28.dp)
@@ -532,8 +531,8 @@ private fun PickCard(nas: NasConnection, track: NasTrack, side: Dp, modifier: Mo
             }
         }
         Column {
-            Text(track.title, color = if (focused) Ink else Ink.copy(alpha = .88f), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (track.artist.isNotBlank()) Text(track.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            FitText(track.title, color = if (focused) Ink else Ink.copy(alpha = .88f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (track.artist.isNotBlank()) FitText(track.artist, color = Muted, fontSize = 12.sp)
         }
     }
 }
@@ -580,9 +579,9 @@ private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: 
             Column(Modifier.align(Alignment.CenterStart).fillMaxHeight().padding(horizontal = if (short) 14.dp else 20.dp, vertical = if (short) 10.dp else 14.dp),
                 verticalArrangement = Arrangement.Center) {
                 Text(kind.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 20.sp else 26.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(if (focused && enabled) "按 OK 播放" else line, Modifier.padding(top = 4.dp).widthIn(max = wide * .55f),
+                FitText(if (focused && enabled) "按确认键播放" else line, Modifier.padding(top = 4.dp).widthIn(max = wide * .55f),
                     color = if (focused && enabled) Accent else Ink.copy(alpha = .70f), fontSize = if (short) 11.sp else 13.sp,
-                    fontWeight = if (focused) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontWeight = if (focused) FontWeight.Medium else FontWeight.Normal)
             }
         }
     }
@@ -667,7 +666,7 @@ private fun ListCard(nas: NasConnection, item: Collection, index: Int, wide: Boo
         } else if (wide) Row(Modifier.fillMaxSize().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             ListArt(item, bitmap, index, Modifier.fillMaxHeight().aspectRatio(1f).clip(RoundedCornerShape(9.dp)))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(item.title, color = Ink, fontSize = if (short) 14.sp else 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                FitText(item.title, color = Ink, fontSize = if (short) 14.sp else 17.sp, fontWeight = FontWeight.SemiBold)
                 if (count.isNotEmpty()) Text(count, color = Muted, fontSize = 12.sp)
             }
         } else Box(Modifier.fillMaxSize()) {
@@ -675,7 +674,7 @@ private fun ListCard(nas: NasConnection, item: Collection, index: Int, wide: Boo
             val base = remember(bitmap, item.title) { lerp(Color(0xFF1D2937), coverTone(bitmap, item.title), .21f) }
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, .45f to Color.Transparent, 1f to base.copy(alpha = .96f))))
             Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 9.dp, vertical = 7.dp)) {
-                Text(item.title, color = Ink, fontSize = if (short) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                FitText(item.title, color = Ink, fontSize = if (short) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold)
                 if (count.isNotEmpty()) Text(count, color = Ink.copy(alpha = .70f), fontSize = 11.sp)
             }
         }
@@ -756,9 +755,9 @@ private fun CoverCard(nas: NasConnection, item: Collection, round: Boolean, modi
             Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).border(if (focused) 2.dp else 1.dp, if (focused) StageGlass else Brush.linearGradient(listOf(Color(0x22FFFFFF), Color(0x22FFFFFF))), shape)) {
                 FerryCover(item.title, bitmap, Modifier.fillMaxSize(), radius = 0)
             }
-            Text(item.title, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            FitText(item.title, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             val by = listOf(if (round) "" else item.artist, if (item.count > 0) "${item.count} 首" else "").filter { it.isNotBlank() }.joinToString(" · ")
-            if (by.isNotEmpty()) Text(by, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (by.isNotEmpty()) FitText(by, color = Muted, fontSize = 11.sp)
         }
     }
 }
@@ -796,13 +795,13 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
                 Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 3.dp, bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
                     FerryCover(playback.title, bitmap, Modifier.size(38.dp).clip(CircleShape), radius = 19)
                     Column(Modifier.weight(1f)) {
-                        Text(playback.title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(when {
+                        FitText(playback.title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        FitText(when {
                             playback.failed -> "播放出错了，按一下去看看"
                             playback.state == Player.STATE_BUFFERING -> "正在缓冲"
                             focused -> "打开播放页"
                             else -> playback.artist.ifBlank { "TrackFerry" }
-                        }, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }, color = Muted, fontSize = 12.sp)
                     }
                     BassDot(Modifier.size(14.dp), playback.playing)
                 }
@@ -844,6 +843,10 @@ private fun TrackBrowser(
     val prior = remember { FocusRequester() }
     val list = rememberLazyListState()
     val restore = remember(tracks) { state.trackFocus.coerceIn(0, (tracks?.lastIndex ?: 0).coerceAtLeast(0)) }
+    // 长按一首：收藏、加入歌单、转存到曲库
+    var acting by remember { mutableStateOf<NasTrack?>(null) }
+    // 收藏、加歌单以后，回到首页时「我喜欢的音乐」这些数要重读
+    acting?.let { t -> TvSongActions(nas, t, onDismiss = { acting = null }, changed = { state.shelf = null }) }
     LaunchedEffect(selected) {
         withFrameNanos {}
         if (tracks.isNullOrEmpty()) runCatching { back.requestFocus() }
@@ -859,8 +862,9 @@ private fun TrackBrowser(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(17.dp), verticalAlignment = Alignment.CenterVertically) {
             FerryCover(selected.title, art, Modifier.size(90.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(selected.title, color = Ink, fontSize = 32.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOf(selected.artist, tracks?.let { "${it.size} 首" }.orEmpty()).filter { it.isNotBlank() }.joinToString("  ·  "), color = Muted, fontSize = 16.sp)
+                FitText(selected.title, color = Ink, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
+                FitText(listOf(selected.artist, tracks?.let { "${it.size} 首" }.orEmpty(), if (!tracks.isNullOrEmpty()) "长按更多操作" else "")
+                    .filter { it.isNotBlank() }.joinToString("  ·  "), color = Muted, fontSize = 16.sp)
             }
             TvButton(when {
                 state.discover != null -> "返回"
@@ -869,8 +873,8 @@ private fun TrackBrowser(
                 else -> "返回首页"
             }, Modifier.focusRequester(back), onClick = state::closeCollection)
             val saved = state.listening?.takeIf { it.resumeIndex >= 0 }
-            if (saved != null) TvButton("继续第 ${saved.resumeIndex + 1} 集", primary = true) { start(tracks.orEmpty(), saved.resumeIndex, saved.resumePosition) }
-            TvButton(if (saved == null) "播放全部" else "从头播放", enabled = !tracks.isNullOrEmpty(), primary = saved == null) { start(tracks.orEmpty(), 0, 0) }
+            if (saved != null) TvButton("从第 ${saved.resumeIndex + 1} 首继续", primary = true) { start(tracks.orEmpty(), saved.resumeIndex, saved.resumePosition) }
+            TvButton(if (saved == null) "全部播放" else "从头播放", enabled = !tracks.isNullOrEmpty(), primary = saved == null) { start(tracks.orEmpty(), 0, 0) }
         }
         if (busy) Text("正在读取…", color = Muted, fontSize = 17.sp)
         if (tracks?.isEmpty() == true && !busy) Text("没有可播放的歌曲", color = Muted, fontSize = 17.sp)
@@ -879,7 +883,8 @@ private fun TrackBrowser(
                 TvTrackRow(nas, track, Modifier.then(if (i == restore) Modifier.focusRequester(prior) else Modifier).onFocusChanged {
                     if (it.isFocused) state.trackFocus = i
                 }, index = i + 1, current = i == currentIndex, playing = i == currentIndex && playing,
-                    besides = when (selected.source) { "artist" -> selected.name.ifBlank { selected.title }; "album" -> selected.artist; else -> "" }) { state.trackFocus = i; start(tracks.orEmpty(), i, 0) }
+                    besides = when (selected.source) { "artist" -> selected.name.ifBlank { selected.title }; "album" -> selected.artist; else -> "" },
+                    onLongClick = { acting = track }) { state.trackFocus = i; start(tracks.orEmpty(), i, 0) }
             }
         }
     }
@@ -887,9 +892,9 @@ private fun TrackBrowser(
 
 @Composable
 internal fun TvTrackRow(nas: NasConnection, track: NasTrack, modifier: Modifier = Modifier, index: Int? = null,
-                        current: Boolean = false, playing: Boolean = false, besides: String = "", onClick: () -> Unit) {
+                        current: Boolean = false, playing: Boolean = false, besides: String = "", onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val bitmap = rememberSongArt(nas, track.cover, track.title, track.artist, track.album)
-    FerryTile(modifier.fillMaxWidth(), onClick = onClick) {
+    FerryTile(modifier.fillMaxWidth(), onClick = onClick, onLongClick = onLongClick) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (index != null) Text(index.toString(), Modifier.width(28.dp), color = Muted, fontSize = 14.sp)
             FerryCover(track.title, bitmap, Modifier.size(40.dp), radius = 7)
@@ -897,8 +902,10 @@ internal fun TvTrackRow(nas: NasConnection, track: NasTrack, modifier: Modifier 
                 TrackTitle(track.title, current, playing, 17.sp, FontWeight.Medium)
                 // 歌手、专辑自己的页上不再重复这一页的主人，合唱的写「和 某某」
                 val subtitle = listOf(creditBesides(track.artist, besides), track.album).filter { it.isNotBlank() }.joinToString(" · ")
-                if (subtitle.isNotEmpty()) Text(subtitle, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotEmpty()) FitText(subtitle, color = Muted, fontSize = 13.sp)
             }
+            // 在线歌标出自哪家
+            TrackOrigin(track, Modifier.widthIn(max = 160.dp))
             if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 13.sp)
             if (index == null) StageIcon(TvGlyph.Play, Modifier.size(15.dp), Teal)
         }

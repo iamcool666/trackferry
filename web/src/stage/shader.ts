@@ -1,25 +1,12 @@
-export const vert = `#version 300 es
-in vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }`;
-
-// Everything is drawn in CSS pixels, origin top left.
-export const frag = `#version 300 es
+// What both stages read: the picture's colours, and the sky they make.
+const common = `#version 300 es
 precision highp float;
 uniform vec2 uRes; uniform float uDpr; uniform float uT;
-uniform sampler2D uA; uniform sampler2D uB;   // picture leaving / arriving
 uniform sampler2D uFA; uniform sampler2D uFB; // their colours, blurred beforehand (water.ts)
 uniform float uMix;                            // 0..1 change of picture
 uniform float uObj;                            // how present the floating picture is
 uniform vec4 uRect; uniform float uH;          // where it floats; the waterline
-uniform float uCut;                            // 1 = has its own outline
-uniform float uCutA;
-uniform vec2 uStone; uniform float uStoneOn;
-uniform vec3 uRip[6];
-uniform int uGlassN; uniform vec4 uGlass[8]; uniform vec2 uGlassR[8]; // panes: where; corner, how strong
-out vec4 o;
-
-float hash(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
 vec3 sat(vec3 c,float s){ float l=dot(c,vec3(.3,.59,.11)); return max(mix(vec3(l),c,s),0.); }
-
 vec3 air(vec2 px){
   vec2 u=px/uRes;
   float t=uT*.045;
@@ -31,6 +18,25 @@ vec3 air(vec2 px){
   c*= .52/(.16+l*1.15);               // pull bright and dark covers to one exposure
   return c*.74+vec3(.012,.016,.021);
 }
+`;
+
+// The glow behind the floating picture is one colour for the whole frame: worked out once a corner, not once a pixel.
+export const vert = common + `
+in vec2 p; flat out vec3 vMid;
+void main(){ vMid=air(uRect.xy+uRect.zw*.5)*.55*uObj; gl_Position = vec4(p,0.,1.); }`;
+
+// Everything is drawn in CSS pixels, origin top left.
+export const frag = common + `
+uniform sampler2D uA; uniform sampler2D uB;   // picture leaving / arriving
+uniform float uCut;                            // 1 = has its own outline
+uniform float uCutA;
+uniform vec2 uStone; uniform float uStoneOn;
+uniform vec3 uRip[6];
+uniform int uGlassN; uniform vec4 uGlass[8]; uniform vec2 uGlassR[8]; // panes: where; corner, how strong
+flat in vec3 vMid;
+out vec4 o;
+
+float hash(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
 vec4 pict(vec2 px, float blur){
   float up=smoothstep(.42,1.,uMix), down=smoothstep(0.,.45,uMix);
   up=1.-pow(1.-up,3.);
@@ -53,7 +59,7 @@ vec3 sky(vec2 px, float blur){
   float y=px.y/uH;
   c*= mix(.50,1.06,smoothstep(-.1,1.,y));
   vec2 m=(px-(uRect.xy+uRect.zw*.5))/uRect.zw;
-  c+= air(uRect.xy+uRect.zw*.5)*.55*exp(-dot(m,m)*1.5)*uObj;
+  c+= vMid*exp(-dot(m,m)*1.5);
   c+= air(vec2(px.x,uH))*.35*exp(-abs(px.y-uH)/46.);
   vec4 k=pict(px,blur);
   c=mix(c,k.rgb,k.a);
@@ -87,11 +93,12 @@ vec3 scene(vec2 px){
     rp.y=min(rp.y,uH-.5);
     c=sky(rp,1.+dn*3.5);
     float fres=mix(.86,.42,smoothstep(0.,.9,dn));
+    vec3 edge=air(vec2(px.x,uH));
     c=c*fres+air(vec2(px.x,uH*.4))*.10;
     c+= vec3(.96,.76,.34)*uStoneOn*exp(-abs(px.x+n.x*amp*1.2-uStone.x)/(7.+dn*26.))*exp(-dn*3.2)*(.30+.42*max(n.y,0.));
-    c+= air(vec2(px.x,uH))*.9*pow(max(n.y*.62,0.),6.)*(1.-dn);
+    c+= edge*.9*pow(max(n.y*.62,0.),6.)*(1.-dn);
     c*= mix(1.,.66,dn);
-    c+= air(vec2(px.x,uH))*.5*exp(-d/1.6);
+    c+= edge*.5*exp(-d/1.6);
   }
   return c;
 }

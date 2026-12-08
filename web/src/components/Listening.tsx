@@ -76,16 +76,16 @@ export function Listening() {
       says="多久问一次小米音箱听到了什么。说“小爱同学，放晴天”靠的就是它">
       {p && <>
         <div className="kept">
-          <div><b>听音箱说的话</b><small>关掉后不再读对话记录，不会被小米限流，但说话点歌、“下一首”“换个版本”都没反应；从网页、电视、Home Assistant 往音箱送歌照常</small></div>
+          <div><b>听音箱说的话</b><small>关掉后语音点歌不再响应，从网页、电视推歌照常</small></div>
           <label className="switch"><input type="checkbox" role="switch" checked={p.listen} onChange={(e) => set({ listen: e.target.checked })} aria-label="听音箱说的话" /><span /></label>
         </div>
         {p.listen && <>
           <div className="kept">
-            <div><b>多久读一次</b><small>接管的音箱按这个间隔读，观察的音箱慢一倍。间隔越短，说完到出歌越快（平均多等半个间隔）。默认 1 秒，和同类项目一样；实测每秒读一次并不会被小米限流。小米偶尔会回一次“code 999”（约千分之一，与间隔无关），这是小米那边的临时故障，会马上重读，不用管。日志里接连出现“被拒”、点歌常没反应，再把间隔调长；音箱很多（五台以上）可以用 2 秒</small></div>
+            <div><b>多久读一次</b><small>越短出歌越快。默认 1 秒；常被拒或音箱五台以上时调到 2 秒</small></div>
             <Pick label="多久读一次" value={p.interval_ms} onPick={(ms) => set({ interval_ms: ms, idle_ms: Math.max(p.idle_ms, ms) })} choices={options(busy, p.interval_ms)} />
           </div>
           <div className="kept">
-            <div><b>没人说话时放慢</b><small>一台音箱 {p.quiet_min} 分钟没听到任何话，就改成按下面的间隔读；一听到话（哪怕不是点歌）马上回到上面的间隔，并保持 {p.quiet_min} 分钟。刚点过歌、还在等“换个版本”这类口令的音箱不放慢。放慢时，第一句点歌要多等一会儿</small></div>
+            <div><b>没人说话时放慢</b><small>音箱 {p.quiet_min} 分钟没人说话就改用下面的间隔，一有人说话马上恢复。放慢时第一句点歌会慢一点</small></div>
             <label className="switch"><input type="checkbox" role="switch" checked={p.idle} onChange={(e) => set({ idle: e.target.checked })} aria-label="没人说话时放慢" /><span /></label>
           </div>
           {p.idle && <div className="kept">
@@ -97,7 +97,7 @@ export function Listening() {
             <Pick label="放慢后多久读一次" value={p.idle_ms} onPick={(ms) => set({ idle_ms: ms })} choices={options(quiet, p.idle_ms, p.interval_ms)} />
           </div>}
           <div className="kept">
-            <div><b>被限流时所有音箱一起等</b><small>小米按账号限流：一台读取被拒，整个账号的音箱都停一会儿再试（越拒等得越久，最多 5 分钟），日志只记一次。关掉就各台各自重试，恢复得可能快一点，但更容易一直被拒</small></div>
+            <div><b>被限流时所有音箱一起等</b><small>一台被拒，同账号的音箱一起歇一会儿（最多 5 分钟），更不容易一直被拒</small></div>
             <label className="switch"><input type="checkbox" role="switch" checked={p.together} onChange={(e) => set({ together: e.target.checked })} aria-label="被限流时所有音箱一起等" /><span /></label>
           </div>
           <div className="kept">

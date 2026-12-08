@@ -99,7 +99,7 @@ func TestRobotDeliveryUsesBusinessReceipt(t *testing.T) {
 		{"Feishu accepts", "https://open.feishu.cn/open-apis/bot/v2/hook/sample-token", `{"code":0,"msg":"success"}`, 200, true, ""},
 		{"Feishu rejects HTTP 200", "https://open.feishu.cn/open-apis/bot/v2/hook/sample-token", `{"code":19021,"msg":"sign match fail"}`, 200, false, "19021"},
 		{"WeCom accepts", "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=sample-token", `{"errcode":0,"errmsg":"ok"}`, 200, true, ""},
-		{"WeCom malformed receipt", "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=sample-token", `{}`, 200, false, "未返回有效"},
+		{"WeCom malformed receipt", "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=sample-token", `{}`, 200, false, "没有确认收到"},
 		{"Slack accepts", "https://hooks.slack.com/services/team/channel/sample-token", "ok", 200, true, ""},
 		{"Slack rejects", "https://hooks.slack.com/services/team/channel/sample-token", "channel_is_archived", 410, false, "channel_is_archived"},
 		{"Discord accepts", "https://discord.com/api/webhooks/123/sample-token", `{"id":"123"}`, 200, true, ""},

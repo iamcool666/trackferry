@@ -18,12 +18,12 @@ echo "$version ($commit) → $host:$dir"
 # Everything happens in one connection: a NAS may prune images nothing is using yet.
 COPYFILE_DISABLE=1 tar --no-xattrs --exclude=web/node_modules --exclude=web/dist \
   --exclude=internal/webui/dist/assets --exclude=internal/webui/dist/index.html \
-  -czf - VERSION go.mod go.sum cmd internal web Dockerfile .dockerignore |
+  -czf - VERSION go.mod go.sum cmd internal funding web Dockerfile .dockerignore |
   ssh -o BatchMode=yes "$host" "set -euo pipefail
     cd '$dir'
     test -f compose.yaml || { echo 'no compose.yaml in $dir' >&2; exit 2; }
     grep -q 'trackferry:local' compose.yaml || { echo 'compose.yaml in $dir does not use trackferry:local' >&2; exit 2; }
-    rm -rf cmd internal web
+    rm -rf cmd internal funding web
     tar -xzf -
     ! docker image inspect trackferry:local >/dev/null 2>&1 || docker save trackferry:local | gzip -1 > rollback.tar.gz
     DOCKER_BUILDKIT=0 docker build -q --build-arg COMMIT='$commit' --build-arg VERSION='$version' -t trackferry:local .

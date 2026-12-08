@@ -4,6 +4,8 @@ export interface Rect { x: number; y: number; w: number; h: number }
 export interface Picture { src: string; fallback: string; cutout: boolean }
 
 const SIZE = 512;
+/** What one frame of water may take on the graphics card. Fast cards stay far below it; a weak one at a high resolution does not. */
+const GPU_BUDGET_MS = 5;
 const FIELD = 48;
 
 /** The picture's colours, so blurred that a small texture holds them: the sky reads this one many times a pixel. */
@@ -71,6 +73,12 @@ export class Water {
   private styles = new WeakMap<Element, { key: string; at: number; r: number; o: number }>();
   private moved = 0;
   private scale = 1;
+  // How long the graphics card takes for one frame, measured now and then (EXT_disjoint_timer_query).
+  private timer: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null = null;
+  private query: WebGLQuery | null = null;
+  private drawn = 0;
+  private gpuMs = 0;
+  private samples = 0;
   // As laid out. Not innerHeight: on iOS the canvas (100lvh) may be taller by the status bar or the browser's bars, and the picture would be stretched.
   private size = { w: 1, h: 1 };
   private sized = new ResizeObserver(() => { if (this.cv.clientHeight !== this.size.h || this.cv.clientWidth !== this.size.w) this.resize(); });
@@ -87,6 +95,10 @@ export class Water {
     if (this.gl.isContextLost()) return;
     this.init(this.gl);
     if (!this.program) return;
+    // Drawn by the processor, not a graphics card (acceleration off in the browser): every pixel is dear.
+    const info = this.gl.getExtension('WEBGL_debug_renderer_info');
+    const by = String(this.gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : this.gl.RENDERER));
+    if (/swiftshader|llvmpipe|software|basic render/i.test(by)) this.scale = 0.5;
     cv.style.removeProperty('visibility');
     document.documentElement.classList.toggle('gl', !this.still);
     this.resize();
@@ -108,7 +120,9 @@ export class Water {
       this.gl.deleteVertexArray(this.vertices);
       this.gl.deleteBuffer(this.buffer);
       for (const texture of [...this.tex, ...this.fields]) this.gl.deleteTexture(texture);
+      if (this.query) this.gl.deleteQuery(this.query);
     }
+    this.query = null;
     this.program = null;
     this.gl = null;
     document.documentElement.classList.remove('gl');
@@ -118,6 +132,7 @@ export class Water {
     event.preventDefault();
     cancelAnimationFrame(this.raf);
     this.program = null;
+    this.query = null;
     this.tex = [];
     this.fields = [];
     this.cv.style.visibility = 'hidden';
@@ -172,6 +187,8 @@ export class Water {
     const loc = gl.getAttribLocation(pr, 'p');
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    this.query = null;
     for (const n of ['uRes', 'uDpr', 'uT', 'uA', 'uB', 'uFA', 'uFB', 'uMix', 'uObj', 'uRect', 'uH', 'uCut', 'uCutA', 'uStone', 'uStoneOn', 'uRip', 'uGlassN', 'uGlass', 'uGlassR']) this.u[n] = gl.getUniformLocation(pr, n);
     for (let i = 0; i < 2; i++) {
       const t = gl.createTexture()!;
@@ -328,11 +345,31 @@ export class Water {
     // A slow machine gets fewer pixels, not fewer frames.
     if (busy) this.slow = ms > 40 ? this.slow + 1 : Math.max(0, this.slow - 1);
     if (this.slow > 24 && this.scale > 0.5) { this.scale *= 0.75; this.slow = 0; this.resize(); }
+    this.measure();
     this.step(dt);
     this.draw();
     cancelAnimationFrame(this.raf); // a resize above may have asked already
     if (!this.still) this.raf = requestAnimationFrame(this.frame);
   };
+
+  /** A frame that keeps the graphics card busy too long gets fewer pixels: a weak card, or a large
+      screen, would otherwise hold back everything else the browser draws, the pointer included. */
+  private measure() {
+    const gl = this.gl, ext = this.timer, q = this.query;
+    if (!gl || !ext || !q || !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) return;
+    const lost = gl.getParameter(ext.GPU_DISJOINT_EXT);
+    const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+    gl.deleteQuery(q);
+    this.query = null;
+    if (lost) return;
+    this.gpuMs = this.samples ? this.gpuMs * 0.7 + ms * 0.3 : ms;
+    if (++this.samples < 4) return;
+    if (this.gpuMs > GPU_BUDGET_MS && this.scale > 0.5) {
+      this.scale = Math.max(0.5, this.scale * Math.sqrt(GPU_BUDGET_MS / this.gpuMs)); // pixels go with the square
+      this.samples = 0;
+      this.resize();
+    }
+  }
 
   /** Where the panes of glass are; true when one has moved. */
   private look() {
@@ -413,6 +450,9 @@ export class Water {
     gl.uniform1i(u.uGlassN, this.paneN);
     gl.uniform4fv(u.uGlass, this.panes);
     gl.uniform2fv(u.uGlassR, this.rims);
+    const ext = this.timer, timed = !!ext && !this.query && ++this.drawn % 20 === 0;
+    if (timed) { this.query = gl.createQuery(); gl.beginQuery(ext.TIME_ELAPSED_EXT, this.query); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (timed) gl.endQuery(ext.TIME_ELAPSED_EXT);
   }
 }

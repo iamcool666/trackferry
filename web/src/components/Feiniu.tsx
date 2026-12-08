@@ -190,7 +190,7 @@ export function FeiniuCard({ onLight }: { onLight: (l: Light) => void }) {
         )}
         {confirm && !wantsForm && (
           <div className="confirm">
-            <p>断开后删除保存的登录，飞牛音乐的开关随之关上，曲库里只来自它的歌下次同步时清掉；别的曲库照常。飞牛音乐里的内容不受影响。</p>
+            <p>会删掉保存的登录，曲库里只来自飞牛的歌下次同步时清掉。飞牛里的内容不受影响。</p>
             <div className="card-actions"><button className="btn btn-danger" disabled={busy} onClick={async () => { if (await act(api.unlinkFeiniu)) { setConfirm(false); sourcesChanged(); } }}>确认断开</button><button className="btn btn-quiet" onClick={() => setConfirm(false)}>取消</button></div>
           </div>
         )}

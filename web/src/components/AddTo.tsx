@@ -1,9 +1,12 @@
+
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type ListInfo, type PlaylistSource, type SongRef, type WriteTarget } from '../api';
+import { acquireChanged } from './Acquire';
 import { listsChanged } from './Heart';
 import { Sheet } from './Sheet';
 import { useToast } from './Toast';
 import { WriteResults } from './WriteResults';
+import { useServersSaid } from '../servers-said';
 
 const listIcon = <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M2 5h11M2 10h11M2 15h7M15.5 11v7M12 14.5h7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 const plusIcon = <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M10 3.5v13M3.5 10h13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>;
@@ -61,16 +64,38 @@ export function ListSourcePicker({ sources, value, onChange, label = '歌单来�
 
 /** The playlists, to put a song in: one of the library or an online one. A new one can be made here. */
 export function AddToSheet({ song, title, onClose, say }: { song: SongRef; title: string; onClose: () => void; say: ReturnType<typeof useToast>[1] }) {
+  const said = useServersSaid();
   const [data, setData] = useState<Awaited<ReturnType<typeof api.playlists>> | null>(null);
   const [source, setSource] = useState('all');
   const [error, setError] = useState('');
   const [making, setMaking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [canRemoteAcquire, setCanRemoteAcquire] = useState(false);
   const [report, setReport] = useState<{ name: string; targets: WriteTarget[] } | null>(null);
   const online = !song.track_id;
   useEffect(() => {
     let live = true;
-    api.playlists(online ? 'local' : 'all').then((r) => { if (live) setData(r); }, (e: Error) => { if (live) setError(e.message); });
+    if (!online) {
+      api.playlists('all').then((r) => { if (live) setData(r); }, (e: Error) => { if (live) setError(e.message); });
+      return () => { live = false; };
+    }
+    Promise.all([
+      api.acquire().catch(() => null),
+      api.playlists('all').catch(() => api.playlists('local')),
+    ]).then(([acq, pl]) => {
+      if (!live) return;
+      const remoteOK = !!(acq?.status.ready && acq.settings.auto_playlist);
+      setCanRemoteAcquire(remoteOK);
+      if (remoteOK) {
+        setData(pl);
+      } else {
+        setData({
+          ...pl,
+          playlists: pl.playlists.filter((p) => p.local),
+          sources: (pl.sources ?? [local]).filter((s) => s.id === 'local'),
+        });
+      }
+    }, (e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [online]);
   const put = async (name: string, ids: string[], previous?: WriteTarget[]) => {
@@ -81,6 +106,8 @@ export function AddToSheet({ song, title, onClose, say }: { song: SongRef; title
       const r = await api.addToPlaylists(ids, song);
       const targets = [...(previous ?? []).filter((target) => !ids.includes(target.id)), ...r.targets];
       const changed = targets.filter((target) => target.status === 'changed').length;
+      const queued = targets.filter((target) => target.status === 'queued').length;
+      if (queued > 0) acquireChanged();
       if (targets.some((target) => target.status === 'failed' || target.status === 'skipped')) {
         setMaking(false);
         setReport({ name, targets });
@@ -88,7 +115,13 @@ export function AddToSheet({ song, title, onClose, say }: { song: SongRef; title
       }
       onClose();
       if (changed) listsChanged();
-      say({ tone: 'ok', text: changed ? `已加入${targets.length > 1 ? `${targets.length} 张` : ''}「${name}」歌单` : `「${name}」里已经有这首歌` });
+      if (queued > 0 && changed > 0) {
+        say({ tone: 'ok', text: `已加入本地歌单，正在转存，入库后同步到「${name}」` });
+      } else if (queued > 0) {
+        say({ tone: 'ok', text: `正在转存《${title}》到曲库，入库后自动加入「${name}」` });
+      } else {
+        say({ tone: 'ok', text: changed ? `已加入${targets.length > 1 ? `${targets.length} 张` : ''}「${name}」歌单` : `「${name}」里已经有这首歌` });
+      }
     } catch (e) {
       setMaking(false);
       setError((e as Error).message);
@@ -112,12 +145,12 @@ export function AddToSheet({ song, title, onClose, say }: { song: SongRef; title
         <WriteResults targets={report.targets} />
         {failed.length > 0 && <div className="card-actions"><button type="button" className="btn btn-small" disabled={busy} onClick={() => put(report.name, failed, report.targets)}>重试失败的位置</button></div>}
       </> : <>
-        {online && <p className="sheet-note">在线歌曲可加入 TrackFerry 本地歌单。</p>}
-        {!online && locations.length > 1 && !making && <ListSourcePicker sources={[{ id: 'all', name: '全部歌单' }, ...locations]} value={source} onChange={setSource} disabled={busy} />}
+        {online && <p className="sheet-note">{canRemoteAcquire ? `选曲库服务器的歌单时，先经${said}转存再加入。` : '在线歌曲可加入 TrackFerry 本地歌单。'}</p>}
+        {(!online || canRemoteAcquire) && locations.length > 1 && !making && <ListSourcePicker sources={[{ id: 'all', name: '全部歌单' }, ...locations]} value={source} onChange={setSource} disabled={busy} />}
         {(data?.unavailable?.length ?? 0) > 0 && <p className="sheet-note">{data!.unavailable!.map((entry) => entry.name).join('、')}的歌单暂时读不到。</p>}
         {!data && !error && <p className="center"><span className="spinner" /></p>}
-        {making ? <NewList busyText="正在新建并加入" sources={online ? [local] : locations} initial={source === 'all' ? 'local' : source} onCancel={() => setMaking(false)} onMade={(l) => put(l.name, [l.guid])} /> : data && <div className="picks">
-          <button type="button" className="pick-new" disabled={busy} onClick={() => setMaking(true)}><i>{plusIcon}</i><span><b>{online || locations.length < 2 ? '新建本地歌单' : '新建歌单'}</b><small>建好就把这首放进去</small></span></button>
+        {making ? <NewList busyText="正在新建并加入" sources={online && !canRemoteAcquire ? [local] : locations} initial={source === 'all' ? 'local' : source} onCancel={() => setMaking(false)} onMade={(l) => put(l.name, [l.guid])} /> : data && <div className="picks">
+          <button type="button" className="pick-new" disabled={busy} onClick={() => setMaking(true)}><i>{plusIcon}</i><span><b>{(online && !canRemoteAcquire) || locations.length < 2 ? '新建本地歌单' : '新建歌单'}</b><small>建好就把这首放进去</small></span></button>
           {[...groups.values()].flatMap((items) => {
             // 每张歌单单独一行，点哪张进哪张；几个曲库里有完全同名的，再多给一行「全都加」，要用户明确选。
             const rows = items.map((item) => <button key={item.guid} type="button" disabled={busy} onClick={() => put(item.name, [item.guid])}>

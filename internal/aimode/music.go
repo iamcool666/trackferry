@@ -287,7 +287,7 @@ func (s *Service) musicTurn(ctx context.Context, p Provider, prompt string, hist
 	if err != nil {
 		return musicTurn{MusicPreview: MusicPreview{Text: "我没弄清楚想找哪首。你能再说一个线索吗？"}}, nil
 	}
-	step("找歌工具", "模型已调用 lookup_tracks")
+	step("找歌工具", "模型开始按线索找歌")
 	if hint := s.spokenTarget(ctx, latest, q.Destination); hint != "" {
 		state.outputHint = hint
 	} else if classifyPlay(latest, "") && !mentions(latest, "那个", "这首", "那首", "这歌", "刚才") {

@@ -48,16 +48,21 @@ const (
 type Client struct {
 	ep   Endpoints
 	http *http.Client
+	// login 只在登录、换令牌时用：一次性的请求，网络慢的人家也要等得到，不和每秒读音箱的连接抢超时。
+	login *http.Client
 }
 
 // NewClient builds a Client. Redirects are followed manually so cookies set on every hop
 // (the serviceToken arrives on an intermediate STS response) can be captured.
 func NewClient(ep Endpoints) *Client {
-	return &Client{ep: ep, http: &http.Client{
-		Timeout:       40 * time.Second,
-		Transport:     transport(),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	noFollow := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	slow := transport()
+	slow.DialContext = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 15 * time.Second}).DialContext
+	slow.TLSHandshakeTimeout = 15 * time.Second
+	return &Client{ep: ep,
+		http:  &http.Client{Timeout: 40 * time.Second, Transport: transport(), CheckRedirect: noFollow},
+		login: &http.Client{Timeout: 60 * time.Second, Transport: slow, CheckRedirect: noFollow},
+	}
 }
 
 // transport keeps connections warm for several speakers read every second, and notices a
@@ -143,6 +148,10 @@ func userAgent(deviceID string) string {
 }
 
 func (c *Client) get(ctx context.Context, rawURL string, cookies map[string]string, deviceID string) (*http.Response, []byte, error) {
+	return c.getWith(ctx, c.http, rawURL, cookies, deviceID)
+}
+
+func (c *Client) getWith(ctx context.Context, hc *http.Client, rawURL string, cookies map[string]string, deviceID string) (*http.Response, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, nil, err
@@ -155,7 +164,7 @@ func (c *Client) get(ctx context.Context, rawURL string, cookies map[string]stri
 		}
 		req.Header.Set("Cookie", strings.Join(parts, "; "))
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -309,7 +318,7 @@ func (c *Client) exchange(ctx context.Context, s Session, sid string) (Session, 
 	if s.CUserID != "" {
 		cookies["cUserId"] = s.CUserID
 	}
-	resp, body, err := c.get(ctx, c.ep.Account+"/pass/serviceLogin?sid="+sid+"&_json=true", cookies, s.DeviceID)
+	resp, body, err := c.getWith(ctx, c.loginClient(), c.ep.Account+"/pass/serviceLogin?sid="+sid+"&_json=true", cookies, s.DeviceID)
 	if err != nil {
 		return s, errf(KindNetwork, "serviceLogin(%s): %v", sid, err)
 	}
@@ -344,9 +353,14 @@ func (c *Client) exchange(ctx context.Context, s Session, sid string) (Session, 
 
 	token := ""
 	for hop := 0; hop < 10 && next != "" && token == ""; hop++ {
-		r, _, err := c.get(ctx, next, nil, s.DeviceID)
+		r, _, err := c.getWith(ctx, c.loginClient(), next, nil, s.DeviceID)
+		if err != nil && ctx.Err() == nil {
+			// 这一跳换了域名（api2.mina.mi.com），新连接偶尔建不起来，隔一下再试一次
+			time.Sleep(time.Second)
+			r, _, err = c.getWith(ctx, c.loginClient(), next, nil, s.DeviceID)
+		}
 		if err != nil {
-			return s, errf(KindNetwork, "STS: %v", err)
+			return s, errf(KindNetwork, "STS: %v", bare(err))
 		}
 		token = cookieValue(r, "serviceToken")
 		next = ""
@@ -359,6 +373,27 @@ func (c *Client) exchange(ctx context.Context, s Session, sid string) (Session, 
 	}
 	s.ServiceToken, s.SSecurity, s.ObtainedAt = token, ssecurity, time.Now()
 	return s, nil
+}
+
+// bare 去掉请求错误里的完整链接（带着 nonce、clientSign），只留主机名和真正的原因。
+func bare(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		host := ue.URL
+		if u, perr := url.Parse(ue.URL); perr == nil {
+			host = u.Host
+		}
+		return fmt.Errorf("%s %s: %w", ue.Op, host, ue.Err)
+	}
+	return err
+}
+
+// loginClient 是登录用的客户端；测试里直接拼出来的 Client 没有它，就用平常那个。
+func (c *Client) loginClient() *http.Client {
+	if c.login != nil {
+		return c.login
+	}
+	return c.http
 }
 
 func cookieValue(r *http.Response, name string) string {

@@ -157,6 +157,7 @@ func (s *Server) hereList(w http.ResponseWriter, r *http.Request) {
 		Online     string `json:"online,omitempty"`
 		Ref        string `json:"ref,omitempty"`
 		Source     string `json:"source,omitempty"`
+		Origin     string `json:"origin,omitempty"`
 		Title      string `json:"title"`
 		Artist     string `json:"artist"`
 		Album      string `json:"album,omitempty"`
@@ -180,7 +181,7 @@ func (s *Server) hereList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]song, 0, len(songs))
 	for _, x := range songs {
-		out = append(out, song{x.ID, x.Online, x.Ref, x.Source, x.Title, x.Artist, x.Album, x.Cover, x.DurationMS})
+		out = append(out, song{x.ID, x.Online, x.Ref, x.Source, x.Origin, x.Title, x.Artist, x.Album, x.Cover, x.DurationMS})
 	}
 	key, rules := s.playlistScope(r, q.Get("source"), q.Get("id"))
 	writeJSON(w, http.StatusOK, map[string]any{"list": list, "songs": out, "playlist_id": key, "listening": rules})

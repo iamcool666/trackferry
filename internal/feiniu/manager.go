@@ -348,6 +348,32 @@ func (m *Manager) Songs(ctx context.Context, page, size int) ([]Song, int, error
 	return p.List, p.Total, err
 }
 
+// RecentSongs 按入库时间倒序拉取最新曲目。
+func (m *Manager) RecentSongs(ctx context.Context, size int) ([]Song, error) {
+	c, err := m.client()
+	if err != nil {
+		return nil, err
+	}
+	p, err := c.recentSongs(ctx, max(size, 1))
+	m.note(c, err)
+	return p.List, err
+}
+
+// TriggerScan 通知飞牛音乐立即对所有共享曲库执行增量扫描。
+func (m *Manager) TriggerScan(ctx context.Context) error {
+	c, err := m.client()
+	if err != nil {
+		return err
+	}
+	err = c.call(ctx, http.MethodPost, "/shared-library/scan-all", nil, map[string]any{}, nil)
+	var refused *APIError
+	if errors.As(err, &refused) {
+		return err
+	}
+	m.note(c, err)
+	return err
+}
+
 // Favorite adds a track to the account's favourites, or takes it out.
 func (m *Manager) Favorite(ctx context.Context, guid string, on bool) error {
 	c, err := m.client()

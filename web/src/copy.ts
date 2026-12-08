@@ -50,6 +50,9 @@ function kindTitle(kind?: string) {
   }
 }
 
+/** QQ 交流群的加群链接：手机上点开直接跳进 QQ 的加群页，电脑上打开网页再扫码。 */
+export const qqGroup = 'https://qm.qq.com/q/BiVvUNeUiA';
+
 export const modeLabel: Record<Mode, string> = { off: '不接入', observe: '观察', takeover: '接管' };
 
 export const modeHint: Record<Mode, string> = {

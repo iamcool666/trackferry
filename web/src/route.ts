@@ -6,10 +6,27 @@ const builtIn: Record<string, string> = { library: '曲库', lx: '洛雪', kuwo:
 const named: Record<string, string> = {};
 /** The software each of those servers runs, for its logo: navidrome, gonic… */
 const brands: Record<string, string> = {};
+/** 用户给某台服务器换上的角标图（data URL），没换就用服务器软件的徽标。 */
+const badges: Record<string, string> = {};
+/** 服务器开没开：列平台的回答里带着。 */
+const serverOn: Record<string, boolean> = {};
 export const SERVERS_NAMED = 'tf-servers-named';
-export function learnSources(list: { source: string; label?: string; brand?: string }[]) {
+/** whole：list 是全部服务器，没在里面的服务器已经删了，忘掉它的名字和角标。 */
+export function learnSources(list: { source: string; label?: string; brand?: string; badge?: string; enabled?: boolean }[], whole = false) {
   let changed = false;
+  if (whole) {
+    const kept = new Set(list.map((s) => s.source));
+    for (const k of new Set([...Object.keys(named), ...Object.keys(badges), ...Object.keys(serverOn)])) {
+      if (!isServer(k) || kept.has(k)) continue;
+      delete named[k]; delete badges[k]; delete serverOn[k]; delete brands[k]; changed = true;
+    }
+  }
   for (const s of list) {
+    if (typeof s.enabled === 'boolean' && serverOn[s.source] !== s.enabled) { serverOn[s.source] = s.enabled; changed = true; }
+    if (s.badge !== undefined) {
+      const v = s.badge;
+      if ((badges[s.source] ?? '') !== v) { if (v) badges[s.source] = v; else delete badges[s.source]; changed = true; }
+    }
     if (s.label && named[s.source] !== s.label) { named[s.source] = s.label; changed = true; }
     const b = s.brand?.toLowerCase();
     if (b && brands[s.source] !== b) { brands[s.source] = b; changed = true; }
@@ -17,11 +34,60 @@ export function learnSources(list: { source: string; label?: string; brand?: str
   if (changed) dispatchEvent(new Event(SERVERS_NAMED));
 }
 export const brandOf = (source: string): string | undefined => brands[source];
+export const badgeOf = (source: string): string | undefined => badges[source];
 export const isServer = (name: string) => name.startsWith('subsonic-');
+
+/** 转存到曲库从哪几台下：一台写「名字」，几台写「名字」等 N 台，还不知道时写音乐服务器。 */
+export function serversSaid(): string {
+  const on = Object.keys(named).filter((k) => isServer(k) && serverOn[k] !== false);
+  if (!on.length) return '音乐服务器';
+  return on.length === 1 ? `「${named[on[0]]}」` : `「${named[on[0]]}」等 ${on.length} 台`;
+}
 /** What a platform is called: built in, or the name given to a server. */
 export const stopLabel = new Proxy(builtIn, {
   get: (t, k) => typeof k !== 'string' ? undefined : t[k] ?? named[k] ?? (isServer(k) ? '我的服务器' : k),
 }) as Record<LayerName, string>;
+
+/** 来源分类的标准展示名称。 */
+export const originLabels: Record<string, string> = {
+  qq: 'QQ 音乐',
+  qishui: '汽水音乐',
+  netease: '网易云',
+  kuwo: '酷我',
+  kugou: '酷狗',
+  migu: '咪咕',
+  bili: '哔哩哔哩',
+  ytm: 'YouTube Music',
+  apple: 'Apple Music',
+  deezer: 'Deezer',
+  qianqian: '千千音乐',
+  xiami: '虾米',
+};
+
+/** 校验后端下发的标准来源分类标识；前端遵守不透明 ID 契约，不拆解条目键值。 */
+export function resolveOrigin(_source?: string, origin?: string, _key?: string): string | undefined {
+  if (!origin) return undefined;
+  const k = origin.trim().toLowerCase();
+  return k in originLabels ? k : undefined;
+}
+
+/** 优先展示条目来源分类名称（例如 QQ 音乐、汽水音乐），否则回退为音源或服务器名称。 */
+export function sourceDisplayName(source?: string, origin?: string, key?: string): string {
+  const up = resolveOrigin(source, origin, key);
+  if (up && originLabels[up]) return originLabels[up];
+  if (!source) return '';
+  return (stopLabel as Record<string, string>)[source] ?? source;
+}
+
+/** 悬停提示文案：同时指明来源分类与所经由的服务器。 */
+export function sourceTooltip(source?: string, origin?: string, key?: string): string {
+  const up = resolveOrigin(source, origin, key);
+  if (up && originLabels[up] && source && isServer(source)) {
+    return `${originLabels[up]}（经 ${stopLabel[source as LayerName]}）`;
+  }
+  const label = sourceDisplayName(source, origin, key);
+  return label ? `来源：${label}` : '';
+}
 
 const stateLabel: Record<LayerState, string> = {
   hit: '有', miss: '没有', ambiguous: '同名', restricted: '会员', error: '出错', timeout: '超时', disabled: '已关', open: '暂停', skipped: '', asking: '在问',
@@ -116,9 +182,13 @@ export function landedAt(run: TakeoverRun) {
 
 /** Counts where requests ended. */
 export function tally(routes: (Route | null)[]) {
-  const n: Record<LayerName, number> = { library: 0, lx: 0, kuwo: 0, kugou: 0, migu: 0, netease: 0, xiaomi: 0 };
-  for (const r of routes) if (r) n[r.decision === 'native' ? 'xiaomi' : (r.source ?? 'library')]++;
-  return n;
+  const n: Record<string, number> = { library: 0, kuwo: 0, kugou: 0, migu: 0, netease: 0, xiaomi: 0 };
+  for (const r of routes) {
+    if (!r) continue;
+    const k = r.decision === 'native' ? 'xiaomi' : (r.source ?? 'library');
+    n[k] = (n[k] ?? 0) + 1;
+  }
+  return n as Record<LayerName, number>;
 }
 
 /** A song sent from the library, as if it had been asked for. */
@@ -132,7 +202,8 @@ export function onlineFrom(key?: string, source?: string): string | undefined {
 
 export function pushed(run?: TakeoverRun | null): Route | null {
   const s = run?.song;
-  return s ? { preview: false, decision: 'local', source: s.online ? onlineFrom(s.online, s.source) : 'library', ms: 0, layers: [], track_id: s.track_id, list: s.list, title: s.title, artist: s.artist, album: s.album, cover: s.cover, duration_ms: s.duration_ms } as unknown as Route : null;
+  const src = s ? (s.online ? onlineFrom(s.online, s.source) : 'library') : undefined;
+  return s ? { preview: false, decision: 'local', source: src, origin: resolveOrigin(src, s.origin), online: s.online, ms: 0, layers: [], track_id: s.track_id, list: s.list, title: s.title, artist: s.artist, album: s.album, cover: s.cover, duration_ms: s.duration_ms } as unknown as Route : null;
 }
 
 /** What played, in words the page can show: 洛雪's songs name the platform they came from. */

@@ -43,7 +43,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,8 +73,8 @@ internal fun TvMineScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutt
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Image(painterResource(R.drawable.fish_mark), null, Modifier.size(if (short) 46.dp else 58.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(server.name, color = Ink, fontSize = if (short) 17.sp else 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("已配对 · ${server.address.host}", color = Teal, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        FitText(server.name, color = Ink, fontSize = if (short) 17.sp else 21.sp, fontWeight = FontWeight.SemiBold)
+                        FitText("已配对 · ${server.address.host}", color = Teal, fontSize = 13.sp)
                     }
                     TvButton("连接设置", Modifier.focusRequester(first), onClick = settings)
                 }
@@ -105,7 +104,7 @@ internal fun TvMineScreen(nas: NasConnection, shelf: Shelf?, busy: Boolean, gutt
                     Text("TrackFerry TV $version · ${TvUpdate.abi}", color = Ink, fontSize = 15.sp)
                     Text("作者 madrays · MIT 许可开源", color = Muted, fontSize = 14.sp)
                     Text("github.com/madrays/trackferry", color = Teal, fontSize = 14.sp)
-                    Text("把曲库（飞牛音乐或音乐文件夹）和在线音源送到电视、手机和小爱音箱上。", color = Muted, fontSize = 13.sp)
+                    Text("把家里的曲库和在线音源送到电视、手机、音箱和投放设备上。", color = Muted, fontSize = 13.sp)
                 }
             }
         }
@@ -220,7 +219,7 @@ private fun UpdatePanel(nas: NasConnection, version: String, short: Boolean) {
                     else -> {}
                 }
             }
-            if (!short) Text("新版由服务器从发布页取来并核对签名，电视再核对一次后才安装。", color = Muted, fontSize = 12.sp)
+            if (!short) Text("新版签名核对通过后才安装", color = Muted, fontSize = 12.sp)
         }
     }
 }

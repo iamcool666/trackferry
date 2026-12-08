@@ -2,6 +2,7 @@ package lists
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,17 +21,22 @@ const favoriteLocalName = "TrackFerry 本地"
 type WriteTarget struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
-	Status  string `json:"status"` // changed | unchanged | skipped | failed
+	Status  string `json:"status"` // changed | unchanged | queued | skipped | failed
 	Message string `json:"message,omitempty"`
 }
 
-func (r WriteTarget) OK() bool { return r.Status == "changed" || r.Status == "unchanged" }
+func (r WriteTarget) OK() bool {
+	return r.Status == "changed" || r.Status == "unchanged" || r.Status == "queued"
+}
 
 func outcome(id, name string, changed bool, err error) WriteTarget {
 	result := WriteTarget{ID: id, Name: name, Status: "unchanged"}
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrQueued):
+		result.Status, result.Message = "queued", err.Error()
+	case err != nil:
 		result.Status, result.Message = "failed", err.Error()
-	} else if changed {
+	case changed:
 		result.Status = "changed"
 	}
 	return result
@@ -41,7 +47,7 @@ func WriteCounts(results []WriteTarget) (OK, changed int, failed []string) {
 		if r.OK() {
 			OK++
 		}
-		if r.Status == "changed" {
+		if r.Status == "changed" || r.Status == "queued" {
 			changed++
 		}
 		if r.Status == "failed" {
@@ -199,19 +205,30 @@ func (s *Service) IsFavorite(ctx context.Context, sg Song) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
+	if strings.TrimSpace(it.Title) != "" {
+		if found, ok := s.Lib.Locate(it.Title, it.Artist); ok && found.Favorite {
+			return true, nil
+		}
+	}
 	_, matches, err := s.localFavoriteItems(ctx, it)
 	return len(matches) != 0, err
 }
 
 func (s *Service) FavoriteLocations(ctx context.Context, sg Song) []PlaylistSource {
 	var out []PlaylistSource
+	trackID := sg.Track
 	if it, err := s.item(ctx, sg); err == nil {
 		if _, matches, err := s.localFavoriteItems(ctx, it); err == nil && len(matches) != 0 {
 			out = append(out, PlaylistSource{ID: HomeLocal, Name: favoriteLocalName})
 		}
+		if trackID == 0 && strings.TrimSpace(it.Title) != "" {
+			if found, ok := s.Lib.Locate(it.Title, it.Artist); ok {
+				trackID = found.ID
+			}
+		}
 	}
 	for _, r := range s.Lib.On(ctx) {
-		if t, ok := s.copyOn(r, sg.Track); ok {
+		if t, ok := s.copyOn(r, trackID); ok {
 			if on, err := s.St.TrackFavorite(ctx, t.ID); err == nil && on {
 				out = append(out, PlaylistSource{ID: r.Kind(), Name: r.Name()})
 			}
@@ -285,8 +302,14 @@ func (s *Service) SetFavorite(ctx context.Context, sg Song, on bool) (bool, erro
 // WriteFavorites updates TrackFerry and all enabled libraries holding a copy. A target
 // list is used for an explicit single-source action or for retrying the failed writes.
 func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets []string) ([]WriteTarget, error) {
+	// 下面入队下载时，曲库里已有这首会立刻回调收藏写入，又走到这里；所以入队前先放锁。
 	s.favoriteMu.Lock()
-	defer s.favoriteMu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.favoriteMu.Unlock()
+		}
+	}()
 	it, err := s.item(ctx, sg)
 	if err != nil {
 		return nil, err
@@ -299,13 +322,28 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 		out[0] = outcome(HomeLocal, favoriteLocalName, changed, err)
 	}
 	needReload := make([]bool, len(servers))
+	trackID := sg.Track
+	if trackID == 0 && strings.TrimSpace(it.Title) != "" {
+		if found, ok := s.Lib.Locate(it.Title, it.Artist); ok {
+			trackID = found.ID
+		}
+	}
+	type pendingFav struct {
+		idx int
+		srv library.Server
+	}
+	var pending []pendingFav
 	var wg sync.WaitGroup
 	for i, r := range servers {
 		if !requested(r.Kind()) {
 			continue
 		}
-		t, ok := s.copyOn(r, sg.Track)
+		t, ok := s.copyOn(r, trackID)
 		if !ok {
+			if sg.Track == 0 && on && s.Acquire != nil && s.Acquire.CanAutoFavorite(ctx) {
+				pending = append(pending, pendingFav{idx: i + 1, srv: r})
+				continue
+			}
 			if len(targets) > 0 {
 				out[i+1] = WriteTarget{ID: r.Kind(), Name: r.Name(), Status: "skipped", Message: "这个曲库没有同一录音"}
 			}
@@ -333,6 +371,22 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 		})
 	}
 	wg.Wait()
+	s.favoriteMu.Unlock()
+	locked = false
+	if len(pending) > 0 {
+		wantKinds := make([]string, len(pending))
+		for i, p := range pending {
+			wantKinds[i] = p.srv.Kind()
+		}
+		qerr := s.Acquire.EnqueueForLists(ctx, sg.Key, it.Title, it.Artist, it.Album, wantKinds, nil)
+		for _, p := range pending {
+			if qerr == nil {
+				out[p.idx] = WriteTarget{ID: p.srv.Kind(), Name: p.srv.Name(), Status: "queued", Message: "正在转存到曲库，完成后自动同步收藏"}
+			} else if len(targets) > 0 {
+				out[p.idx] = WriteTarget{ID: p.srv.Kind(), Name: p.srv.Name(), Status: "failed", Message: qerr.Error()}
+			}
+		}
+	}
 	if slices.Contains(needReload, true) {
 		if err := s.Lib.Load(context.WithoutCancel(ctx)); err != nil && s.Log != nil {
 			s.Log.Warn("收藏　没能刷新曲库红心", "原因", err)

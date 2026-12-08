@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, type PlaylistSource, type WriteTarget } from '../api';
+import { acquireChanged } from './Acquire';
 import { Sheet } from './Sheet';
 import { WriteResults } from './WriteResults';
 
@@ -25,6 +26,11 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
   const [bad, setBad] = useState('');
   const [removing, setRemoving] = useState<PlaylistSource[] | null>(null);
   const [result, setResult] = useState<{ desired: boolean; targets: WriteTarget[] } | null>(null);
+  // 同一颗心换了歌（播放区切到下一首）时，上一首还没回来的结果不能算到这一首头上。
+  const who = `${trackID ?? ''}|${online ?? ''}`;
+  const current = useRef(who);
+  current.current = who;
+  useEffect(() => { setRemoving(null); setResult(null); setBad(''); }, [who]);
   useEffect(() => {
     if (on !== undefined) { setNow(on); return; }
     let live = true;
@@ -34,12 +40,15 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
   }, [trackID, online, on]);
   if (!trackID && !online) return null;
   const write = async (desired: boolean, targets?: string[]) => {
+    const mine = who;
     setBusy(true);
     setBad('');
     try {
       const r = trackID ? await api.favorite(trackID, desired, targets) : await api.favoriteOnline(online!, desired, targets);
+      if (current.current !== mine) { listsChanged(); return; }
       setNow(r.favorite);
       setRemoving(null);
+      if (r.targets?.some((t) => t.status === 'queued')) acquireChanged();
       if (r.targets?.some((t) => t.status === 'failed' || t.status === 'skipped')) {
         setResult({ desired, targets: r.targets });
       } else {
@@ -47,7 +56,7 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
         listsChanged();
       }
     } catch (e) {
-      setBad((e as ApiError).message);
+      if (current.current === mine) setBad((e as ApiError).message);
     } finally {
       setBusy(false);
     }
@@ -57,7 +66,9 @@ export function Heart({ trackID, online, title, on }: { trackID?: number; online
     setBusy(true);
     setBad('');
     try {
+      const mine = who;
       const r = trackID ? await api.isFavorite(trackID) : await api.isOnlineFavorite(online!);
+      if (current.current !== mine) return;
       if ((r.locations?.length ?? 0) > 1) {
         setRemoving(r.locations!);
         return;

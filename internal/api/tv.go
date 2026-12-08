@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"trackferry/internal/lists"
+	"trackferry/internal/online"
 	"trackferry/internal/store"
 	"trackferry/internal/takeover"
 	"trackferry/internal/tv"
@@ -57,14 +58,16 @@ func (s *Server) TVHandler() http.Handler {
 	read("/tech", s.tech)
 	read("/versions", s.versions)
 	read("/online-lyrics", s.onlineLyrics)
-	read("/sources", s.tvSources)     // 自己加的音乐服务器（Subsonic 等）叫什么，电视照着显示
-	read("/comments", s.songComments) // 歌曲热评，与网页同一份开关和缓存
+	mux.Handle("POST "+tvAPI+"/online-prepared", s.tvAuth(http.HandlerFunc(s.onlinePrepared))) // 播放列表的预载情况
+	read("/sources", s.tvSources)                                                              // 自己加的音乐服务器（Subsonic 等）叫什么，电视照着显示
+	read("/comments", s.songComments)                                                          // 歌曲热评，与网页同一份开关和缓存
 	read("/audio", s.tvAudio)
 	// 榜单，与网页「榜单」页同一份；电视只拿到歌的信息，不带文件路径
 	read("/charts", s.charts)
 	read("/charts/{platform}", s.chartsOf)
 	read("/charts/{platform}/{key}", s.tvChart)
 	mux.Handle("POST "+tvAPI+"/charts/{platform}/{key}/save", s.tvAuth(http.HandlerFunc(s.chartSave)))
+	s.tvListRoutes(mux)
 	return securityHeaders(mux)
 }
 
@@ -184,7 +187,7 @@ func (s *Server) tvAuth(next http.Handler) http.Handler {
 			return
 		}
 		if id == "" {
-			writeError(w, http.StatusUnauthorized, "tv_unauthorized", "请在手机上重新配对电视")
+			writeError(w, http.StatusUnauthorized, "tv_unauthorized", "请在 TrackFerry 网页上重新配对电视")
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tvDeviceKey{}, id)))
@@ -213,6 +216,10 @@ type tvTrack struct {
 	AlbumID    string `json:"album_id,omitempty"`
 	DurationMS int64  `json:"duration_ms"`
 	Cover      string `json:"cover,omitempty"`
+	// 在线歌：出自哪个音源、背后的原始平台（Subsonic 服务器上的歌），以及是不是只知道歌名
+	Source string `json:"source,omitempty"`
+	Origin string `json:"origin,omitempty"`
+	ByName bool   `json:"by_name,omitempty"`
 }
 
 func tvTrackFrom(t store.TrackRow) tvTrack {
@@ -290,7 +297,9 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		out = append(out, tvTrack{Online: x.Online, Title: x.Title, Artist: x.Artist, Album: x.Album, DurationMS: x.DurationMS, Cover: x.Cover})
+		_, _, named := online.ByName(x.Online)
+		out = append(out, tvTrack{Online: x.Online, Title: x.Title, Artist: x.Artist, Album: x.Album, DurationMS: x.DurationMS, Cover: x.Cover,
+			Source: x.Source, Origin: x.Origin, ByName: named})
 	}
 	key, rules := s.playlistScope(r, q.Get("source"), q.Get("id"))
 	var resume *lists.Resume
@@ -324,10 +333,12 @@ func (s *Server) tvSources(w http.ResponseWriter, r *http.Request) {
 		Source string `json:"source"`
 		Label  string `json:"label,omitempty"`
 		Kind   string `json:"kind,omitempty"`
+		Brand  string `json:"brand,omitempty"` // 服务器软件，电视照它挑角标：navidrome、gonic…
+		Badge  string `json:"badge,omitempty"` // 用户给这台服务器换上的角标图（data URL）
 	}
 	out := []named{}
 	for _, h := range s.Router.Online.Health() {
-		out = append(out, named{h.Source, h.Label, h.Kind})
+		out = append(out, named{h.Source, h.Label, h.Kind, h.Brand, h.Badge})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
 }

@@ -54,6 +54,7 @@ type Song struct {
 	List       string `json:"list,omitempty"`   // the list it came up in, when one plays on
 	Online     string `json:"online,omitempty"` // the online song's key, when it is not in the library
 	Source     string `json:"source,omitempty"` // the platform an online song came from
+	Origin     string `json:"origin,omitempty"` // 音源条目的上游目录/平台分类标识
 	MP3        bool   `json:"mp3,omitempty"`    // a lossless song the speaker got converted to 320k MP3
 }
 

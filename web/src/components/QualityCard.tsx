@@ -3,12 +3,13 @@ import { api, ApiError, type Device, type MusicServer, type Quality } from '../a
 import { deviceTitle } from '../copy';
 import { here, hereRates, useHere } from '../here';
 import { NotesIcon, openSetting, Setting } from './Setting';
+import { SourceIcon } from './SourceIcon';
 
 /** 谁能把歌转小：有 ffmpeg 都能；没有时只有曲库服务器（飞牛、Navidrome、Jellyfin、Emby）能转自己的歌；都没有就只能放原文件。 */
 type Conv = 'all' | 'servers' | 'none';
 
 /**
- * 音质放在一处，按歌从哪来分三块：曲库、在线源、Subsonic 服务器。每一行左边说是什么、右边一组分段按钮。
+ * 音质放在一处，按歌从哪来分三块：曲库、在线音源、Subsonic 服务器。每一行左边说是什么、右边一组分段按钮。
  * 转不了码时，转不了的选项灰掉，块底一句话说明。
  */
 export function QualityCard() {
@@ -61,7 +62,7 @@ export function QualityCard() {
           </Row>
         )}
         {lib && (
-          <Row title="投屏到电视" hint={lib.cast ? '无损歌先转成 320k MP3' : '电视放不了 FLAC 时选 MP3'}>
+          <Row title="投屏" hint={lib.cast ? '无损歌先转成 320k MP3' : '电视或投放设备放不了 FLAC 时选 MP3'}>
             <Seg label="投屏时无损歌的格式" value={lib.cast} busy={busy === 'cast'} onPick={pickCast}
               options={[{ value: false, label: '原文件' }, { value: true, label: 'MP3', off: !canCast && !lib.cast }]} />
           </Row>
@@ -77,9 +78,9 @@ export function QualityCard() {
 
       {quality && (
         <section className="q-tile">
-          <header><b>在线源</b><em>酷我、网易云等平台</em></header>
-          <Row title="音质" hint={quality === 'high' ? '免费接口多是 128k，网易云会员可到 320k' : '一律 128k，起播快；Subsonic 的歌也给 MP3'}>
-            <Seg label="在线源的音质" value={quality} busy={busy === 'quality'} onPick={pickQuality}
+          <header><b>在线音源</b><em>酷我、网易云等平台</em></header>
+          <Row title="音质" hint={quality === 'high' ? '免费接口多是 128k，网易云会员可到 320k' : '一律 128k，起播快；音乐服务器的歌也给 MP3'}>
+            <Seg label="在线音源的音质" value={quality} busy={busy === 'quality'} onPick={pickQuality}
               options={[{ value: 'high', label: '要最高' }, { value: 'standard', label: '省流量' }]} />
           </Row>
         </section>
@@ -87,7 +88,7 @@ export function QualityCard() {
 
       {servers && (
         <section className="q-tile">
-          <header><b>Subsonic 服务器</b>{servers.length > 0 && <button type="button" className="link" onClick={() => go('servers')}>管理服务器</button>}</header>
+          <header><b>音乐服务器</b>{servers.length > 0 && <button type="button" className="link" onClick={() => go('servers')}>管理服务器</button>}</header>
           {servers.length === 0 && (
             <Row title="还没加服务器" hint="加了之后，投屏和存到本机的格式在这里选">
               <button type="button" className="link" onClick={() => go('servers')}>去添加</button>
@@ -95,8 +96,8 @@ export function QualityCard() {
           )}
           {servers.map((s) => (
             <div key={s.id} className="q-server">
-              {servers.length > 1 && <b className="q-name">{s.name}</b>}
-              <Row title="投屏到电视" hint={s.cast_mp3 ? 'MP3，电视都认得' : '原文件，取不到时给 MP3'}>
+              <b className="q-name"><SourceIcon name={s.source} />{s.name}</b>
+              <Row title="投屏" hint={s.cast_mp3 ? 'MP3，哪台设备都认得' : '原文件，取不到时给 MP3'}>
                 <Seg label={`${s.name}投屏的格式`} value={s.cast_mp3} busy={busy === s.id} onPick={(v) => serverPrefs(s, { cast_mp3: v })}
                   options={[{ value: false, label: '原文件' }, { value: true, label: 'MP3' }]} />
               </Row>

@@ -271,3 +271,8 @@ func (s *Server) librarySources(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": s.Library.Sources(r.Context())})
 }
+
+// sourceList 返回各在线音源的开关与健康状况，供首页航线与流转页河流按已启用的音源排布站点。
+func (s *Server) sourceList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"sources": s.Router.Online.Health()})
+}

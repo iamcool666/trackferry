@@ -32,15 +32,17 @@ internal data class PairAttempt(val server: Server, val id: String, val seed: St
     val code get() = pairCode(server.pin, id, seed, sha256(token))
 }
 internal data class NasTrack(val id: Long, val title: String, val artist: String, val album: String, val albumId: String, val duration: Long,
-                             val cover: String = "", val online: String = "", val source: String = "", val restricted: Boolean = false, val note: String = "", val dead: String = "")
+                             val cover: String = "", val online: String = "", val source: String = "", val restricted: Boolean = false, val note: String = "", val dead: String = "",
+                             val origin: String = "", val byName: Boolean = false)
 internal data class ListeningQueue(val tracks: List<NasTrack>, val playlist: String = "", val title: String = "", val ordered: Boolean = false,
                                    val resumeIndex: Int = -1, val resumePosition: Long = 0)
 internal data class SearchResults(val tracks: List<NasTrack>, val unavailable: List<String> = emptyList())
-internal data class Collection(val title: String, val source: String, val id: String = "", val name: String = "", val artist: String = "", val cover: String = "", val count: Int = 0)
+internal data class Collection(val title: String, val source: String, val id: String = "", val name: String = "", val artist: String = "", val cover: String = "", val count: Int = 0,
+                                 val local: Boolean = false, val readOnly: Boolean = false)
 internal data class Shelf(val picks: List<NasTrack>, val collections: List<Collection>)
 /** 在线搜到的一张专辑或一位歌手：和网页一样当只读歌单打开、放，编号是「album:酷我:1287」这样的。 */
 internal data class OnlineShelf(val kind: String, val id: String, val source: String, val name: String, val artist: String,
-                                val cover: String, val songs: Int, val albums: Int, val released: Long) {
+                                val cover: String, val songs: Int, val albums: Int, val released: Long, val origin: String = "") {
     val list get() = "$kind:$source:$id"
     val collection get() = Collection(name, "playlist", list, artist = if (kind == "album") artist else "", cover = cover, count = songs)
 }
@@ -55,12 +57,14 @@ internal data class ChartPlatform(val key: String, val name: String, val plays: 
 internal data class ChartRef(val key: String, val title: String)
 /** 榜上的一首：曲库有的带 track，在线能放的带 key，都没有就是放不了。 */
 internal data class ChartEntry(val rank: Int, val title: String, val artist: String, val album: String, val duration: Long, val state: String,
-                               val track: NasTrack?, val cover: String, val key: String, val source: String, val byName: Boolean) {
+                               val track: NasTrack?, val cover: String, val key: String, val source: String, val byName: Boolean, val origin: String = "") {
     /** 放给电视自己的那一首；放不了的是 null。 */
     val playable: NasTrack? get() = track ?: if (state == "online" && key.isNotBlank())
-        NasTrack(0, title, artist, album, "", duration, cover = cover, online = key, source = source) else null
+        NasTrack(0, title, artist, album, "", duration, cover = cover, online = key, source = source, origin = origin, byName = byName) else null
 }
 internal data class ChartPage(val entries: List<ChartEntry>, val total: Int, val library: Int, val online: Int, val synced: Long)
+/** 一首在线歌的预载情况；source、origin 是实际用的那一份，别家或服务器代放时才有。 */
+internal data class TvPrep(val state: String, val why: String, val source: String, val origin: String)
 internal data class TvVersion(val track: NasTrack, val tech: TvTech, val error: String)
 internal data class TrackLyrics(val lines: List<LyricLine>, val offset: Long)
 /** 一台可以跟随的设备：kind 是 speaker 或 tv，state 是 playing、paused、idle、offline；at 是收到它的时刻。 */
@@ -71,7 +75,8 @@ internal data class FollowDevice(val id: String, val name: String, val kind: Str
 }
 internal fun followDevice(o: JSONObject) = FollowDevice(o.optString("id"), o.optString("name").ifBlank { "未命名设备" }, o.optString("kind"), o.optString("state"),
     o.optJSONObject("song")?.let { NasTrack(it.optLong("id"), it.optString("title"), it.optString("artist"), it.optString("album"), it.optString("album_id"),
-        it.optLong("duration_ms"), it.optString("cover"), it.optString("online")) }?.takeIf { it.title.isNotBlank() },
+        it.optLong("duration_ms"), it.optString("cover"), it.optString("online"), it.optString("source"),
+        origin = it.optString("origin"), byName = it.optBoolean("by_name")) }?.takeIf { it.title.isNotBlank() },
     o.optLong("position_ms").coerceAtLeast(0), o.optLong("duration_ms").coerceAtLeast(0))
 internal class TvHttpError(val status: Int, message: String) : IOException(message)
 private const val MAX_APP = 80L shl 20
@@ -217,7 +222,8 @@ internal class NasConnection(val link: TvLink) {
         sourceLabels()
         val tracks = result.optJSONArray("songs").objects().map {
             NasTrack(0, it.getString("title"), it.optString("artist"), it.optString("album"), "", it.optLong("duration_ms"),
-                cover = it.optString("cover"), online = it.getString("key"), source = it.optString("source"), restricted = it.optBoolean("restricted") || it.optString("dead").isNotEmpty(), note = it.optString("note"), dead = it.optString("dead"))
+                cover = it.optString("cover"), online = it.getString("key"), source = it.optString("source"), restricted = it.optBoolean("restricted") || it.optString("dead").isNotEmpty(), note = it.optString("note"), dead = it.optString("dead"),
+                origin = it.optString("origin"))
         }
         val unavailable = result.optJSONArray("sources").objects()
             .filter { it.optString("state") in setOf("error", "timeout", "open") }
@@ -229,7 +235,7 @@ internal class NasConnection(val link: TvLink) {
         val r = get("online/${kind}s", "q" to q, "page" to page.toString())
         return OnlinePage(r.optJSONArray("items").objects().map {
             OnlineShelf(it.optString("kind", kind), it.getString("id"), it.getString("source"), it.optString("name"), it.optString("artist"),
-                it.optString("cover"), it.optInt("songs"), it.optInt("albums"), it.optLong("released_ms"))
+                it.optString("cover"), it.optInt("songs"), it.optInt("albums"), it.optLong("released_ms"), it.optString("origin"))
         }, r.optInt("total"), r.optBoolean("more"), r.optInt("page", page))
     }
     fun charts() = get("charts").optJSONArray("platforms").objects().map { p ->
@@ -246,7 +252,7 @@ internal class NasConnection(val link: TvLink) {
         val entries = r.optJSONArray("entries").objects().mapIndexed { i, e ->
             ChartEntry(i + 1, e.optString("title"), e.optString("artist"), e.optString("album"), e.optLong("duration_ms"), e.optString("state"),
                 e.optJSONObject("track")?.let { JSONArray().put(it) }.tracks().firstOrNull(),
-                e.optString("cover"), e.optString("key"), e.optString("source"), e.optBoolean("by_name"))
+                e.optString("cover"), e.optString("key"), e.optString("source"), e.optBoolean("by_name"), e.optString("origin"))
         }
         return ChartPage(entries, s.optInt("total", entries.size), s.optInt("library"), s.optInt("online"), r.optLong("synced_ms"))
     }
@@ -257,7 +263,32 @@ internal class NasConnection(val link: TvLink) {
     }
     fun playlists() = get("playlists", "source" to "all").optJSONArray("playlists").objects().map {
         Collection(it.getString("name"), "playlist", it.getString("guid"), artist = it.optString("from"),
-            cover = it.optString("coverId").takeUnless { value -> value == "null" }.orEmpty(), count = it.optInt("trackCount"))
+            cover = it.optString("coverId").takeUnless { value -> value == "null" }.orEmpty(), count = it.optInt("trackCount"),
+            local = it.optBoolean("local"), readOnly = it.optBoolean("read_only"))
+    }
+    /** 在线歌在不在收藏里。 */
+    fun onlineFavorite(key: String) = get("online/favorite", "key" to key).optBoolean("favorite")
+    /** 收藏或取消收藏一首在线歌，回收藏后的状态和各个位置的结果。 */
+    fun setOnlineFavorite(key: String, on: Boolean): Pair<Boolean, List<WriteTarget>> {
+        val r = write("PUT", "online/favorite", JSONObject().put("key", key).put("on", on))
+        return r.optBoolean("favorite") to r.optJSONArray("targets").objects().map(::writeTarget)
+    }
+    /**
+     * 把一首歌加进一张或几张歌单，和网页同一份：曲库的歌给 id，在线歌给 key；
+     * 在线歌加进飞牛等曲库服务器的歌单时，服务器先转存再加，那一处回 queued。
+     */
+    fun writePlaylists(ids: List<String>, song: SongRef): List<WriteTarget> {
+        val body = JSONObject().put("ids", JSONArray(ids)).put("song", song.json())
+        return slowPost("lists/playlist-writes", body).optJSONArray("targets").objects().map(::writeTarget)
+    }
+    /** 转存的概况：能不能转存、最近的任务各到哪一步。 */
+    fun acquire() = TvAcquire.of(get("acquire"))
+    /** 把一首在线歌加进转存队列，回这首的任务和新的概况。 */
+    fun enqueueAcquire(track: NasTrack): Pair<TvAcquireTask?, TvAcquire> {
+        val song = JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
+        if (track.online.isNotBlank() && !track.byName) song.put("key", track.online)
+        val r = post("acquire/tasks", JSONObject().put("songs", JSONArray().put(song)))
+        return r.optJSONArray("tasks").objects().firstOrNull()?.let(TvAcquireTask::of) to TvAcquire.of(r.optJSONObject("overview") ?: JSONObject())
     }
     fun favorite(id: Long) = get("tracks/$id/favorite").getBoolean("favorite")
     fun setFavorite(id: Long, on: Boolean) = write("PUT", "tracks/$id/favorite", JSONObject().put("on", on)).getBoolean("favorite")
@@ -271,6 +302,11 @@ internal class NasConnection(val link: TvLink) {
         .url(url).header("Authorization", "Bearer ${link.token}")
         .method(method, data.toString().toRequestBody("application/json".toMediaType())).build())
     private fun post(path: String, data: JSONObject): JSONObject = write("POST", path, data)
+    /** 写歌单这类服务器要多等一会儿的：读超时放到 35 秒。 */
+    private val patient by lazy { http.newBuilder().readTimeout(35, TimeUnit.SECONDS).build() }
+    private fun slowPost(path: String, data: JSONObject): JSONObject = TvClient.json(patient, Request.Builder()
+        .url(link.server.address.newBuilder().addPathSegments("$API/$path").build()).header("Authorization", "Bearer ${link.token}")
+        .post(data.toString().toRequestBody("application/json".toMediaType())).build())
     fun sync(data: JSONObject) = post("sync",data)
     fun resolve(refs: JSONArray) = post("resolve",JSONObject().put("items",refs)).optJSONArray("tracks").tracks()
     fun pending(id: String) = get("pending", "command" to id).optBoolean("pending")
@@ -332,7 +368,7 @@ internal class NasConnection(val link: TvLink) {
         sourceLabels()
         return get("versions", *listOfNotNull("title" to title, "artist" to artist, if (fresh) "fresh" to "1" else null).toTypedArray()).optJSONArray("versions").objects().map {
             TvVersion(NasTrack(it.optLong("track_id"), it.optString("title"), it.optString("artist"), it.optString("album"), "", it.optLong("duration_ms"),
-                it.optString("cover"), it.optString("online"), it.optString("source")), it.optJSONObject("tech")?.tech() ?: TvTech("", "", false), it.optString("error"))
+                it.optString("cover"), it.optString("online"), it.optString("source"), origin = it.optString("origin")), it.optJSONObject("tech")?.tech() ?: TvTech("", "", false), it.optString("error"))
         }
     }
     fun lyrics(id: Long): TrackLyrics {
@@ -343,13 +379,28 @@ internal class NasConnection(val link: TvLink) {
     fun comments(title: String, artist: String, online: String?, offset: Int = 0) = TvComments.of(get("comments",
         *listOfNotNull("title" to title, "artist" to artist, online?.let { "online" to it }, "tab" to "hot", "offset" to offset.toString()).toTypedArray()))
     /** Lyrics a platform has for an online song; its offset is kept on this screen only. */
+    /** 播放队列里在线歌的预载情况：已备好、在准备、放不了，以及实际用哪一份。 */
+    fun prepared(songs: List<Triple<String, String, String>>): Map<String, TvPrep> {
+        val list = JSONArray()
+        songs.forEach { (key, title, artist) -> list.put(JSONObject().put("key", key).put("title", title).put("artist", artist)) }
+        val o = post("online-prepared", JSONObject().put("songs", list))
+        return o.keys().asSequence().associateWith { k ->
+            val p = o.getJSONObject(k)
+            val v = p.optJSONObject("as")
+            TvPrep(p.optString("state"), p.optString("why"), v?.optString("source").orEmpty(), v?.optString("origin").orEmpty())
+        }
+    }
     fun onlineLyrics(key: String) = TrackLyrics(readLyrics(get("online-lyrics", "key" to key).optString("lyrics")), 0)
     /** 能跟随的音箱和电视，在放的排前面（#57）。 */
     fun follows(): List<FollowDevice> = get("follow").optJSONArray("devices").objects().map(::followDevice)
     /** 一台设备此刻在放什么、放到哪；它已不在时是 404。 */
     fun follow(id: String): FollowDevice {
         val url = link.server.address.newBuilder().addPathSegments("$API/follow").addPathSegment(id).build()
-        return followDevice(TvClient.json(http, Request.Builder().url(url).header("Authorization", "Bearer ${link.token}").build()))
+        // 服务器给的是它答话那一刻的进度，大约在一来一回的正中；按正中算，网络慢时歌词也不落后
+        val sent = android.os.SystemClock.elapsedRealtime()
+        val o = TvClient.json(http, Request.Builder().url(url).header("Authorization", "Bearer ${link.token}").build())
+        val back = android.os.SystemClock.elapsedRealtime()
+        return followDevice(o).copy(at = (sent + back) / 2)
     }
     fun artwork(id: String, large: Boolean): Bitmap? {
         // A platform's cover is named by its address, so its id runs long; a server's
@@ -372,8 +423,11 @@ internal class NasConnection(val link: TvLink) {
         if (now - labelsAt < 30_000) return labels.orEmpty()
         labelsAt = now
         return try {
-            get("sources").optJSONArray("sources").objects()
-                .filter { it.optString("label").isNotBlank() }
+            val all = get("sources").optJSONArray("sources").objects()
+            // 每台服务器的软件和自选角标，来源图标的右下角照着画
+            tvServers = all.filter { it.optString("source").startsWith("subsonic-") }
+                .associate { it.getString("source") to TvServerMark(it.optString("brand").lowercase(), it.optString("badge")) }
+            all.filter { it.optString("label").isNotBlank() }
                 .associate { it.getString("source") to it.getString("label") }
                 .also { labels = it; tvLabels = it }
         } catch (e: Exception) { labels.orEmpty() }
@@ -389,7 +443,16 @@ internal class NasConnection(val link: TvLink) {
             .addQueryParameter("title", title).addQueryParameter("artist", artist)
             .apply { if (album.isNotBlank()) addQueryParameter("album", album); if (quick) addQueryParameter("quick", "1") }
             .addQueryParameter("size", size.toString()).build()
-        return image(url, key, size).also { if (it == null) missed[key] = System.currentTimeMillis() }
+        return image(url, key, size).also {
+            if (it != null) return@also
+            // 记太多就把过期的丢掉，还多就全清，别让它一直涨
+            if (missed.size >= 500) {
+                val now = System.currentTimeMillis()
+                missed.entries.removeIf { e -> now - e.value >= 5 * 60_000 }
+                if (missed.size >= 500) missed.clear()
+            }
+            missed[key] = System.currentTimeMillis()
+        }
     }
     /** 刚问过、服务器说没有的，过一会儿再问。 */
     private val missed = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -422,7 +485,42 @@ internal class NasConnection(val link: TvLink) {
 private fun JSONObject.tech() = TvTech(optString("label"), optString("tier"), optBoolean("known"))
 internal fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else List(length(), ::getJSONObject)
 private fun JSONArray?.tracks() = objects().map {
-    NasTrack(it.getLong("id"), it.getString("title"), it.optString("artist"), it.optString("album"), it.optString("album_id"), it.optLong("duration_ms"), it.optString("cover"), it.optString("online"))
+    NasTrack(it.getLong("id"), it.getString("title"), it.optString("artist"), it.optString("album"), it.optString("album_id"), it.optLong("duration_ms"), it.optString("cover"), it.optString("online"),
+        source = it.optString("source"), origin = it.optString("origin"), byName = it.optBoolean("by_name"))
+}
+
+/** 要收藏、加歌单的一首：曲库的歌按 id，在线歌按 key。 */
+internal data class SongRef(val track: Long = 0, val key: String = "", val title: String = "", val artist: String = "", val album: String = "") {
+    val online get() = track <= 0
+    fun json(): JSONObject = if (track > 0) JSONObject().put("track_id", track)
+        else JSONObject().put("key", key).put("title", title).put("artist", artist).apply { if (album.isNotBlank()) put("album", album) }
+    companion object {
+        fun of(t: NasTrack) = SongRef(t.id.takeIf { it > 0 } ?: 0, if (t.id > 0) "" else t.online, t.title, t.artist, t.album)
+    }
+}
+/** 收藏或歌单的一处写入结果：changed、unchanged、queued（先转存再加）、skipped、failed。 */
+internal data class WriteTarget(val id: String, val name: String, val status: String, val message: String) {
+    val ok get() = status == "changed" || status == "unchanged" || status == "queued"
+}
+private fun writeTarget(o: JSONObject) = WriteTarget(o.optString("id"), o.optString("name"), o.optString("status"), o.optString("message"))
+/** 一首转存任务。 */
+internal data class TvAcquireTask(val id: String, val key: String, val title: String, val artist: String, val status: String, val message: String, val trackId: Long) {
+    val active get() = status in setOf("queued", "downloading", "tagging", "scanning")
+    val label get() = when (status) {
+        "queued" -> "排队中"; "downloading" -> "转存中"; "tagging" -> "整理信息"; "scanning" -> "同步曲库"
+        "done" -> "已入库"; "existed" -> "曲库已有"; "failed" -> "没下成"; else -> status
+    }
+    companion object {
+        fun of(o: JSONObject) = TvAcquireTask(o.optString("id"), o.optString("key"), o.optString("title"), o.optString("artist"),
+            o.optString("status"), o.optString("message"), o.optLong("track_id"))
+    }
+}
+/** 转存的概况。ready 是能下；autoPlaylist 是在线歌可以加进曲库服务器的歌单。 */
+internal data class TvAcquire(val on: Boolean, val ready: Boolean, val autoPlaylist: Boolean, val error: String, val tasks: List<TvAcquireTask>, val via: String = "") {
+    companion object {
+        fun of(o: JSONObject) = TvAcquire(o.optBoolean("on"), o.optBoolean("ready"), o.optBoolean("auto_playlist"), o.optString("error"),
+            o.optJSONArray("tasks").objects().map(TvAcquireTask::of), o.optString("via"))
+    }
 }
 
 internal object NasPlayback {

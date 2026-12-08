@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +36,12 @@ func listError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrListFull):
 		writeError(w, http.StatusConflict, "list_full", err.Error())
 	default:
-		writeError(w, http.StatusBadGateway, "lists", err.Error())
+		msg := err.Error()
+		var ue *url.Error
+		if errors.As(err, &ue) || errors.Is(err, context.DeadlineExceeded) {
+			msg = "连不上平台，可能是网络不好，过一会儿再试" // 不把平台地址和底层报错原样给页面
+		}
+		writeError(w, http.StatusBadGateway, "lists", msg)
 	}
 }
 
@@ -241,6 +247,10 @@ func (s *Server) libraryPlaylistAdd(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	changed, err := s.Lists.Put(ctx, r.PathValue("guid"), lists.Song{Track: req.TrackID, Key: req.Key}, true)
+	if errors.Is(err, lists.ErrQueued) {
+		writeJSON(w, http.StatusAccepted, map[string]any{"changed": false, "queued": true, "message": err.Error()})
+		return
+	}
 	if err != nil {
 		listError(w, err)
 		return
@@ -360,7 +370,8 @@ func (s *Server) listsCopy(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	c, err := s.Lists.CopyFromServer(ctx)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "server", err.Error())
+		logErr("从曲库服务器复制失败", r.URL.Path, err)
+		writeError(w, http.StatusBadGateway, "server", "曲库服务器没有回应，稍后再试")
 		return
 	}
 	s.Log.Info("列表　从曲库服务器复制了收藏和歌单", "收藏", c.Favorites, "新歌单", c.Lists, "歌单里的歌", c.Songs)
@@ -461,7 +472,8 @@ func (s *Server) listAdd(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_json", "请求格式不对："+err.Error())
+		logErr("请求格式不对", r.URL.Path, err)
+		writeError(w, http.StatusBadRequest, "bad_json", "请求格式不对，刷新页面再试")
 		return
 	}
 	if !s.hasLists(w) {

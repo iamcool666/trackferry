@@ -38,7 +38,7 @@ func Heard(query string, in intent.Intent) string {
 	case intent.KindVersion:
 		parts = append(parts, "换一位歌手唱")
 	case intent.KindList:
-		what := "飞牛音乐的收藏"
+		what := "我的收藏"
 		if in.Control == intent.ListAlbum {
 			what = "这首歌所在的专辑"
 			if in.Title != "" {
@@ -46,7 +46,7 @@ func Heard(query string, in intent.Intent) string {
 			}
 		}
 		if in.Control == intent.ListPlaylist {
-			what = "飞牛音乐的歌单"
+			what = "歌单"
 			if in.Title != "" {
 				what += "“" + in.Title + "”"
 			}

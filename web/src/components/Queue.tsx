@@ -1,13 +1,44 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, ApiError, type Coming, type Device, type PlayMode, type Queue as Q, type TVCommand, type TVOutput, type TVTrack } from '../api';
+import { api, ApiError, type Coming, type Device, type PlayMode, type Prep, type Queue as Q, type TVCommand, type TVOutput, type TVTrack } from '../api';
 import { deviceTitle, length } from '../copy';
 import { here, hereName, hereSong, useHere } from '../here';
 import { onDeck, songOf, useLive } from '../live';
 import { Cover } from './Cover';
 import { icons, playModes } from './Deck';
 import { Sheet } from './Sheet';
+import { SourceIcon } from './SourceIcon';
+import { sourceTooltip } from '../route';
 
-interface Row { key: string; title: string; artist: string; cover?: string; duration_ms?: number; automatic?: boolean }
+interface Row { key: string; title: string; artist: string; cover?: string; duration_ms?: number; automatic?: boolean; source?: string; origin?: string; online?: string; prep?: Prep }
+
+const prepText = { ready: '已备好', asking: '在准备', dead: '放不了' } as const;
+
+/** 歌手那一行：在线歌前面带实际要用的那一份的图标（经 Subsonic 服务器的带角标），后面标出预载情况。 */
+function Line({ r, text }: { r: Row; text: string }) {
+  const p = r.prep;
+  const source = p?.as?.source ?? r.source, origin = p?.as ? p.as.origin : r.origin, key = p?.as?.key ?? r.online;
+  if (!source && !p?.state) return <small>{text}</small>;
+  const tip = [source && sourceTooltip(source, origin, key), p?.state === 'dead' ? p.why : p?.state && prepText[p.state]].filter(Boolean).join('　');
+  return <small className="q-line" title={tip}>{source && <SourceIcon name={source} origin={origin} keyHint={key} />}<span>{text}</span>{p?.state && <i className={`q-prep q-prep-${p.state}`}>{prepText[p.state]}</i>}</small>;
+}
+
+/** 在线歌的预载情况：播放列表开着时，前面几首隔几秒问一次服务器；问到的盖过列表自带的。 */
+function usePrep(rows: Row[]): Row[] {
+  const [got, setGot] = useState<{ asked: Set<string>; p: Record<string, Prep> }>({ asked: new Set(), p: {} });
+  const ask = JSON.stringify(rows.filter((r) => r.online).slice(0, 12).map((r) => ({ key: r.online!, title: r.title, artist: r.artist })));
+  useEffect(() => {
+    const songs = JSON.parse(ask) as { key: string; title: string; artist: string }[];
+    if (!songs.length) return;
+    let gone = false, timer = 0;
+    const tick = async () => {
+      try { const p = await api.onlinePrepared(songs); if (!gone) setGot({ asked: new Set(songs.map((x) => x.key)), p }); } catch { /* asked again on the next tick */ }
+      if (!gone) timer = window.setTimeout(tick, 4000);
+    };
+    void tick();
+    return () => { gone = true; clearTimeout(timer); };
+  }, [ask]);
+  return rows.map((r) => (r.online && got.asked.has(r.online) ? { ...r, prep: got.p[r.online] } : r));
+}
 
 /** Comes near the end of what is shown: more is asked for. */
 function End({ onSeen }: { onSeen: () => void }) {
@@ -24,8 +55,8 @@ function End({ onSeen }: { onSeen: () => void }) {
 
 function Songs({ rows, busy, onPlay, onRemove, order }: { rows: Row[]; busy: string; onPlay: (r: Row) => void; onRemove: (r: Row) => void; order?: (row: Row) => ReactNode }) {
   return <>{rows.map((r) => (
-    <li key={r.key} className={busy === r.key ? 'q-busy' : ''}>
-      <button type="button" className="q-song" disabled={!!busy} onClick={() => onPlay(r)} aria-label={`现在放${r.title}`}><Cover cover={r.cover} title={r.title} artist={r.artist} /><span><b>{r.title}</b><small>{[r.artist, length(r.duration_ms), r.automatic && '随机接上'].filter(Boolean).join('　')}</small></span></button>
+    <li key={r.key} className={[busy === r.key && 'q-busy', r.prep?.state === 'dead' && 'q-dead'].filter(Boolean).join(' ')}>
+      <button type="button" className="q-song" disabled={!!busy} onClick={() => onPlay(r)} aria-label={`现在放${r.title}`}><Cover cover={r.cover} title={r.title} artist={r.artist} /><span><b>{r.title}</b><Line r={r} text={[r.artist, length(r.duration_ms), r.automatic && '随机接上'].filter(Boolean).join('　')} /></span></button>
       {order?.(r)}
       <button type="button" className="q-x" disabled={!!busy} onClick={() => onRemove(r)} aria-label={`移出${r.title}`}>{busy === r.key ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>}</button>
     </li>
@@ -38,13 +69,17 @@ function Frame({ where, list, mode, now, onRemoveNow, wishes, songs, total, busy
   onPlay: (r: Row) => void; onRemove: (r: Row) => void; onMore?: () => void; onStop: () => void; onClose: () => void;
   tools?: ReactNode; order?: (row: Row) => ReactNode;
 }) {
+  const all = usePrep([...(now ? [now] : []), ...wishes, ...songs]);
+  if (now) now = all[0];
+  wishes = all.slice(now ? 1 : 0, (now ? 1 : 0) + wishes.length);
+  songs = all.slice((now ? 1 : 0) + wishes.length);
   return (
     <Sheet title="播放列表" onClose={onClose}>
       <div className="q">
         <p className="q-of"><span>{[where, list].filter(Boolean).join('　')}</span><span className="num">{[mode && playModes[mode].name, total ? `${total} 首` : ''].filter(Boolean).join('　')}</span></p>
         {tools}
         {error && <p className="field-error" role="alert">{error}</p>}
-        {now && <ol className="q-now"><li className={busy === 'now' ? 'q-busy' : ''}><span className="q-song"><Cover cover={now.cover} title={now.title} artist={now.artist} />{playing && <em className="eq" aria-hidden="true"><u /><u /><u /></em>}<span><b>{now.title}</b><small>{now.artist}</small></span></span>
+        {now && <ol className="q-now"><li className={busy === 'now' ? 'q-busy' : ''}><span className="q-song"><Cover cover={now.cover} title={now.title} artist={now.artist} />{playing && <em className="eq" aria-hidden="true"><u /><u /><u /></em>}<span><b>{now.title}</b><Line r={now} text={now.artist} /></span></span>
           {onRemoveNow && <button type="button" className="q-x" disabled={!!busy} onClick={onRemoveNow} aria-label={`移出${now.title}，放下一首`}>{busy === 'now' ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>}</button>}</li></ol>}
         {wishes.length > 0 && <><h3>下一首放</h3><ol><Songs rows={wishes} busy={busy} onPlay={onPlay} onRemove={onRemove} /></ol></>}
         {songs.length > 0 && <><h3>接下来</h3><ol><Songs rows={songs} busy={busy} onPlay={onPlay} onRemove={onRemove} order={order} />{onMore && <End onSeen={onMore} />}</ol></>}

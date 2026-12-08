@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +78,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
@@ -121,6 +121,9 @@ internal data class Playback(
     val failed: Boolean,
     val shuffle: Boolean,
     val repeatOne: Boolean,
+    val source: String = "",
+    val origin: String = "",
+    val byName: Boolean = false,
 )
 
 internal fun Player.snapshot(items: List<MediaItem> = List(mediaItemCount, ::getMediaItemAt)) = Playback(
@@ -128,6 +131,8 @@ internal fun Player.snapshot(items: List<MediaItem> = List(mediaItemCount, ::get
     mediaMetadata.title?.toString().orEmpty(), mediaMetadata.artist?.toString().orEmpty(), mediaMetadata.albumTitle?.toString().orEmpty(),
     mediaMetadata.extras?.getString("cover").orEmpty(), duration.coerceAtLeast(0), playbackState, isPlaying,
     playWhenReady, isCurrentMediaItemSeekable, playerError != null, shuffleModeEnabled, repeatMode == Player.REPEAT_MODE_ONE,
+    mediaMetadata.extras?.getString("source").orEmpty(), mediaMetadata.extras?.getString("origin").orEmpty(),
+    mediaMetadata.extras?.getBoolean("by_name") == true,
 )
 
 @Composable
@@ -186,7 +191,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 PlayerPanel.Sound -> soundFocus.requestFocus()
                 PlayerPanel.Comments -> runCatching { talkFocus.requestFocus() }.getOrElse { playFocus.requestFocus() }
                 PlayerPanel.Versions -> runCatching { versionFocus.requestFocus() }.getOrElse { playFocus.requestFocus() }
-                PlayerPanel.Playlists -> if (playback.mediaId?.startsWith("nas/") == true) playlistFocus.requestFocus() else playFocus.requestFocus()
+                PlayerPanel.Playlists -> runCatching { playlistFocus.requestFocus() }.getOrElse { playFocus.requestFocus() }
                 else -> playFocus.requestFocus()
             }
         }
@@ -195,36 +200,105 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     BackHandler(panel != PlayerPanel.Main, onBack = ::close)
     val local = Tracks.firstOrNull { it.id == playback.mediaId }
     val nas = NasPlayback.connection
-    val nasTrack = playback.mediaId?.takeIf { it.startsWith("nas/") }?.split('/')?.getOrNull(1)?.toLongOrNull()
-    var favorite by remember(nas, nasTrack) { mutableStateOf<Boolean?>(null) }
-    var writing by remember(nas, nasTrack) { mutableStateOf(false) }
+    // 曲库的歌是曲目编号，在线歌是它的 key（按歌名记下的 key 里可能带斜杠）
+    val nasKey = mediaRef(playback.mediaId)
+    val nasTrack = nasKey?.toLongOrNull()
+    val onlineKey = nasKey?.takeIf { nasTrack == null }
+    var favorite by remember(nas, nasKey) { mutableStateOf<Boolean?>(null) }
+    var writing by remember(nas, nasKey) { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var playlistSong by remember { mutableStateOf<PlaylistSong?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(nas, nasTrack) {
-        if (nas == null || nasTrack == null) return@LaunchedEffect
-        try { favorite = withContext(Dispatchers.IO) { nas.favorite(nasTrack) } }
+    LaunchedEffect(nas, nasKey) {
+        if (nas == null || nasKey == null) return@LaunchedEffect
+        try { favorite = withContext(Dispatchers.IO) { if (nasTrack != null) nas.favorite(nasTrack) else nas.onlineFavorite(nasKey) } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* a press can retry once the library is back */ }
     }
     LaunchedEffect(notice) { if (notice.isNotEmpty()) { delay(3800); notice = "" } }
+    // 收藏：曲库的歌和在线歌都行，在线歌和网页的红心同一份
     fun saveFavorite() {
-        if (nas == null || nasTrack == null || writing) return
+        if (nas == null || nasKey == null || writing) return
         writing = true
         scope.launch {
             try {
-                val current = favorite
-                val saved = withContext(Dispatchers.IO) { nas.setFavorite(nasTrack, !(current ?: nas.favorite(nasTrack))) }
-                favorite = saved
-                notice = if (saved) "已收藏" else "已取消收藏"
+                if (nasTrack != null) {
+                    val current = favorite
+                    val saved = withContext(Dispatchers.IO) { nas.setFavorite(nasTrack, !(current ?: nas.favorite(nasTrack))) }
+                    favorite = saved
+                    notice = if (saved) "已收藏" else "已取消收藏"
+                } else {
+                    val want = !(favorite ?: withContext(Dispatchers.IO) { nas.onlineFavorite(nasKey) })
+                    val (saved, targets) = withContext(Dispatchers.IO) { nas.setOnlineFavorite(nasKey, want) }
+                    favorite = saved
+                    val bad = targets.firstOrNull { !it.ok }
+                    notice = when {
+                        bad != null -> bad.message.ifBlank { "「${bad.name}」那边没存上" }
+                        targets.any { it.status == "queued" } -> "已收藏，转存好后同步到曲库服务器"
+                        saved -> "已收藏"
+                        else -> "已取消收藏"
+                    }
+                }
                 libraryChanged()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { notice = e.tvMessage("暂时无法更新收藏") }
             finally { writing = false }
         }
     }
+    // 转存到曲库：在线歌经 Subsonic 服务器下载落盘、扫描入库，和网页同一个队列；进行中时隔几秒看一眼到了哪一步
+    var acquire by remember(nas) { mutableStateOf<TvAcquire?>(null) }
+    var acquireTask by remember(nas, onlineKey) { mutableStateOf<TvAcquireTask?>(null) }
+    var acquiring by remember(nas, onlineKey) { mutableStateOf(false) }
+    LaunchedEffect(nas, onlineKey, playback.title, playback.artist) {
+        if (nas == null || onlineKey == null) return@LaunchedEffect
+        while (true) {
+            try {
+                val a = withContext(Dispatchers.IO) { nas.acquire() }
+                acquire = a
+                acquireTask = a.tasks.firstOrNull { it.key == onlineKey }
+                    ?: a.tasks.firstOrNull { it.title.equals(playback.title, true) && it.artist.equals(playback.artist, true) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* 按钮只在能下时出现 */ }
+            if (acquireTask?.active != true) return@LaunchedEffect
+            delay(3_000)
+        }
+    }
+    var acquirePoll by remember(nas, onlineKey) { mutableIntStateOf(0) }
+    LaunchedEffect(acquirePoll) {
+        if (acquirePoll == 0 || nas == null) return@LaunchedEffect
+        var misses = 0
+        while (acquireTask?.active == true && misses < 20) {
+            delay(3_000)
+            try {
+                val a = withContext(Dispatchers.IO) { nas.acquire() }
+                acquire = a
+                // 任务被清掉或挤出列表就不再问了，不能拿着旧的「进行中」一直轮询
+                acquireTask = a.tasks.firstOrNull { t -> t.id == acquireTask?.id }
+                misses = 0
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { misses++ }
+        }
+        if (acquireTask?.status == "done") libraryChanged()
+    }
+    fun download() {
+        if (nas == null || onlineKey == null || acquiring) return
+        val task = acquireTask
+        if (task != null && task.status != "failed") { notice = "《${playback.title}》${task.label}"; return }
+        acquiring = true
+        scope.launch {
+            try {
+                val song = NasTrack(0, playback.title, playback.artist, playback.album, "", 0, online = onlineKey, source = playback.source, byName = playback.byName)
+                val (t, a) = withContext(Dispatchers.IO) { nas.enqueueAcquire(song) }
+                acquire = a
+                acquireTask = t
+                notice = if (t?.status == "existed") "《${playback.title}》曲库里已经有了" else "《${playback.title}》已加入转存队列"
+                acquirePoll++
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notice = e.tvMessage("暂时加不进转存队列") }
+            finally { acquiring = false }
+        }
+    }
     // What the song really plays as; an online song's bit rate is known once its stream was fetched.
-    val nasKey = playback.mediaId?.takeIf { it.startsWith("nas/") }?.split('/')?.getOrNull(1)
     var tech by remember(nasKey, nas) { mutableStateOf<TvTech?>(null) }
     LaunchedEffect(nasKey, nas) {
         if (nas == null || nasKey == null) return@LaunchedEffect
@@ -242,7 +316,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         player.addMediaItem(i + 1, v.track.mediaItem(false))
         player.seekTo(i + 1, at)
         player.removeMediaItem(i)
-        notice = "已换成${sourceName(v.track.source)} ${v.tech.shown}"
+        notice = "已换成${tvSourceName(v.track.source, v.track.origin)} ${v.tech.shown}"
         close()
     }
     var remoteWords by remember(playback.mediaId, nas) { mutableStateOf<TrackLyrics?>(null) }
@@ -317,12 +391,17 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (panel == PlayerPanel.Main) {
                         GlyphButton(if (favorite == true) "取消收藏" else "收藏", TvGlyph.Favorite,
-                            selected = favorite == true, enabled = nas != null && nasTrack != null && !writing, onClick = ::saveFavorite)
+                            selected = favorite == true, enabled = nas != null && nasKey != null && !writing, onClick = ::saveFavorite)
                         GlyphButton("播放队列", TvGlyph.Queue, Modifier.focusRequester(queueFocus), enabled = playback.items.isNotEmpty()) { panel = PlayerPanel.Queue }
-                        if (nas != null && nasTrack != null) StageNav("加入歌单", TvGlyph.Add, Modifier.focusRequester(playlistFocus)) {
-                            playlistSong = PlaylistSong(nasTrack, playback.title)
+                        if (nas != null && nasKey != null) StageNav("加入歌单", TvGlyph.Add, Modifier.focusRequester(playlistFocus)) {
+                            playlistSong = PlaylistSong(if (nasTrack != null) SongRef(nasTrack) else SongRef(0, nasKey, playback.title, playback.artist, playback.album), playback.title)
                             panel = PlayerPanel.Playlists
                         }
+                        // 在线歌能下到曲库时才出现；下着的时候字换成到了哪一步
+                        val task = acquireTask
+                        if (onlineKey != null && (task != null || acquire?.let { it.on && it.ready } == true))
+                            StageNav(when { acquiring -> "加入中"; task == null -> "转存到曲库"; task.status == "failed" -> "没转存成，重试"; else -> task.label },
+                                TvGlyph.Download, onClick = ::download)
                         // 顶栏只放固定的字：音质时长时短，放在歌手那一行，热评出现时也挤不掉别的按钮
                         tech?.let { t -> if (t.label.isNotBlank()) StageNav("版本", TvGlyph.Queue, Modifier.focusRequester(versionFocus)) { panel = PlayerPanel.Versions } }
                         StageNav("音效 · ${eqPreset(preset).label}", TvGlyph.Volume, Modifier.focusRequester(soundFocus)) { panel = PlayerPanel.Sound }
@@ -376,17 +455,20 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         if (panel == PlayerPanel.Queue) {
                             Text("播放队列", color = Ink, fontFamily = FontFamily.SansSerif, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
                             Text("${playback.items.size} 首", Modifier.padding(top = 4.dp, bottom = 8.dp), color = Muted, fontSize = 14.sp)
-                            QueuePanel(playback) { i -> player.seekToDefaultPosition(i); player.play(); close() }
+                            QueuePanel(playback, nas) { i -> player.seekToDefaultPosition(i); player.play(); close() }
                         } else {
                             // 歌名一行，歌手、专辑和音质一行，其余都给歌词。
-                            Text(playback.title.ifBlank { "等待播放" }, Modifier.padding(top = if (short) 2.dp else 8.dp), color = Ink, fontFamily = FontFamily.SansSerif,
+                            FitText(playback.title.ifBlank { "等待播放" }, Modifier.padding(top = if (short) 2.dp else 8.dp), color = Ink, fontFamily = FontFamily.SansSerif,
                                 fontSize = when { short -> 24.sp; compact -> 30.sp; else -> 44.sp }, lineHeight = when { short -> 29.sp; compact -> 36.sp; else -> 52.sp },
-                                fontWeight = FontWeight.SemiBold, letterSpacing = (-.5).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                fontWeight = FontWeight.SemiBold, letterSpacing = (-.5).sp)
                             val credit = listOf(playback.artist, playback.album).filter { it.isNotBlank() }.joinToString("  ·  ")
                             val quality = tech?.takeIf { it.label.isNotBlank() }
-                            if (credit.isNotBlank() || quality != null) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (credit.isNotBlank()) Text(credit, Modifier.weight(1f, fill = false), color = Ink.copy(alpha = .70f),
-                                    fontSize = if (short) 14.sp else 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // 在线歌出自哪家：原始平台的图标和名字，Subsonic 服务器作右下角角标，和网页播放区一样
+                            val from = playback.source.takeIf { onlineKey != null && it.isNotBlank() }
+                            if (credit.isNotBlank() || quality != null || from != null) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (credit.isNotBlank()) FitText(credit, Modifier.weight(1f, fill = false), color = Ink.copy(alpha = .70f),
+                                    fontSize = if (short) 14.sp else 18.sp)
+                                from?.let { SourceTag(it, playback.origin, size = if (short) 16.dp else 20.dp, text = if (short) 12.sp else 14.sp, color = Ink.copy(alpha = .72f)) }
                                 // 音质贴在歌手后面，歌手再长也只截歌手，音质整段留着
                                 quality?.let { q ->
                                     Text(q.shown, Modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, Ink.copy(alpha = .22f), RoundedCornerShape(6.dp))
@@ -445,7 +527,6 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
 
 private fun offsetText(ms: Long) = if (ms % 1000 == 0L) "${ms / 1000} 秒" else "%.1f 秒".format(java.util.Locale.ROOT, ms / 1000.0)
 
-private fun sourceName(s: String) = tvSourceName(s)
 
 /** Every copy of the song there is, each fetched once to read its real quality; one plays from here. */
 @Composable
@@ -463,7 +544,7 @@ private fun VersionsPanel(nas: NasConnection, title: String, artist: String, cur
             error.isNotBlank() -> error
             list == null -> "正在问曲库和各个平台"
             list!!.isEmpty() -> "曲库和平台都没有同名同歌手的版本"
-            else -> "每个版本都实际取过一次，标的是真实格式和码率；选一个从当前进度接着放"
+            else -> "按实际格式和码率标出，选一个从当前进度接着放"
         }, Modifier.padding(top = 4.dp, bottom = 8.dp), color = Muted, fontSize = 14.sp)
         LazyColumn(contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             itemsIndexed(list.orEmpty(), key = { i, v -> v.track.online.ifBlank { "t${v.track.id}" } + i }) { _, v ->
@@ -472,8 +553,8 @@ private fun VersionsPanel(nas: NasConnection, title: String, artist: String, cur
                 FerryTile(Modifier.fillMaxWidth(), { if (!on && v.error.isBlank()) choose(v) }) {
                     Row(Modifier.padding(horizontal = 13.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(listOf(v.track.title, v.track.artist).filter { it.isNotBlank() }.joinToString("  ·  "), color = if (on) CurrentTrackInk else Ink, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(listOf(sourceName(v.track.source), v.track.album, if (v.track.duration > 0) clock(v.track.duration) else "", v.error).filter { it.isNotBlank() }.joinToString("  ·  "), color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            FitText(listOf(v.track.title, v.track.artist).filter { it.isNotBlank() }.joinToString("  ·  "), color = if (on) CurrentTrackInk else Ink, fontSize = 18.sp)
+                            FitText(listOf(tvSourceName(v.track.source, v.track.origin), v.track.album, if (v.track.duration > 0) clock(v.track.duration) else "", v.error).filter { it.isNotBlank() }.joinToString("  ·  "), color = Muted, fontSize = 13.sp)
                         }
                         Text(if (v.error.isNotBlank()) "放不了" else v.tech.shown.ifBlank { "—" }, color = when (v.tech.tier) { "hires", "lossless" -> Accent; else -> Ink.copy(alpha = .8f) }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         if (on) Text("在放", color = CurrentTrackInk, fontSize = 13.sp)
@@ -485,18 +566,41 @@ private fun VersionsPanel(nas: NasConnection, title: String, artist: String, cur
 }
 
 @Composable
-private fun QueuePanel(playback: Playback, choose: (Int) -> Unit) {
+private fun QueuePanel(playback: Playback, nas: NasConnection?, choose: (Int) -> Unit) {
     val list = rememberLazyListState()
     LaunchedEffect(Unit) { if (playback.itemIndex in playback.items.indices) list.scrollToItem(playback.itemIndex) }
+    // 在放的和后面几首在线歌：开着时隔几秒问一次备好了没有、实际用哪一份
+    var prep by remember { mutableStateOf<Map<String, TvPrep>>(emptyMap()) }
+    val ask = playback.items.drop(playback.itemIndex.coerceAtLeast(0)).take(12).mapNotNull { item ->
+        item.identity?.takeIf { it.toLongOrNull() == null }?.let { Triple(it, item.mediaMetadata.title?.toString().orEmpty(), item.mediaMetadata.artist?.toString().orEmpty()) }
+    }
+    LaunchedEffect(nas, ask) {
+        if (nas == null || ask.isEmpty()) return@LaunchedEffect
+        while (true) {
+            try { prep = withContext(Dispatchers.IO) { nas.prepared(ask) } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { }
+            delay(4_000)
+        }
+    }
     LazyColumn(state = list, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         itemsIndexed(playback.items, key = { _, item -> item.mediaId }) { i, item ->
             val current = i == playback.itemIndex
+            val p = item.identity?.let { prep[it] }
+            val extras = item.mediaMetadata.extras
+            val source = p?.source?.ifBlank { null } ?: extras?.getString("source").orEmpty()
+            val origin = if (p?.source.isNullOrBlank()) extras?.getString("origin").orEmpty() else p!!.origin
             FerryTile(Modifier.fillMaxWidth(), { choose(i) }) {
                 Row(Modifier.padding(horizontal = 13.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (current) "▶" else "${i + 1}", color = if (current) CurrentTrackInk else Muted, fontSize = 15.sp)
                     Column(Modifier.weight(1f)) {
                         TrackTitle(item.mediaMetadata.title?.toString().orEmpty(), current, current && playback.playing, 18.sp)
-                        item.mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() }?.let { Text(it, color = Muted, fontSize = 13.sp, maxLines = 1) }
+                        item.mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() }?.let { FitText(it, color = Muted, fontSize = 13.sp) }
+                    }
+                    if (source.isNotBlank()) SourceTag(source, origin)
+                    p?.state?.let { prepLabel(it) }?.let { (text, tone) ->
+                        Text(text, Modifier.clip(RoundedCornerShape(50)).background(tone.copy(alpha = .16f)).padding(horizontal = 8.dp, vertical = 2.dp),
+                            color = tone, fontSize = 12.sp)
                     }
                 }
             }
@@ -504,6 +608,13 @@ private fun QueuePanel(playback: Playback, choose: (Int) -> Unit) {
     }
 }
 
+/** 预载情况的字和颜色。 */
+private fun prepLabel(state: String): Pair<String, Color>? = when (state) {
+    "ready" -> "已备好" to Color(0xFF96EBC8)
+    "asking" -> "在准备" to Muted
+    "dead" -> "放不了" to Color(0xFFFFAA96)
+    else -> null
+}
 
 private fun loadLyrics(context: Context, track: DemoTrack): List<LyricLine> =
     context.resources.openRawResource(track.lyrics).bufferedReader().use { parseLyrics(it.readText()) }
@@ -513,14 +624,14 @@ private fun loadLyrics(context: Context, track: DemoTrack): List<LyricLine> =
  * large and lit; the song, its cover and the 小鱼 line stay small at the side.
  */
 @Composable
-private fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Long, playback: Playback, bitmap: android.graphics.Bitmap?,
+internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Long, playback: Playback, bitmap: android.graphics.Bitmap?,
                        seed: String, loading: Boolean, short: Boolean, modifier: Modifier) {
     val index by remember(lines, position, offset) { derivedStateOf { lineIndex(lines, position.longValue + offset) } }
     Row(modifier.padding(top = if (short) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(if (short) 24.dp else 44.dp)) {
         Column(Modifier.width(if (short) 170.dp else 230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
             GlowCover(seed, bitmap, coverTone(bitmap, seed), Modifier.fillMaxWidth().aspectRatio(1f), radius = 16, glow = 26.dp)
-            Text(playback.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (playback.artist.isNotBlank()) Text(playback.artist, color = Ink.copy(alpha = .7f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            FitText(playback.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold)
+            if (playback.artist.isNotBlank()) FitText(playback.artist, color = Ink.copy(alpha = .7f), fontSize = 14.sp)
             FishTrack(position, playback.duration, Modifier.fillMaxWidth(), fish = 20.dp)
             SpectrumWave(Modifier.fillMaxWidth().height(34.dp), playback.playing, tone = Accent, points = 16)
         }
@@ -635,7 +746,7 @@ internal fun TvButton(label: String, modifier: Modifier = Modifier, enabled: Boo
         ),
         border = ButtonDefaults.border(focusedBorder = Border(androidx.compose.foundation.BorderStroke(1.dp, Ink))),
         scale = ButtonDefaults.scale(focusedScale = 1.055f, pressedScale = .98f),
-    ) { Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    ) { FitText(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
 }
 
 private data class LyricJump(val seq: Int, val px: Float, val to: Int, val at: Long)
