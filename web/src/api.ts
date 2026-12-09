@@ -120,6 +120,8 @@ export interface Account {
 
 export type NativeNote = '' | 'silent' | 'spoke' | 'playing';
 
+export interface VoiceCommandGroup { id: string; title: string; enabled: boolean; words: string[] }
+
 export interface Command {
   id: number;
   device_id: string;
@@ -452,6 +454,8 @@ export const api = {
   devices: () => request<{ devices: Device[]; takeover_supported: boolean }>('GET', '/api/devices'),
   sync: () => request<{ sync: SyncInfo; devices: Device[]; takeover_supported: boolean }>('POST', '/api/devices/sync'),
   observer: () => request<ObserverStatus>('GET', '/api/observer'),
+  voiceCommands: () => request<{ groups: VoiceCommandGroup[] }>('GET', '/api/voice-commands'),
+  saveVoiceCommands: (groups: VoiceCommandGroup[]) => request<{ groups: VoiceCommandGroup[] }>('PUT', '/api/voice-commands', { groups }),
   commands: (before = 0, limit = 50) => request<{ commands: Command[] }>('GET', `/api/commands?limit=${limit}${before ? `&before=${before}` : ''}`),
   setNativeNote: (id: number, native_note: NativeNote) => request<Command>('PATCH', `/api/commands/${id}`, { native_note }),
   takeoverRuns: (limit = 10) => request<{ runs: TakeoverRun[]; stream_ready: boolean }>('GET', `/api/takeover/runs?limit=${limit}`),
