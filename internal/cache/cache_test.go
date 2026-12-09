@@ -312,7 +312,7 @@ func TestAudioExtensions(t *testing.T) {
 		ext  string
 	}{
 		{"fLaC", ".flac"}, {"OggS", ".ogg"}, {"RIFF", ".wav"},
-		{"....ftyp", ".m4a"}, {"FORM", ".aiff"}, {"ID3", ".mp3"},
+		{"....ftypisom", ".m4a"}, {"FORM", ".aiff"}, {"ID3", ".mp3"},
 	} {
 		if got := audioExt([]byte(tc.head)); got != tc.ext {
 			t.Errorf("%q: got %s, want %s", tc.head, got, tc.ext)
