@@ -148,12 +148,10 @@ type item struct {
 	// The rest of a song: head, then the source from off; total is the length of both.
 	head       []byte
 	off, total int64
-	expires    time.Time
-	here       bool // heard in a browser, not on a speaker
-}
-
-	mu      sync.Mutex // protects the completed in-memory copy and its single filler
-	filling bool
+	expires  time.Time
+	here     bool // heard in a browser, not on a speaker
+	mu       sync.Mutex // protects the completed in-memory copy and its single filler
+	filling  bool
 }
 
 // whole is the complete in-memory copy, if the first pull has finished draining it.
