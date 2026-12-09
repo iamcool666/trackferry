@@ -825,7 +825,9 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		}
 		// Reading pages is no event; changes and refusals are.
 		level := slog.LevelInfo
-		if rec.code >= 400 && rec.code != http.StatusUnauthorized {
+		// The login page checks whether a QR attempt is active; no pending attempt is normal.
+		asked := rec.code == http.StatusNotFound && r.Method == http.MethodGet && r.URL.Path == "/api/xiaomi/qr"
+		if rec.code >= 400 && rec.code != http.StatusUnauthorized && !asked {
 			level = slog.LevelWarn
 		} else if r.Method == http.MethodGet {
 			level = slog.LevelDebug
