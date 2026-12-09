@@ -10,6 +10,7 @@ package observe
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -306,7 +307,14 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 
 // handle records one new utterance. Called with o.mu held.
 func (o *Observer) handle(ctx context.Context, id string, w *watch, r xiaomi.Record, prevOK, seen time.Time) {
-	in := intent.Parse(r.Query)
+	groups := intent.DefaultVoiceCommands()
+	if raw, err := o.st.Setting(ctx, "voice_commands"); err == nil && raw != "" {
+		var saved []intent.VoiceCommandGroup
+		if json.Unmarshal([]byte(raw), &saved) == nil {
+			groups = intent.CleanVoiceCommands(saved)
+		}
+	}
+	in := intent.ParseVoiceCommand(r.Query, groups)
 	if !in.Music() || in.Follow && (o.Follows == nil || !o.Follows(id)) {
 		w.status.Ignored++
 		if o.OnOther != nil {
