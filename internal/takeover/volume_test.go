@@ -91,6 +91,7 @@ func TestFadingReadingIsNotTheVolume(t *testing.T) {
 // A louder reading means the user turned the volume up since the last refresh.
 func TestLouderReadingIsTheVolume(t *testing.T) {
 	e, sp, _ := setup(t)
+	sp.inOrder = true
 	e.know("d1", 40)
 	sp.mu.Lock()
 	sp.volume = 60
