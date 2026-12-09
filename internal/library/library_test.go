@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -217,5 +218,70 @@ func TestFindToleratesAMisheardCharacter(t *testing.T) {
 	}
 	if ms := l.Find("张三李四", 50); len(ms) != 0 {
 		t.Fatalf("nothing near: %+v", ms)
+	}
+}
+
+
+func TestEmptiedFolderKeepsTracksUntilItStaysEmpty(t *testing.T) {
+	ctx := context.Background()
+	l, dir := newLib(t, map[string][]byte{"A/晴天.flac": flac("晴天", "周杰伦", 269)})
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatal(err, l.Size())
+	}
+	os.RemoveAll(filepath.Join(dir, "A"))
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := l.Status()
+	if s.Tracks != 1 || s.EmptySince == 0 {
+		t.Fatalf("empty read dropped tracks too early: %+v", s)
+	}
+	first := s.EmptySince
+	if err := l.Scan(ctx); err != nil || l.Status().EmptySince != first {
+		t.Fatalf("empty mark changed: %v %+v", err, l.Status())
+	}
+	os.MkdirAll(filepath.Join(dir, "A"), 0o755)
+	if err := os.WriteFile(filepath.Join(dir, "A/晴天.flac"), flac("晴天", "周杰伦", 269), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 || l.Status().EmptySince != 0 {
+		t.Fatalf("refilled folder: %v %+v", err, l.Status())
+	}
+	os.RemoveAll(filepath.Join(dir, "A"))
+	old := time.Now().Add(-EmptyGrace - time.Minute).UnixMilli()
+	if err := l.st.SetSetting(ctx, settingEmptySince, strconv.FormatInt(old, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := l.Status(); s.Tracks != 0 || s.EmptySince != 0 || s.Last.Removed != 1 {
+		t.Fatalf("expired empty grace did not remove tracks: %+v %+v", s, s.Last)
+	}
+	if got := l.Find("晴天", 5); len(got) != 0 {
+		t.Fatalf("stale track still searchable: %+v", got)
+	}
+}
+
+func TestForgetEmptyDropsAtOnce(t *testing.T) {
+	ctx := context.Background()
+	l, dir := newLib(t, map[string][]byte{"晴天.flac": flac("晴天", "周杰伦", 269)})
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatal(err, l.Size())
+	}
+	if err := os.Remove(filepath.Join(dir, "晴天.flac")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatalf("tracks dropped before explicit request: %v", err)
+	}
+	l.mu.Lock()
+	l.forget = true
+	l.mu.Unlock()
+	if err := l.Scan(ctx); err != nil || l.Size() != 0 || l.Status().EmptySince != 0 {
+		t.Fatalf("explicit forget failed: %v %+v", err, l.Status())
 	}
 }
