@@ -304,3 +304,21 @@ func TestKeepStoresLossless(t *testing.T) {
 		t.Fatalf("lossless cache did not survive restart: %v", err)
 	}
 }
+
+
+func TestAudioExtensions(t *testing.T) {
+	for _, tc := range []struct {
+		head string
+		ext  string
+	}{
+		{"fLaC", ".flac"}, {"OggS", ".ogg"}, {"RIFF", ".wav"},
+		{"....ftyp", ".m4a"}, {"FORM", ".aiff"}, {"ID3", ".mp3"},
+	} {
+		if got := audioExt([]byte(tc.head)); got != tc.ext {
+			t.Errorf("%q: got %s, want %s", tc.head, got, tc.ext)
+		}
+		if !ownName("song"+tc.ext) {
+			t.Errorf("extension %s is not accepted", tc.ext)
+		}
+	}
+}
