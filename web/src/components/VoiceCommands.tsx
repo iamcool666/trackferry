@@ -71,9 +71,10 @@ export function VoiceCommands() {
           <section className="voice-command-group" key={group.id}>
             <div className="voice-command-title">
               <h3>{group.title}</h3>
-              <label className="voice-command-switch">
-                <input type="checkbox" checked={group.enabled} disabled={saving} onChange={(e) => change(group.id, (g) => ({ ...g, enabled: e.target.checked }))} />
-                <span>{group.enabled ? '启用' : '停用'}</span>
+              <span className="voice-command-state">{group.enabled ? '启用' : '已关闭'}</span>
+              <label className="switch">
+                <input type="checkbox" role="switch" checked={group.enabled} disabled={saving} onChange={(e) => change(group.id, (g) => ({ ...g, enabled: e.target.checked }))} aria-label={`启用${group.title}`} />
+                <span />
               </label>
             </div>
             <div className="voice-command-tags">
