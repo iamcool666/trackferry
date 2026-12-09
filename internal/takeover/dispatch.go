@@ -467,21 +467,38 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		}
 	}
 	if in.Kind == intent.KindControl {
-		if in.Control == "next" || in.Control == "previous" {
-			d.Forget(c.DeviceID)
-			d.Drop(c.DeviceID)
-		}
-		if take {
-			d.Engine.Release(c.DeviceID)
-			d.Engine.Hear(c.DeviceID, Heard{Control: in.Control})
-		}
-		rt := &routing.Route{Decision: routing.Native, Layers: []routing.Layer{}, Preview: !take, Reason: "播放控制由小爱处理"}
+		rt := &routing.Route{Decision: routing.Native, Layers: []routing.Layer{}, Preview: !take, Reason: "播放控制由 TrackFerry 直接执行"}
 		rt.Because("听成", "%s", routing.Heard(c.Query, in))
-		rt.Because("交给小爱", "暂停、继续、停止、切歌由小爱自己做")
+		if take {
+			var err error
+			switch in.Control {
+			case "pause":
+				err = d.Engine.Press(ctx, c.DeviceID, ControlPause)
+			case "resume":
+				err = d.Engine.Press(ctx, c.DeviceID, ControlPlay)
+			case "stop":
+				d.Halt(c.DeviceID)
+				err = d.Engine.Press(ctx, c.DeviceID, ControlStop)
+			case "next":
+				err = d.Skip(ctx, c.DeviceID, 1)
+			case "previous":
+				err = d.Skip(ctx, c.DeviceID, -1)
+			}
+			if err != nil {
+				rt.Reason = "TrackFerry 执行失败：" + err.Error()
+				rt.Because("执行失败", "%s", err)
+				d.Log.Warn("语音控制　执行失败", "动作", in.Control, "音箱", c.DeviceID, "原因", err)
+			} else {
+				rt.Because("执行", "TrackFerry 已执行 %s", in.Control)
+			}
+		} else {
+			rt.Reason = act()
+			rt.Because("未执行", "%s", rt.Reason)
+		}
 		d.Store.SetCommandRoute(bg, c.ID, rt.JSON())
 		tr.Route(*rt)
 		tr.Done(rt.Reason)
-		stage(store.StageSkipped, "playback controls stay with Xiao AI")
+		stage(store.StageSkipped, rt.Reason)
 		return
 	}
 	// Not a word of the answer, however long it takes to find the song.
