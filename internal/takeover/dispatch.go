@@ -498,6 +498,9 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 			} else {
 				rt.Because("执行", "TrackFerry 已执行 %s", in.Control)
 			}
+			// Direct controls must also release the takeover guard, just like
+			// the legacy native-control path, so subsequent speaker commands work.
+			d.Engine.Release(c.DeviceID)
 		} else {
 			rt.Reason = act()
 			rt.Because("未执行", "%s", rt.Reason)
