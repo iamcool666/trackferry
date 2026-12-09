@@ -51,7 +51,7 @@ func clean(s string, most int) string {
 // freeName is a name no other file in dir has. A file of the same name and size is the same
 // song, left there when the index was lost.
 // audioExts are the endings a kept song may carry, newest content first.
-var audioExts = []string{".mp3", ".flac", ".ogg", ".wav", ".m4a"}
+var audioExts = []string{".mp3", ".flac", ".ogg", ".wav", ".m4a", ".aiff", ".aif"}
 
 // freeName is a name no other file in dir has. A file of the same name and size is the same
 // song, left there when the index was lost.
@@ -82,6 +82,8 @@ func audioExt(head []byte) string {
 			return ".ogg"
 		case "RIFF":
 			return ".wav"
+		case "FORM":
+			return ".aiff"
 		}
 		if len(head) >= 12 && string(head[4:8]) == "ftyp" {
 			return ".m4a"
