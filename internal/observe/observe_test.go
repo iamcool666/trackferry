@@ -142,3 +142,18 @@ func TestStaleRecordFlagged(t *testing.T) {
 		t.Fatalf("commands: %+v", cmds)
 	}
 }
+
+
+func TestSingleUpstreamRefusalRetriesAtNormalInterval(t *testing.T) {
+	o, src, _, clock := setup(t)
+	src.set(nil, &xiaomi.Error{Kind: xiaomi.KindUpstream, Detail: "code 999"})
+	started := *clock
+	tick(o, clock, 0)
+	w := o.watches["d1"]
+	if w == nil {
+		t.Fatal("watch missing")
+	}
+	if want := started.Add(time.Second); !w.next.Equal(want) {
+		t.Fatalf("first upstream refusal retry = %v, want normal interval %v", w.next, want)
+	}
+}
