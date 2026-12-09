@@ -197,6 +197,8 @@ func (s *Server) Handler() http.Handler {
 		authed("GET /api/live", s.liveEvents)
 	}
 	authed("GET /api/observer", s.observerStatus)
+	authed("GET /api/voice-commands", s.voiceCommands)
+	authed("PUT /api/voice-commands", s.voiceCommands)
 	authed("GET /api/commands", s.commands)
 	authed("PATCH /api/commands/{id}", s.commandUpdate)
 	authed("POST /api/devices/{id}/takeover-test", s.takeoverTest)
