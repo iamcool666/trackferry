@@ -303,7 +303,10 @@ func (l *Library) Scan(ctx context.Context) (err error) {
 	l.mu.Lock()
 	l.running, l.seen, l.cur = true, 0, rep
 	known := make(map[string]store.TrackRow, len(l.idx.rows))
-	for _, t := range l.idx.rows {
+	for i, t := range l.idx.rows {
+		if original, ok := l.idx.stored[i]; ok {
+			t = original
+		}
 		known[t.Path] = t
 	}
 	l.mu.Unlock()
