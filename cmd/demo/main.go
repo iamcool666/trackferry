@@ -3,6 +3,7 @@
 //
 //	go run ./cmd/demo music <folder>   write songs, covers and lyrics
 //	go run ./cmd/demo cast             run the two pretend devices; a panel on :18590
+//	go run ./cmd/demo preview          run a full preview server with mock speakers, alarms & logs on :18561
 package main
 
 import (
@@ -12,7 +13,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "用法：demo music <文件夹> | demo cast")
+		fmt.Fprintln(os.Stderr, "用法：demo music <文件夹> | demo cast | demo preview")
 		os.Exit(2)
 	}
 	var err error
@@ -25,6 +26,8 @@ func main() {
 		}
 	case "cast":
 		err = runCast()
+	case "preview":
+		err = runPreview()
 	default:
 		err = fmt.Errorf("不认识 %q", os.Args[1])
 	}

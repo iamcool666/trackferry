@@ -101,6 +101,49 @@ function MP3Switch({ device, noFLAC, onChange }: { device: Device; noFLAC: boole
   );
 }
 
+function CoverAudioPick({ device, onChange }: { device: Device; onChange: (d: Device) => void }) {
+  const [val, setVal] = useState(device.cover_audio_id ?? '');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => { setVal(device.cover_audio_id ?? ''); }, [device.cover_audio_id]);
+  const save = async (next: string) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const updated = await api.setCoverAudioID(device.device_id, next.trim());
+      onChange(updated);
+      setMsg({ ok: true, text: next.trim() ? '已保存，下一首生效' : '已恢复默认封面' });
+    } catch (e) {
+      setMsg({ ok: false, text: (e as ApiError).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="hush spk-cover-id">
+      <span>带屏默认封面（可选）</span>
+      <div className="spk-cover-row">
+        <input
+          type="text"
+          inputMode="numeric"
+          placeholder="留空使用默认编号"
+          value={val}
+          maxLength={32}
+          disabled={busy}
+          onChange={(e) => setVal(e.target.value.replace(/\D/g, ''))}
+          aria-label={`${deviceTitle(device)}带屏默认封面编号`}
+        />
+        <button type="button" className="btn btn-small" disabled={busy || val.trim() === (device.cover_audio_id ?? '')} onClick={() => void save(val)}>保存</button>
+        {(device.cover_audio_id ?? '') !== '' && (
+          <button type="button" className="btn btn-small btn-quiet" disabled={busy} onClick={() => void save('')}>恢复默认</button>
+        )}
+      </div>
+      <small>填一个不常用的纯数字小米曲库 audio_id 可更换带屏默认背景，不影响接管判定。</small>
+      {msg && <p className={msg.ok ? 'ok-text' : 'field-error'} role="status">{msg.text}</p>}
+    </div>
+  );
+}
+
 /** The speaker itself; its ring shows what it is doing. */
 function Body({ mode, state }: { mode: Mode; state?: WatchStatus['state'] }) {
   const on = mode !== 'off' && state === 'listening';
@@ -166,6 +209,7 @@ function SpeakerSettings({ device, watch, onChange, tests, onClose, onAI }: { de
       </section>
       {on && device.mode === 'takeover' && <section className="spk-part"><HushPick device={device} onChange={onChange} /></section>}
       {on && (device.can_mp3 || device.server_mp3 || device.mp3 || noFLAC) && <section className="spk-part"><MP3Switch device={device} noFLAC={noFLAC} onChange={onChange} /></section>}
+      {on && device.uses_music_api && <section className="spk-part"><CoverAudioPick device={device} onChange={onChange} /></section>}
       {on && device.notes?.length > 0 && <ul className="spk-notes">{device.notes.map((n) => <li key={n.kind}>{n.text}{n.kind === 'flac' && (!device.mp3 ? '“无损转 MP3”已关，无损歌照原文件放。' : device.can_mp3 ? '无损歌会自动转成 MP3 再放。' : '曲库服务器（飞牛、Navidrome、Jellyfin、Emby）里的无损歌会请服务器转成 MP3 再放；音乐文件夹里的无损歌，换“换个版本”里的在线 MP3。')}</li>)}</ul>}
       {onAI && <section className="spk-part"><button className="btn btn-small" type="button" onClick={onAI}>配置这台音箱的 AI 问答</button></section>}
       {on && tests && <Takeover devices={[device]} one />}

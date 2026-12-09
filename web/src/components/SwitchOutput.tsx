@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { Device } from '../api';
 import { deviceTitle } from '../copy';
 import { connected, HERE, lookAt } from '../ear';
+import { startFerry } from '../ferry';
 import { checkedSpeaker, give, take, type Taken } from '../handoff';
 import { setTook, tookNote } from '../took';
 import { hereName, hereSong, useHere } from '../here';
 import { useLive } from '../live';
+import { useWater } from '../stage/Stage';
 import { tvID, tvTarget, useTVOutputs } from '../tv';
 import { Sheet } from './Sheet';
 import { hereIcon, outputIcon, speakerIcon } from './SpeakerChip';
@@ -26,9 +28,12 @@ export function useMovable(source: string) {
 /** Moves what source plays to any other output: this device, a speaker or a television. */
 export function SwitchOutput({ source, devices, className = 'foot-btn' }: { source: string; devices: Device[]; className?: string }) {
   const televisions = useTVOutputs().filter((d) => d.online);
+  const water = useWater();
   const movable = useMovable(source);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState('');
+  const [phase, setPhase] = useState<'sending' | 'done' | ''>('');
+  const [stageText, setStageText] = useState('');
   const [taken, setTaken] = useState<Taken | null>(null);
   const [toast, say] = useToast();
   const op = useRef<AbortController>(undefined);
@@ -53,26 +58,47 @@ export function SwitchOutput({ source, devices, className = 'foot-btn' }: { sour
     if (id === HERE) return taken ? '' : '正在读取进度…';
     return '';
   };
-  const move = (target: string) => {
+  const move = (target: string, targetName: string) => {
     if (op.current) return;
     const job = op.current = new AbortController();
     const signal = job.signal;
     setBusy(target);
+    setPhase('sending');
+    setStageText(target === HERE ? '正在切回本机…' : '正在读取进度…');
     setTook();
     // Toward this device nothing may be awaited before give: the tap has to start the sound.
-    const run = target === HERE ? give(taken!, target, signal) : take(source, signal).then((t) => give(t, target, signal));
+    const run = target === HERE
+      ? give(taken!, target, signal)
+      : take(source, signal).then((t) => {
+          setStageText('正在等它接上…');
+          return give(t, target, signal);
+        });
     run.then(() => {
-      setOpen(false);
-      lookAt(target);
       const n = tookNote();
-      if (n) say({ tone: 'ok', text: `已换过去${n}` });
+      setPhase('done');
+      setStageText(`已接上${n}`);
+      if (water) water.ripple(window.innerWidth / 2, water.waterline + 24);
+      setTimeout(() => {
+        setOpen(false);
+        lookAt(target);
+        setBusy('');
+        setPhase('');
+        setStageText('');
+        setTaken(null);
+        const f = startFerry({ to: targetName });
+        f.done(`已切换至 ${targetName}${n}`);
+      }, 280);
     }, (e) => {
       if (signal.aborted) return;
+      const msg = (e as Error).message;
       setOpen(false);
-      say({ tone: 'bad', text: (e as Error).message });
+      setBusy('');
+      setPhase('');
+      setStageText('');
+      setTaken(null);
+      say({ tone: 'bad', text: msg });
     }).finally(() => {
       op.current = undefined;
-      if (!signal.aborted) { setBusy(''); setTaken(null); }
     });
   };
   return <>
@@ -80,9 +106,15 @@ export function SwitchOutput({ source, devices, className = 'foot-btn' }: { sour
     {open && <Sheet title="切换输出" onClose={() => { if (!busy) { setOpen(false); setTaken(null); } }}>
       <div className="picks">{choices.map((d) => {
         const why = blocked(d.id);
-        return <button type="button" key={d.id} disabled={!!busy || !!why} aria-busy={busy === d.id || undefined} onClick={() => move(d.id)}>
-          <i>{d.icon}</i><span><b>{d.name}</b>{(why || busy === d.id) && <small>{busy === d.id ? '正在等它接上…' : why}</small>}</span>
-          {busy === d.id && <span className="spinner spinner-tiny" />}
+        const active = busy === d.id;
+        const done = active && phase === 'done';
+        return <button type="button" key={d.id} className={active ? `handoff-active${done ? ' handoff-done' : ''}` : undefined} disabled={!!busy || !!why} aria-busy={active || undefined} onClick={() => move(d.id, d.name)}>
+          <i>{d.icon}</i><span><b>{d.name}</b>{(why || active) && <small>{active ? stageText : why}</small>}</span>
+          {done && (
+            <svg className="handoff-check" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4.2 10.6l3.8 3.8 7.8-8.2" className="ferry-check" />
+            </svg>
+          )}
         </button>;
       })}</div>
     </Sheet>}

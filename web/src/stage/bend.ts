@@ -40,7 +40,7 @@ function filterFor(svg: SVGSVGElement, w: number, h: number, r: number) {
   const id = `pane-${made.size}`;
   const f = document.createElementNS(NS, 'filter');
   for (const [k, v] of Object.entries({ id, filterUnits: 'userSpaceOnUse', primitiveUnits: 'userSpaceOnUse', x: '0', y: '0', width: `${w}`, height: `${h}`, 'color-interpolation-filters': 'sRGB' })) f.setAttribute(k, v);
-  f.innerHTML = `<feImage href="${href}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="map"/><feGaussianBlur in="SourceGraphic" stdDeviation="2.2" edgeMode="duplicate" result="soft"/><feDisplacementMap in="soft" in2="map" scale="${scale}" xChannelSelector="R" yChannelSelector="G"/><feColorMatrix type="saturate" values="1.5"/>`;
+  f.innerHTML = `<feImage href="${href}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="map"/><feGaussianBlur in="SourceGraphic" stdDeviation="1.7" edgeMode="duplicate" result="soft"/><feDisplacementMap in="soft" in2="map" scale="${scale}" xChannelSelector="R" yChannelSelector="G"/><feColorMatrix type="saturate" values="1.62"/>`;
   svg.append(f);
   made.set(key, id);
   return id;

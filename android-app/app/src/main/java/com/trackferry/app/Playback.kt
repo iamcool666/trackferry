@@ -46,6 +46,8 @@ object Playback {
     var changed: (() -> Unit)? = null
     /** 开始放了而服务还没起来：由页面那一层去拉起，像别的音乐应用一样通知栏里一直有卡片。 */
     var wanted: (() -> Unit)? = null
+    /** 网页切换主题时同步状态栏与窗口底色。 */
+    var onTheme: ((light: Boolean, bg: String) -> Unit)? = null
 
     private val main = Handler(Looper.getMainLooper())
     private var web: WebView? = null
@@ -184,6 +186,11 @@ object Playback {
         fun media(json: String) {
             val j = try { JSONObject(json) } catch (_: Exception) { return }
             main.post { update(j) }
+        }
+
+        @JavascriptInterface
+        fun setTheme(light: Boolean, bg: String) {
+            main.post { onTheme?.invoke(light, bg) }
         }
     }
 }

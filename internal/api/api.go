@@ -24,6 +24,7 @@ import (
 
 	"trackferry/internal/acquire"
 	"trackferry/internal/aimode"
+	"trackferry/internal/alarm"
 	"trackferry/internal/auth"
 	"trackferry/internal/cache"
 	"trackferry/internal/config"
@@ -34,6 +35,7 @@ import (
 	"trackferry/internal/library"
 	"trackferry/internal/lists"
 	"trackferry/internal/live"
+	"trackferry/internal/logx"
 	"trackferry/internal/observe"
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
@@ -106,6 +108,8 @@ type Options struct {
 	SetupLog     func(code string) // prints the setup code where the owner finds it
 	Web          http.Handler      // embedded UI; nil serves nothing at /
 	Log          *slog.Logger
+	LogRing      *logx.Ring     // 网页实时日志与脱敏诊断报告数据源；nil 时返回空
+	Alarms       *alarm.Service // 服务端音乐闹钟；nil 时不启用
 }
 
 // Server serves the HTTP API.
@@ -162,6 +166,21 @@ func (s *Server) Handler() http.Handler {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	authed("POST /api/password", s.changePassword)
 	authed("GET /api/status", s.status)
+	authed("GET /api/logs", s.logsList)
+	authed("GET /api/logs/stream", s.logsStream)
+	authed("GET /api/diagnostics", s.diagnosticsExport)
+	authed("GET /api/config/export", s.configExport)
+	authed("POST /api/config/import", s.configImport)
+	authed("GET /api/alarms", s.alarmsList)
+	authed("POST /api/alarms", s.alarmCreate)
+	authed("PUT /api/alarms/{id}", s.alarmUpdate)
+	authed("DELETE /api/alarms/{id}", s.alarmDelete)
+	authed("POST /api/alarms/preview", s.alarmPreview)
+	authed("POST /api/alarms/calendar/refresh", s.alarmCalendarRefresh)
+	authed("POST /api/alarms/prepare", s.alarmPrepare)
+	authed("POST /api/alarms/{id}/test", s.alarmTest)
+	authed("POST /api/alarms/{id}/stop", s.alarmStop)
+	authed("POST /api/alarms/{id}/snooze", s.alarmSnooze)
 	// 音箱从哪里取歌：这个地址只有"正在访问的这个人"能给出最准的值。
 	authed("GET /api/public-url", s.publicURLState)
 	authed("PUT /api/public-url", s.publicURLSave)
@@ -870,9 +889,10 @@ func (s *Server) devicesSync(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Mode string  `json:"mode"`
-		Hush *string `json:"hush"`
-		MP3  *bool   `json:"mp3"`
+		Mode         string  `json:"mode"`
+		Hush         *string `json:"hush"`
+		MP3          *bool   `json:"mp3"`
+		CoverAudioID *string `json:"cover_audio_id"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -883,6 +903,10 @@ func (s *Server) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MP3 != nil {
 		s.deviceMP3(w, r, *req.MP3)
+		return
+	}
+	if req.CoverAudioID != nil {
+		s.deviceCoverAudioID(w, r, *req.CoverAudioID)
 		return
 	}
 	switch req.Mode {
@@ -917,9 +941,10 @@ type deviceView struct {
 	CanHush         bool `json:"can_hush"`
 	// CanMP3 is whether ffmpeg is there for the lossless-to-MP3 switch; ServerMP3 whether a
 	// library server (飞牛音乐, Navidrome, Jellyfin, Emby) is, which converts its own songs without it.
-	CanMP3    bool          `json:"can_mp3"`
-	ServerMP3 bool          `json:"server_mp3"`
-	Notes     []xiaomi.Note `json:"notes"`
+	CanMP3       bool          `json:"can_mp3"`
+	ServerMP3    bool          `json:"server_mp3"`
+	UsesMusicAPI bool          `json:"uses_music_api"`
+	Notes        []xiaomi.Note `json:"notes"`
 }
 
 func (s *Server) deviceView(d store.Device) deviceView {
@@ -929,7 +954,40 @@ func (s *Server) deviceView(d store.Device) deviceView {
 		notes = []xiaomi.Note{}
 	}
 	d.MP3 = xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off) // what is done, chosen or not
-	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.serverMP3(), notes}
+	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.serverMP3(), xiaomi.UsesMusicAPI(d.Hardware), notes}
+}
+
+func (s *Server) deviceCoverAudioID(w http.ResponseWriter, r *http.Request, raw string) {
+	id := strings.TrimSpace(raw)
+	if len(id) > 32 {
+		writeError(w, http.StatusBadRequest, "bad_cover_audio_id", "默认封面编号不能超过 32 位")
+		return
+	}
+	for _, ch := range id {
+		if ch < '0' || ch > '9' {
+			writeError(w, http.StatusBadRequest, "bad_cover_audio_id", "默认封面编号只能填写纯数字（留空恢复默认）")
+			return
+		}
+	}
+	devID := r.PathValue("id")
+	if _, err := s.Store.Device(r.Context(), devID); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "no_device", "没有这台音箱")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if err := s.Store.SetDeviceCoverAudioID(r.Context(), devID, id); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	d, err := s.Store.Device(r.Context(), devID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.Log.Info("音箱　更新带屏默认封面", "音箱", d.Name, "自定义", id != "")
+	writeJSON(w, http.StatusOK, s.deviceView(d))
 }
 
 // serverMP3 is whether a library server is linked and answering: 飞牛音乐, Navidrome, Jellyfin

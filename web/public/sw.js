@@ -1,5 +1,5 @@
 // Keeps the page itself, never what it shows: requests to the API are left alone.
-const CACHE = 'trackferry-1', KEEP = 120;
+const CACHE = 'trackferry-2', KEEP = 120;
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((all) => Promise.all(all.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 

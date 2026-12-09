@@ -1,6 +1,6 @@
 /* 设置页「下载入库」卡片 */
 .acq-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
-.acq-stat { display: grid; align-content: start; gap: 4px; padding: 12px 14px; border-radius: 12px; background: rgb(246 243 236 / .035); box-shadow: inset 0 0 0 1px var(--line); min-width: 0; }
+.acq-stat { display: grid; align-content: start; gap: 4px; padding: 12px 14px; border-radius: 12px; background: rgb(var(--ink-rgb) / .035); box-shadow: inset 0 0 0 1px var(--line); min-width: 0; }
 .acq-stat > small { color: var(--ink3); font-size: 12px; letter-spacing: .02em; }
 .acq-stat > b { font-weight: 520; font-size: 15px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acq-stat > b.mono { font-size: 13.5px; }
@@ -11,7 +11,7 @@
 .acq-target { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 8px 2px 3px; border-radius: 999px; background: var(--well); color: var(--ink2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .acq-target .src-icon { width: 18px; height: 18px; margin: 0; border-radius: 50%; }
 
-.acq-hint { margin: 14px 0 0; padding: 10px 13px; border-radius: 10px; background: rgb(244 201 93 / .08); box-shadow: inset 0 0 0 1px rgb(244 201 93 / .22); color: var(--ink2); font-size: 13px; line-height: 1.6; }
+.acq-hint { margin: 14px 0 0; padding: 10px 13px; border-radius: 10px; background: rgb(var(--stone-rgb) / .08); box-shadow: inset 0 0 0 1px rgb(var(--stone-rgb) / .22); color: var(--ink2); font-size: 13px; line-height: 1.6; }
 .acq-note { margin: 12px 0 0; color: var(--ok); font-size: 13px; }
 
 .acq-group { margin-top: 22px; display: grid; }
@@ -29,7 +29,7 @@
 .acq-subdir input:focus { outline: 2px solid var(--stone); border-color: transparent; }
 .acq-subdir input::placeholder { color: var(--ink3); }
 
-.acq-retry { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; padding: 10px 14px; border-radius: 10px; background: rgb(226 110 96 / .07); box-shadow: inset 0 0 0 1px rgb(226 110 96 / .2); color: var(--ink2); font-size: 13.5px; }
+.acq-retry { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; padding: 10px 14px; border-radius: 10px; background: rgb(var(--bad-rgb) / .07); box-shadow: inset 0 0 0 1px rgb(var(--bad-rgb) / .2); color: var(--ink2); font-size: 13.5px; }
 #set-acquire .acq-queue { margin: 14px 0 0; }
 .acq-again { flex: none; }
 
@@ -41,10 +41,10 @@
 /* 存到哪里：几个已挂载的位置并排，点一个就换 */
 .acq-group:has(.acq-places) { margin: 0 0 14px; }
 .acq-places { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; border-top: 0; }
-.acq-place { position: relative; display: grid; align-content: start; gap: 4px; padding: 12px 14px 13px; border: 0; border-radius: 12px; text-align: left; color: var(--ink2); font: inherit; background: rgb(246 243 236 / .035); box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; transition: box-shadow .2s, background .2s, opacity .2s; min-width: 0; }
-.acq-place:hover:not(:disabled) { background: rgb(246 243 236 / .06); }
+.acq-place { position: relative; display: grid; align-content: start; gap: 4px; padding: 12px 14px 13px; border: 0; border-radius: 12px; text-align: left; color: var(--ink2); font: inherit; background: rgb(var(--ink-rgb) / .035); box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; transition: box-shadow .2s, background .2s, opacity .2s; min-width: 0; }
+.acq-place:hover:not(:disabled) { background: rgb(var(--ink-rgb) / .06); }
 .acq-place:focus-visible { outline: 2px solid var(--stone); outline-offset: 2px; }
-.acq-place.on { background: rgb(244 201 93 / .07); box-shadow: inset 0 0 0 1.5px rgb(244 201 93 / .6); }
+.acq-place.on { background: rgb(var(--stone-rgb) / .07); box-shadow: inset 0 0 0 1.5px rgb(var(--stone-rgb) / .6); }
 .acq-place.dim { opacity: .62; }
 .acq-place:disabled { cursor: default; }
 .acq-place-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

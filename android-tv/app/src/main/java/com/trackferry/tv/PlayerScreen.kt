@@ -495,18 +495,20 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                             layout(p.width, 0) { p.place(0, (p.height * -.72f).toInt() - (if (short) 10.dp else 14.dp).roundToPx()) }
                         }
                         .graphicsLayer { alpha = heard.value }, playback.playing, tone = lerp(Accent, tone, .3f))
+                    val buffering = playback.state == Player.STATE_BUFFERING
                     FishSeekBar(position, playback.duration, playback.seekable,
-                        Modifier.fillMaxWidth().focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek)
+                        Modifier.fillMaxWidth().focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek, buffering = buffering)
                 }
                 Row(Modifier.fillMaxWidth().padding(top = if (short) 0.dp else 4.dp, bottom = if (short) 1.dp else 9.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (short) 12.dp else 28.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                     val shuffle = playback.shuffle
                     val repeat = playback.repeatOne
+                    val buffering = playback.state == Player.STATE_BUFFERING
                     Text(clock(position.longValue), Modifier.width(52.dp), color = Ink.copy(alpha = .8f), fontSize = 13.sp)
                     GlyphButton("随机播放", TvGlyph.Shuffle, selected = shuffle) { player.setMode(if (shuffle) "loop" else "shuffle") }
                     GlyphButton("上一首", TvGlyph.Previous, enabled = player.hasPreviousMediaItem()) { player.seekToPreviousMediaItem() }
                     GlyphButton(if (playback.wantsPlay && playback.state != Player.STATE_ENDED) "暂停" else "播放", if (playback.wantsPlay && playback.state != Player.STATE_ENDED) TvGlyph.Pause else TvGlyph.Play,
-                        Modifier.focusRequester(playFocus).focusProperties { if (playback.seekable) up = seekFocus }, size = if (short) 46.dp else 64.dp, glass = true) {
+                        Modifier.focusRequester(playFocus).focusProperties { if (playback.seekable) up = seekFocus }.liquidHalo(buffering), size = if (short) 46.dp else 64.dp, glass = true) {
                         when {
                             playback.failed || playback.state == Player.STATE_IDLE -> { player.prepare(); player.play() }
                             playback.state == Player.STATE_ENDED -> { player.seekToDefaultPosition(0); player.play() }

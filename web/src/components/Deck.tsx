@@ -65,12 +65,17 @@ export function Deck(h: Hands) {
   const [loud, setLoud] = useState(false);
   const mode = h.mode ? playModes[h.mode] : null;
   const b = (k: string, label: string, icon: ReactNode, f: () => void, off?: boolean, cls = '') => <button type="button" className={`ctl ${cls}`} onClick={f} disabled={off || h.busy === k} title={label} aria-label={`${h.name}${label}`}>{h.busy === k ? <span className="spinner spinner-tiny" /> : icon}</button>;
+  const mainWaiting = !!h.waiting && h.state === 'playing';
+  const mainIcon = <>
+    {h.state === 'playing' ? icons.pause : icons.play}
+    {mainWaiting && <span className="ctl-halo" aria-hidden="true" />}
+  </>;
   return (
     <div className="ctls">
       <div className="ctl-play" role="group" aria-label="播放控制">
         {mode ? b('mode', `播放方式：${mode.name}，点一下换成${playModes[mode.next].name}`, mode.icon, () => h.onMode(mode.next), false, 'ctl-bare') : <span className="ctl ctl-none" />}
         {b('previous', '上一首', icons.previous, h.onPrevious, h.off || h.alone)}
-        {h.state === 'playing' ? b('pause', '暂停', h.waiting ? <span className="spinner" /> : icons.pause, h.onToggle, h.off, 'ctl-main') : b('play', '播放', icons.play, h.onToggle, h.off, 'ctl-main')}
+        {b(h.state === 'playing' ? 'pause' : 'play', h.state === 'playing' ? '暂停' : '播放', mainIcon, h.onToggle, h.off, `ctl-main${mainWaiting ? ' is-waiting' : ''}`)}
         {b('next', '下一首', icons.next, h.onNext, h.off || h.alone)}
         {b('list', h.count ? `播放列表，${h.count} 首` : '播放列表', <>{icons.list}{h.count > 1 && <small className="num">{h.count > 999 ? '999+' : h.count}</small>}</>, h.onList, false, 'ctl-bare ctl-list')}
       </div>

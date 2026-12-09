@@ -6,17 +6,26 @@ uniform sampler2D uFA; uniform sampler2D uFB; // their colours, blurred beforeha
 uniform float uMix;                            // 0..1 change of picture
 uniform float uObj;                            // how present the floating picture is
 uniform vec4 uRect; uniform float uH;          // where it floats; the waterline
+uniform float uLight; uniform vec3 uBase; uniform float uSkyMix;
+// 日间底色偏暖（暖宣纸）时，天顶与湖底改用暖调，避免冷青罩在纸色上发灰
+float warm(){ return smoothstep(0.,.04,uBase.r-uBase.b); }
 vec3 sat(vec3 c,float s){ float l=dot(c,vec3(.3,.59,.11)); return max(mix(vec3(l),c,s),0.); }
 vec3 air(vec2 px){
   vec2 u=px/uRes;
   float t=uT*.045;
   u+= .13*vec2(sin(u.y*2.6+t*2.1)+.5*sin(u.y*5.1-t*1.7), cos(u.x*2.2-t*1.6)+.5*sin(u.x*4.4+t*1.9));
   u=mix(vec2(.5),u,.72);
-  vec3 c=mix(textureLod(uFA,u,0.).rgb,textureLod(uFB,u,0.).rgb,smoothstep(.1,.9,uMix));
-  c=sat(c,1.55);
+  vec3 raw=mix(textureLod(uFA,u,0.).rgb,textureLod(uFB,u,0.).rgb,smoothstep(.1,.9,uMix));
+  vec3 c=sat(raw,1.55);
   float l=dot(c,vec3(.3,.59,.11));
   c*= .52/(.16+l*1.15);               // pull bright and dark covers to one exposure
-  return c*.74+vec3(.012,.016,.021);
+  vec3 darkAir=c*uSkyMix+uBase;
+  // 日间：只借封面的色相做淡彩，明度始终贴着高亮底色，避免灰泥感
+  vec3 vivid=sat(raw,1.7);
+  float rl=dot(vivid,vec3(.3,.59,.11));
+  vec3 hue=(vivid-vec3(rl))/max(rl+.22,.32);
+  vec3 dayAir=clamp(uBase+hue*uSkyMix*mix(.62,.3,warm()),0.,1.);
+  return mix(darkAir,dayAir,uLight);
 }
 `;
 
@@ -57,15 +66,24 @@ vec4 pict(vec2 px, float blur){
 vec3 sky(vec2 px, float blur){
   vec3 c=air(px);
   float y=px.y/uH;
-  c*= mix(.50,1.06,smoothstep(-.1,1.,y));
+  vec3 darkSky=c*mix(.50,1.06,smoothstep(-.1,1.,y));
+  // 日间真实大气散射：上方清透天色，近海平线渐融通透天光
+  // 晴空：高处一层清透的天青，越近水线越亮，直到发白的天光
+  vec3 daySky=mix(c*mix(vec3(.875,.94,.975),vec3(.975,.94,.88),warm()),mix(c,vec3(1.),.62),pow(smoothstep(-.15,1.,y),1.35));
+  c=mix(darkSky,daySky,uLight);
   vec2 m=(px-(uRect.xy+uRect.zw*.5))/uRect.zw;
-  c+= vMid*exp(-dot(m,m)*1.5);
-  c+= air(vec2(px.x,uH))*.35*exp(-abs(px.y-uH)/46.);
+  c+= vMid*exp(-dot(m,m)*1.5)*(1.-uLight*.82);
+  c+= mix(air(vec2(px.x,uH))*.35,vec3(1.)*.18,uLight)*exp(-abs(px.y-uH)/44.);
   vec4 k=pict(px,blur);
   c=mix(c,k.rgb,k.a);
   if(uStoneOn>.001){
     vec2 s=(px-uStone); float r=length(s);
-    c+= vec3(.96,.74,.30)*uStoneOn*(1.25*smoothstep(8.,5.,length(s*vec2(.92,1.2)))+.32*exp(-r/15.)+.12*exp(-r/60.));
+    float core=smoothstep(8.,4.8,length(s*vec2(.92,1.18)));
+    float halo=.32*exp(-r/16.)+.12*exp(-r/60.);
+    vec3 darkStone=c+vec3(.96,.74,.30)*uStoneOn*(1.25*core+halo);
+    // 晴空珍珠白发光日轮：柔和暖金光晕 + 通透纯白光核，与深色明月同等空灵
+    vec3 dayStone=c+vec3(1.,.90,.68)*uStoneOn*(.65*halo)+vec3(1.,.99,.96)*uStoneOn*(.95*core);
+    c=mix(darkStone,min(dayStone,vec3(1.)),uLight);
   }
   return c;
 }
@@ -92,13 +110,19 @@ vec3 scene(vec2 px){
     vec2 rp=vec2(px.x+n.x*amp*.85, uH-d*1.02+n.y*amp*1.15);
     rp.y=min(rp.y,uH-.5);
     c=sky(rp,1.+dn*3.5);
-    float fres=mix(.86,.42,smoothstep(0.,.9,dn));
+    float fres=mix(mix(.86,.80,uLight),mix(.42,.40,uLight),smoothstep(0.,.9,dn));
     vec3 edge=air(vec2(px.x,uH));
-    c=c*fres+air(vec2(px.x,uH*.4))*.10;
-    c+= vec3(.96,.76,.34)*uStoneOn*exp(-abs(px.x+n.x*amp*1.2-uStone.x)/(7.+dn*26.))*exp(-dn*3.2)*(.30+.42*max(n.y,0.));
-    c+= edge*.9*pow(max(n.y*.62,0.),6.)*(1.-dn);
-    c*= mix(1.,.66,dn);
-    c+= edge*.5*exp(-d/1.6);
+    vec3 darkWater=c*fres+air(vec2(px.x,uH*.4))*.10;
+    // 晴昼海面略沉润、饱和度略高，自然拉开天水纵深与封面倒影
+    // 晴昼水面：近处映天光，深处是干净的浅湖青，而不是压暗的灰
+    vec3 deep=air(vec2(px.x,uH*.5))*mix(vec3(.77,.875,.895),vec3(.90,.855,.775),warm());
+    vec3 dayWater=mix(deep,c*vec3(.975,.99,1.),fres);
+    c=mix(darkWater,dayWater,uLight);
+    float beam=uStoneOn*exp(-abs(px.x+n.x*amp*1.2-uStone.x)/(7.+dn*26.))*exp(-dn*3.0)*(.32+.44*max(n.y,0.));
+    c=mix(c+vec3(.96,.76,.34)*beam, min(c+vec3(1.,.96,.86)*beam*.85,vec3(1.)), uLight);
+    c+= mix(edge*.9,vec3(1.)*.42,uLight)*pow(max(n.y*.62,0.),6.)*(1.-dn);
+    c*= mix(1.,mix(.66,.93,uLight),dn);
+    c+= mix(edge*.5,vec3(1.)*(.38+.24*uObj),uLight)*exp(-d/1.5);
   }
   return c;
 }
@@ -113,13 +137,14 @@ vec3 pane(vec2 px, vec4 g, float r){
 void main(){
   vec2 px=vec2(gl_FragCoord.x, uRes.y*uDpr-gl_FragCoord.y)/uDpr;
   int in_=-1; vec3 e=vec3(0.); float shade=0.;
+  float shK=mix(.34,.075,uLight);
   for(int i=0;i<uGlassN;i++){
     vec3 k=pane(px,uGlass[i],uGlassR[i].x);
     if(k.x<0.){ in_=i; e=k; }
-    else shade=max(shade,uGlassR[i].y*.34*exp(-pane(px-vec2(0.,7.),uGlass[i],uGlassR[i].x).x/15.));
+    else shade=max(shade,uGlassR[i].y*shK*exp(-pane(px-vec2(0.,7.),uGlass[i],uGlassR[i].x).x/15.));
   }
   vec3 c;
-  if(in_<0) c=scene(px)*(1.-clamp(shade,0.,.34));
+  if(in_<0) c=scene(px)*(1.-clamp(shade,0.,shK));
   else {
     vec4 g=uGlass[in_]; float a=uGlassR[in_].y;
     // A slab with a rounded rim: flat in the middle, bending ever harder towards the edge.
@@ -127,20 +152,24 @@ void main(){
     float x=1.-clamp(-e.x/b,0.,1.);
     float bend=(1.-sqrt(max(1.-x*x,0.)))*b*2.1*a;
     vec2 at=mix(px,g.xy+g.zw*.5,.04*a)-e.yz*bend;
-    float fr=.10*x*x;
+    float fr=mix(.10,.15,uLight)*x*x;
     if(x>.12) c=vec3(scene(at-e.yz*bend*fr).r, scene(at).g, scene(at+e.yz*bend*fr).b);
     else c=scene(at);
     float lum=dot(c,vec3(.3,.59,.11));
-    c=mix(c,sat(c,1.3)*1.16+.035,a);
+    vec3 darkGlass=sat(c,1.3)*1.16+.035;
+    vec3 dayGlass=sat(c,1.3)*1.035+vec3(.035);
+    c=mix(c,mix(darkGlass,dayGlass,uLight),a);
     // Light from the upper left catches that rim, and leaves through the opposite one.
     float f=dot(e.yz,normalize(vec2(-.5,-.86)));
     float lit=.18+.95*pow(max(f,0.),1.6)+.62*pow(max(-f,0.),2.4);
-    vec3 glow=mix(vec3(1.),sat(c,1.5)/max(lum+.2,.3),.4);
-    c+= a*glow*lit*(.46*exp(e.x/1.1)+.15*exp(e.x/5.)+.05*x*x);
-    c*= 1.-a*.20*x*x*max(-f,0.);
+    vec3 glow=mix(mix(vec3(1.),sat(c,1.5)/max(lum+.2,.3),.4), vec3(1.), uLight);
+    c+= a*glow*lit*(.46*exp(e.x/1.1)+.15*exp(e.x/5.)+.05*x*x)*mix(1.,.85,uLight);
+    // 浅色背景下的真实水晶折射：在背光边缘与极细外轮廓形成清晰的全反射暗折边
+    c*= 1.-a*mix(.20,.09,uLight)*x*x*max(-f,0.);
+    c*= 1.-a*uLight*.07*exp(e.x/1.6)*(.3+.7*max(-f,0.));
     c+= a*.035*smoothstep(1.,0.,(px.y-g.y)/g.w);
   }
-  c*= 1.-.17*pow(length((px/uRes-.5)*vec2(1.,.85))*1.35,2.4);
-  c+= (hash(px+fract(uT))-.5)*.020;
+  c*= 1.-mix(.17,0.,uLight)*pow(length((px/uRes-.5)*vec2(1.,.85))*1.35,2.4);
+  c+= (hash(px+fract(uT))-.5)*mix(.020,.005,uLight);
   o=vec4(c,1.);
 }`;

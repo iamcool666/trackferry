@@ -69,6 +69,26 @@ func (p prompt) PlayURL(ctx context.Context, dev, hardware, url string) error {
 	return p.sp.PlayURL(ctx, dev, hardware, url)
 }
 
+type audioIDSpeaker interface {
+	PlayURLWithAudioID(ctx context.Context, dev, hardware, url, audioID string) error
+}
+
+func (p prompt) PlayURLWithAudioID(ctx context.Context, dev, hardware, url, audioID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if s, ok := p.sp.(audioIDSpeaker); ok && audioID != "" {
+		return s.PlayURLWithAudioID(ctx, dev, hardware, url, audioID)
+	}
+	return p.sp.PlayURL(ctx, dev, hardware, url)
+}
+
+func (e *Engine) playURL(ctx context.Context, dev, hardware, url, audioID string) error {
+	if s, ok := e.sp.(audioIDSpeaker); ok && audioID != "" {
+		return s.PlayURLWithAudioID(ctx, dev, hardware, url, audioID)
+	}
+	return e.sp.PlayURL(ctx, dev, hardware, url)
+}
+
 func (p prompt) Speak(ctx context.Context, dev, text string) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()

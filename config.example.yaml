@@ -30,6 +30,9 @@ cast: true
 #   url: "http://192.168.1.10:9527/rest"
 #   user: "admin"
 #   password: ""
+# 音乐闹钟的法定放假安排，平时自动从 jsDelivr / GitHub 拉，不用填；这些都连不上时填一个
+# GitHub 加速地址或自己放的静态文件，{year} 换成年份（TRACKFERRY_HOLIDAY_URL）
+# holiday_url: https://你的加速服务/https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json
 
 # 容器内的目录，一般不用改
 data_dir: /data

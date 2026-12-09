@@ -1,4 +1,5 @@
 import { frag, vert } from './shader';
+import { getThemeState, subscribeTheme } from '../theme';
 
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Picture { src: string; fallback: string; cutout: boolean }
@@ -83,8 +84,17 @@ export class Water {
   private size = { w: 1, h: 1 };
   private sized = new ResizeObserver(() => { if (this.cv.clientHeight !== this.size.h || this.cv.clientWidth !== this.size.w) this.resize(); });
   readonly still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  private light = 0;
+  private lightTo = 0;
+  private baseRgb: [number, number, number] = [0.012, 0.016, 0.021];
+  private baseRgbTo: [number, number, number] = [0.012, 0.016, 0.021];
+  private skyMix = 0.74;
+  private skyMixTo = 0.74;
+  private unsubTheme: (() => void) | null = null;
 
   constructor(private cv: HTMLCanvasElement) {
+    this.syncTheme(true);
+    this.unsubTheme = subscribeTheme(() => { this.syncTheme(false); this.wake(); });
     this.gl = cv.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
     if (!this.gl) return;
     cv.addEventListener('webglcontextlost', this.lost);
@@ -115,6 +125,8 @@ export class Water {
     removeEventListener('resize', this.resize);
     this.sized.disconnect();
     document.removeEventListener('visibilitychange', this.wake);
+    this.unsubTheme?.();
+    this.unsubTheme = null;
     if (this.gl && this.program) {
       this.gl.deleteProgram(this.program);
       this.gl.deleteVertexArray(this.vertices);
@@ -189,7 +201,7 @@ export class Water {
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
     this.query = null;
-    for (const n of ['uRes', 'uDpr', 'uT', 'uA', 'uB', 'uFA', 'uFB', 'uMix', 'uObj', 'uRect', 'uH', 'uCut', 'uCutA', 'uStone', 'uStoneOn', 'uRip', 'uGlassN', 'uGlass', 'uGlassR']) this.u[n] = gl.getUniformLocation(pr, n);
+    for (const n of ['uRes', 'uDpr', 'uT', 'uA', 'uB', 'uFA', 'uFB', 'uMix', 'uObj', 'uRect', 'uH', 'uCut', 'uCutA', 'uStone', 'uStoneOn', 'uRip', 'uGlassN', 'uGlass', 'uGlassR', 'uLight', 'uBase', 'uSkyMix']) this.u[n] = gl.getUniformLocation(pr, n);
     for (let i = 0; i < 2; i++) {
       const t = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, t);
@@ -329,12 +341,25 @@ export class Water {
     this.raf = requestAnimationFrame(this.frame);
   };
 
+  private syncTheme(instant: boolean) {
+    const s = getThemeState();
+    this.lightTo = s.resolved === 'light' ? 1 : 0;
+    this.baseRgbTo = [s.preset.shader.baseRgb[0], s.preset.shader.baseRgb[1], s.preset.shader.baseRgb[2]];
+    this.skyMixTo = s.preset.shader.skyMix;
+    if (instant || this.still) {
+      this.light = this.lightTo;
+      this.baseRgb = [...this.baseRgbTo];
+      this.skyMix = this.skyMixTo;
+    }
+  }
+
   private frame = (now: number) => {
     if (!this.program) return;
     const ms = now - this.last;
     // The water is calm: half the display's frames are enough unless something moves.
     if (this.look()) this.moved = now;
-    const busy = now - this.moved < 300 || this.mix < 1 || this.path.length > 1 || Math.abs(this.obj - this.objTo) > 0.01 || Math.abs(this.line - this.lineTo) > 0.5;
+    const themeMoving = Math.abs(this.light - this.lightTo) > 0.004 || Math.abs(this.skyMix - this.skyMixTo) > 0.004 || Math.abs(this.baseRgb[0] - this.baseRgbTo[0]) > 0.004;
+    const busy = now - this.moved < 300 || this.mix < 1 || this.path.length > 1 || themeMoving || Math.abs(this.obj - this.objTo) > 0.01 || Math.abs(this.line - this.lineTo) > 0.5;
     if (ms < (busy ? 12 : this.objTo ? 30 : 50)) {
       this.raf = requestAnimationFrame(this.frame);
       return;
@@ -407,6 +432,9 @@ export class Water {
     }
     this.obj = ease(this.obj, this.objTo, dt, 5);
     this.line = ease(this.line, this.lineTo, dt, 5);
+    this.light = ease(this.light, this.lightTo, dt, 6.5);
+    this.skyMix = ease(this.skyMix, this.skyMixTo, dt, 6.5);
+    for (let i = 0; i < 3; i++) this.baseRgb[i] = ease(this.baseRgb[i], this.baseRgbTo[i], dt, 6.5);
     if (this.rectTo) for (const k of ['x', 'y', 'w', 'h'] as const) this.rect[k] = ease(this.rect[k], this.rectTo[k], dt, 6);
     const on = this.path.length ? 1 : 0;
     this.stone.on = ease(this.stone.on, on, dt, 4);
@@ -450,6 +478,9 @@ export class Water {
     gl.uniform1i(u.uGlassN, this.paneN);
     gl.uniform4fv(u.uGlass, this.panes);
     gl.uniform2fv(u.uGlassR, this.rims);
+    gl.uniform1f(u.uLight, this.light);
+    gl.uniform3f(u.uBase, this.baseRgb[0], this.baseRgb[1], this.baseRgb[2]);
+    gl.uniform1f(u.uSkyMix, this.skyMix);
     const ext = this.timer, timed = !!ext && !this.query && ++this.drawn % 20 === 0;
     if (timed) { this.query = gl.createQuery(); gl.beginQuery(ext.TIME_ELAPSED_EXT, this.query); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);

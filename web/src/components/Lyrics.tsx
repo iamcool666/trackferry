@@ -199,7 +199,7 @@ export function useSeek(key: string | number | undefined, to: ((ms: number, sign
 }
 
 /** How far the song is; it can be dragged. The fish swims at its head. */
-export function Progress({ now, total, seek, aim, buffered = [], estimated = false }: { now: Sounding; total?: number; seek?: (ms: number) => void; aim?: number | null; buffered?: MediaRange[]; estimated?: boolean }) {
+export function Progress({ now, total, seek, aim, buffered = [], estimated = false, waiting = false }: { now: Sounding; total?: number; seek?: (ms: number) => void; aim?: number | null; buffered?: MediaRange[]; estimated?: boolean; waiting?: boolean }) {
   const [at, setAt] = useState(() => position(now));
   const [drag, setDrag] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -243,12 +243,13 @@ export function Progress({ now, total, seek, aim, buffered = [], estimated = fal
     const ms = Math.max(0, Math.min(total!, to));
     seek!(ms);
   };
+  const loading = waiting || now.phase === 'resuming';
   return (
-    <div className={`swim ${now.phase} ${can ? 'can' : ''} ${drag !== null ? 'held' : ''}`}>
+    <div className={`swim ${now.phase} ${can ? 'can' : ''} ${drag !== null ? 'held' : ''} ${loading ? 'is-waiting' : ''}`}>
       <span className="num" title={estimated ? '按取流和音箱回读估算，可能有延迟' : undefined}>{estimated && '≈'}{length(here) || '0:00'}</span>
       <div ref={bar} style={{ '--f': total ? here / total : 0 } as React.CSSProperties} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} onPointerLeave={() => setHover(null)} onKeyDown={key}
         {...(can ? { role: 'slider', tabIndex: 0, 'aria-label': estimated ? '音箱估算播放进度' : '播放进度', 'aria-valuemin': 0, 'aria-valuemax': Math.round(total! / 1000), 'aria-valuenow': Math.round(here / 1000), 'aria-valuetext': `${length(here) || '0:00'}，共 ${length(total)}` } : {})}>
-        {total ? <>{buffered.filter((range) => range.from < total).map((range) => <span key={range.from} className="swim-buffer" style={{ left: `${range.from / total * 100}%`, width: `${(Math.min(total, range.to) - range.from) / total * 100}%` }} aria-hidden="true" />)}<i /><b><Fish mood={now.phase === 'playing' ? 'idle' : 'waiting'} /></b>{preview != null && <span className="swim-preview" style={{ left: `${Math.max(0, Math.min(total, preview)) / total * 100}%` }}><em className="num">{aim != null && drag === null ? '跳到 ' : ''}{length(preview) || '0:00'}</em></span>}</> : null}
+        {total ? <>{buffered.filter((range) => range.from < total).map((range) => <span key={range.from} className="swim-buffer" style={{ left: `${range.from / total * 100}%`, width: `${(Math.min(total, range.to) - range.from) / total * 100}%` }} aria-hidden="true" />)}{loading && <span className="swim-shimmer" aria-hidden="true" />}<i /><b><Fish mood={loading ? 'searching' : now.phase === 'playing' ? 'idle' : 'waiting'} /></b>{preview != null && <span className="swim-preview" style={{ left: `${Math.max(0, Math.min(total, preview)) / total * 100}%` }}><em className="num">{aim != null && drag === null ? '跳到 ' : ''}{length(preview) || '0:00'}</em></span>}</> : null}
       </div>
       <span className="num">{total ? length(total) : ''}</span>
       {aim != null && <span className="sr-only" role="status">正在定位到 {length(aim) || '0:00'}</span>}

@@ -76,6 +76,8 @@ type Request struct {
 	// than letting Xiao AI play its own version of it. No audio is pushed.
 	Quiet  bool
 	Answer int // characters Xiao AI says
+	// AudioID 为可选的带屏默认封面 audio_id；空时回退到 xiaomi.OurAudioID。
+	AudioID string
 	// Handoff must stop its own stream if playback cannot be confirmed.
 	Handoff bool
 	// Ended is called once the run is over; optional.
@@ -259,6 +261,11 @@ func (e *Engine) Start(ctx context.Context, req Request) (store.TakeoverRun, err
 			e.mu.Unlock()
 		}()
 		defer logx.Recover(e.log, "接管")
+		if req.AudioID == "" && e.st != nil {
+			if dev, err := e.st.Device(runCtx, req.DeviceID); err == nil && dev.CoverAudioID != "" {
+				req.AudioID = dev.CoverAudioID
+			}
+		}
 		how = e.execute(runCtx, req, &own, released, heard, hands, seeks, func() bool {
 			e.mu.Lock()
 			defer e.mu.Unlock()
@@ -639,13 +646,13 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 		}()
 	}
 	push := func(name string) error {
-		err := e.sp.PlayURL(ctx, dev, req.Hardware, req.Track.URL)
+		err := e.playURL(ctx, dev, req.Hardware, req.Track.URL, req.AudioID)
 		for i := 0; err != nil && ctx.Err() == nil && i < 2; i++ {
 			r.step(name, false, describe(err)+"，再试")
 			if e.sleep(ctx, 300*time.Millisecond) != nil {
 				break
 			}
-			err = e.sp.PlayURL(ctx, dev, req.Hardware, req.Track.URL)
+			err = e.playURL(ctx, dev, req.Hardware, req.Track.URL, req.AudioID)
 		}
 		r.step(name, err == nil, describe(err))
 		return err
@@ -736,7 +743,8 @@ guard:
 		if err != nil {
 			continue
 		}
-		foreign := p.Playing() && musicAPI && p.AudioID != "" && p.AudioID != xiaomi.OurAudioID
+		expectedAudioID := xiaomi.EffectiveAudioID(req.AudioID)
+		foreign := p.Playing() && musicAPI && p.AudioID != "" && p.AudioID != expectedAudioID
 		if foreign {
 			if replays >= e.timing.MaxReplays {
 				r.step(StepForeign, false, "小爱反复抢回播放，放弃")

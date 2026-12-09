@@ -24,6 +24,14 @@ const ubusTimeout = 5 * time.Second
 // echoes the audio id, which is how a guard tells our stream from Xiao AI's own.
 const OurAudioID = "1732418460076477549"
 
+// EffectiveAudioID 返回实际下发及用于接管守护比对的 audio_id；未自定义时回退到 OurAudioID。
+func EffectiveAudioID(custom string) string {
+	if s := strings.TrimSpace(custom); s != "" {
+		return s
+	}
+	return OurAudioID
+}
+
 const musicCPID = "355454500"
 
 // musicAPIModels play pushed URLs through player_play_music (with REPLACE_ALL); other
@@ -296,6 +304,12 @@ func (m *Manager) Speak(ctx context.Context, deviceID, text string) error {
 // PlayURL pushes an audio URL to a speaker.
 func (m *Manager) PlayURL(ctx context.Context, deviceID, hardware, audioURL string) error {
 	return m.withSession(ctx, func(s Session) error { return m.client.PlayURL(ctx, s, deviceID, hardware, audioURL) })
+}
+
+// PlayURLWithAudioID 推送音频地址并附带指定的静态默认封面 audio_id（空则使用 OurAudioID）。
+func (m *Manager) PlayURLWithAudioID(ctx context.Context, deviceID, hardware, audioURL, audioID string) error {
+	id := EffectiveAudioID(audioID)
+	return m.withSession(ctx, func(s Session) error { return m.client.playURL(ctx, s, deviceID, hardware, audioURL, id) })
 }
 
 // PlaySpeechURL gives a synthesized reply an identity distinct from library playback.

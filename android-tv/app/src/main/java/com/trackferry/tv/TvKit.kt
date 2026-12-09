@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -115,12 +116,14 @@ internal fun FishTrack(position: LongState, duration: Long, modifier: Modifier, 
 @Composable
 internal fun FishSeekBar(
     position: LongState, duration: Long, seekable: Boolean, modifier: Modifier,
-    currentPosition: () -> Long, seek: (Long) -> Unit,
+    currentPosition: () -> Long, seek: (Long) -> Unit, buffering: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
     var aim by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(aim) { if (aim != null) { delay(900); aim = null } }
     val grow by animateFloatAsState(if (focused) 1f else 0f, tween(220), label = "fish focus")
+    val shimmerClock = rememberClock(buffering)
+    val calm by Motion.calm.collectAsState()
     val painter = painterResource(R.drawable.fish_mark)
     val measurer = rememberTextMeasurer()
     val fraction = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
@@ -151,6 +154,21 @@ internal fun FishSeekBar(
             val y = size.height * .62f
             val h = (3 + 3 * grow).dp.toPx()
             drawRoundRect(Color.White.copy(alpha = .20f + .08f * grow), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h))
+            if (buffering && !calm) {
+                val p = (shimmerClock.floatValue % 1.75f) / 1.75f
+                val bandW = size.width * .36f
+                val sx = -bandW + (size.width + bandW * 2f) * p
+                drawRoundRect(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, FishLow.copy(alpha = .45f), Accent.copy(alpha = .58f), Color.Transparent),
+                        startX = sx,
+                        endX = sx + bandW,
+                    ),
+                    Offset(0f, y - h / 2),
+                    Size(size.width, h),
+                    CornerRadius(h),
+                )
+            }
             drawRoundRect(Brush.horizontalGradient(listOf(FishLow, FishHigh), 0f, size.width), Offset(0f, y - h / 2), Size(size.width * f, h), CornerRadius(h))
             val side = (30 + 12 * grow).dp.toPx()
             val head = size.width * f

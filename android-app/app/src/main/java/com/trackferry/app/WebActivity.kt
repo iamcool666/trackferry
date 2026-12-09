@@ -32,6 +32,7 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowInsetsControllerCompat
 
 /**
  * 网页那一层，没有任何工具栏：地址栏、刷新按钮、标题条一概没有，剩下的只有页面本身。
@@ -98,6 +99,7 @@ class WebActivity : AppCompatActivity() {
         // 锁屏、通知栏的播放控制由应用自己出，页面经这座桥告诉它在放什么。
         Playback.attach(this, web)
         Playback.wanted = { KeepAliveService.start(this) }
+        Playback.onTheme = { light, bg -> applySystemTheme(light, bg) }
         watchNetwork()
         load()
 
@@ -279,12 +281,29 @@ class WebActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    /** 按网页当前主题同步窗口底色、状态栏与导航栏图标深浅。 */
+    private fun applySystemTheme(light: Boolean, bg: String) {
+        val color = runCatching { Color.parseColor(bg) }.getOrDefault(PAGE)
+        window.decorView.setBackgroundColor(color)
+        if (::root.isInitialized) root.setBackgroundColor(color)
+        if (::web.isInitialized) web.setBackgroundColor(color)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = color
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = color
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+
     override fun onDestroy() {
         finishFileChoice()
         main.removeCallbacksAndMessages(null)
         net?.let { cb -> runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(cb) } }
         if (::web.isInitialized) Playback.detach(web)
         Playback.wanted = null
+        Playback.onTheme = null
         KeepAliveService.stop(this)
         if (::web.isInitialized) web.destroy()
         super.onDestroy()

@@ -16,20 +16,21 @@ const (
 
 // Device is a speaker known to TrackFerry.
 type Device struct {
-	DeviceID    string    `json:"device_id"`
-	Name        string    `json:"name"`
-	Alias       string    `json:"alias"`
-	Model       string    `json:"model"`
-	Hardware    string    `json:"hardware"`
-	MiotDID     string    `json:"miot_did"`
-	Presence    string    `json:"presence"`
-	Mode        string    `json:"mode"`
-	Hush        string    `json:"hush"` // "" (up to the model) | normal | strong | wait
-	MP3         bool      `json:"mp3"`  // lossless songs reach it as MP3: switched on
-	MP3Off      bool      `json:"-"`    // switched off; with neither, the model decides (xiaomi.WantsMP3)
-	FirstSeenAt time.Time `json:"first_seen_at"`
-	LastSeenAt  time.Time `json:"last_seen_at"`
-	InAccount   bool      `json:"in_account"`
+	DeviceID     string    `json:"device_id"`
+	Name         string    `json:"name"`
+	Alias        string    `json:"alias"`
+	Model        string    `json:"model"`
+	Hardware     string    `json:"hardware"`
+	MiotDID      string    `json:"miot_did"`
+	Presence     string    `json:"presence"`
+	Mode         string    `json:"mode"`
+	Hush         string    `json:"hush"`           // "" (up to the model) | normal | strong | wait
+	MP3          bool      `json:"mp3"`            // lossless songs reach it as MP3: switched on
+	MP3Off       bool      `json:"-"`              // switched off; with neither, the model decides (xiaomi.WantsMP3)
+	CoverAudioID string    `json:"cover_audio_id"` // 带屏音箱自定义静态默认封面 audio_id，空则用默认 OurAudioID
+	FirstSeenAt  time.Time `json:"first_seen_at"`
+	LastSeenAt   time.Time `json:"last_seen_at"`
+	InAccount    bool      `json:"in_account"`
 }
 
 // DiscoveredDevice is what an account device list reports.
@@ -113,7 +114,7 @@ func (s *Store) SyncDevices(ctx context.Context, found []DiscoveredDevice, now t
 
 // Devices lists all known speakers, those still in the account first.
 func (s *Store) Devices(ctx context.Context) ([]Device, error) {
-	rows, err := s.rd.QueryContext(ctx, `SELECT device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3
+	rows, err := s.rd.QueryContext(ctx, `SELECT device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3, cover_audio_id
 		FROM devices ORDER BY in_account DESC, name, device_id`)
 	if err != nil {
 		return nil, err
@@ -139,7 +140,7 @@ func (s *Store) SetDeviceMode(ctx context.Context, id, mode string) (Device, err
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Device{}, ErrNotFound
 	}
-	row := s.rd.QueryRowContext(ctx, `SELECT device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3
+	row := s.rd.QueryRowContext(ctx, `SELECT device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3, cover_audio_id
 		FROM devices WHERE device_id = ?`, id)
 	d, err := scanDevice(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -165,13 +166,19 @@ func (s *Store) SetDeviceMP3(ctx context.Context, id string, on bool) error {
 	return err
 }
 
+// SetDeviceCoverAudioID 设置带屏音箱的自定义静态默认封面 audio_id（空字符串表示恢复默认）。
+func (s *Store) SetDeviceCoverAudioID(ctx context.Context, id, audioID string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE devices SET cover_audio_id = ? WHERE device_id = ?", audioID, id)
+	return err
+}
+
 type scanner interface{ Scan(...any) error }
 
 func scanDevice(r scanner) (Device, error) {
 	var d Device
 	var first, last string
 	var in, mp3 int
-	if err := r.Scan(&d.DeviceID, &d.Name, &d.Alias, &d.Model, &d.Hardware, &d.MiotDID, &d.Presence, &d.Mode, &first, &last, &in, &d.Hush, &mp3); err != nil {
+	if err := r.Scan(&d.DeviceID, &d.Name, &d.Alias, &d.Model, &d.Hardware, &d.MiotDID, &d.Presence, &d.Mode, &first, &last, &in, &d.Hush, &mp3, &d.CoverAudioID); err != nil {
 		return d, err
 	}
 	d.InAccount, d.MP3, d.MP3Off = in == 1, mp3 == 1, mp3 == 2

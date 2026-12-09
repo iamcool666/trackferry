@@ -10,6 +10,7 @@ import (
 	"trackferry/internal/store"
 	"trackferry/internal/stream"
 	"trackferry/internal/takeover"
+	"trackferry/internal/xiaomi"
 )
 
 // takeoverTest interrupts Xiao AI on one speaker and plays a test sound through the same
@@ -41,7 +42,7 @@ func (s *Server) takeoverTest(w http.ResponseWriter, r *http.Request) {
 	kind := "test"
 	length := time.Duration(0) // only the tone is stopped by the clock
 	if req.Source == "tone" {
-		if h, err = s.Stream.Tone(); err == nil {
+		if h, err = s.Stream.ToneFor(xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off)); err == nil {
 			length = h.Duration
 		}
 	} else if req.Source == "track" {

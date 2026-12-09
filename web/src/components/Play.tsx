@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, type Device, type PlayMode } from '../api';
 import { deviceTitle } from '../copy';
 import { connected, HERE } from '../ear';
+import { startFerry } from '../ferry';
 import { useTarget } from '../outputs';
 import { here, hereName, useHereMode } from '../here';
 import { playOn, type Playback } from '../playback';
@@ -9,6 +10,14 @@ import { SpeakerChip } from './SpeakerChip';
 import { useToast } from './Toast';
 import { activeTV, commandTV, tvID, useTVOutputs } from '../tv';
 import { tookNote } from '../took';
+
+function playbackTitle(what: Playback): string | undefined {
+  if ('single' in what) return what.song.title;
+  if ('online' in what) return what.online.songs[what.start]?.title || what.online.list;
+  if ('rows' in what) return what.rows.songs[what.start]?.title || what.rows.list;
+  if ('picks' in what) return what.picks.list;
+  return what.snapshot?.list;
+}
 
 export function PlaybackTarget({ devices }: { devices: Device[] }) {
   const [target, setTarget] = useTarget(devices);
@@ -51,12 +60,19 @@ export function usePlayOn(devices: Device[]) {
   const output = tv?.name ?? (speaker ? deviceTitle(speaker) : hereName);
   const go = async (what: Playback, ordered = false) => {
     setBusy(true);
+    const ferry = target !== HERE
+      ? startFerry({ to: output, title: playbackTitle(what), stage: `正在渡往 ${output}…` })
+      : null;
     try {
       if (ordered) await inOrder(target);
-      if (await playOn(target, what) && target !== HERE) say({ tone: 'ok', text: tv ? `${output} 已确认播放` : `已送往${output}${tookNote()}` });
+      const res = await playOn(target, what);
+      if (res && ferry) ferry.done(tv ? `${output} 已确认播放` : `已送往 ${output}${tookNote()}`);
+      else ferry?.fail();
       return true;
     } catch (error) {
-      say({ tone: 'bad', text: (error as Error).message });
+      const msg = (error as Error).message;
+      ferry?.fail(msg);
+      if (!ferry) say({ tone: 'bad', text: msg });
       return false;
     } finally {
       setBusy(false);

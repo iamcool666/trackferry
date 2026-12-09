@@ -23,6 +23,7 @@ import { Quality, type QualityRef } from '../components/Quality';
 import type { SongVersion } from '../api';
 import { swapOn } from '../handoff';
 import { connected, HERE } from '../ear';
+import { startFerry } from '../ferry';
 import { useEar } from '../outputs';
 import { here, hereName, hereRates, hereSong, hereSounding, onlineHere, routeHere, useHere } from '../here';
 import { playOn, type Playback } from '../playback';
@@ -46,6 +47,11 @@ interface Scene { key: string; said: string; asked?: string; route: Route | null
 
 const sceneOf = (c: Command, runs: TakeoverRun[]): Scene => ({ key: `c${c.id}`, said: c.query, route: c.route, command: c, run: runs.find((r) => r.kind === 'command' && r.command_id === c.id), device: c.device_name, deviceId: c.device_id, at: c.upstream_ms });
 const sceneOfPush = (r: TakeoverRun): Scene => ({ key: `r${r.id}`, said: '', route: pushed(r), run: r, device: r.device_name, deviceId: r.device_id, at: r.started_ms });
+
+const HIDE_VOICE_HINT_KEY = 'tf-hide-voice-hint';
+function readHideVoiceHint() {
+  try { return localStorage.getItem(HIDE_VOICE_HINT_KEY) === '1'; } catch { return false; }
+}
 
 const narrow = matchMedia('(max-width: 760px)');
 /** A phone in the hand: one screen, the log in a sheet. */
@@ -172,6 +178,9 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const h = useHere(), mineHere = hereSong(h);
   const phone = usePhone();
   const [history, setHistory] = useState(false);
+  const [hideVoiceHint, setHideVoiceHint] = useState(readHideVoiceHint);
+  const [dismissModal, setDismissModal] = useState(false);
+  const [dontAskAgain, setDontAskAgain] = useState(true);
   const many = connected(devices).length > 1;
   const [big, setBig] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -181,7 +190,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
 
   // 定时刷新和播放引起的刷新会叠在一起；只用最后发出的那次，先发后到的丢掉。
   const asked = useRef(0);
-  useEffect(() => () => { asked.current = -1; }, []);
+  useEffect(() => { asked.current = 0; return () => { asked.current = -1; }; }, []);
   const refresh = useCallback(async () => {
     if (asked.current < 0) return;
     const mine = ++asked.current;
@@ -391,14 +400,21 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const total = isHere ? h.total || r?.duration_ms : r?.duration_ms;
   const where = isHere ? '' : scene?.at ? `${scene.device || '音箱'} ${day(scene.at) === '今天' ? '' : `${day(scene.at)} `}${clock(scene.at).slice(0, 5)}` : '试一句';
 
-  const alerts: { tone: 'error' | 'warn' | 'info'; text: string; act?: string; go?: () => void }[] = tv ? [] : [
+  const alerts: { tone: 'error' | 'warn' | 'info'; text: string; act?: string; go?: () => void; dismissible?: boolean }[] = tv ? [] : [
     ...(error ? [{ tone: 'error' as const, text: error }] : []),
     ...(obs?.paused === 'relink_required' ? [{ tone: 'error' as const, text: '小米登录已失效，听不到点歌', act: '重新登录', go: onRelink }] : []),
-    ...(obs?.paused === 'unlinked' ? [{ tone: 'warn' as const, text: '还没有关联小米账号，听不到点歌', act: '关联账号', go: onRelink }] : []),
-    ...(obs?.paused === 'off' ? [{ tone: 'info' as const, text: '听歌识别已关闭，说话点歌没反应，从这里送歌照常', act: '去打开', go: () => navigate({ page: 'account' }) }] : []),
+    ...(!hideVoiceHint && obs?.paused === 'unlinked' ? [{ tone: 'warn' as const, text: '还没有关联小米账号，听不到点歌', act: '关联账号', go: onRelink, dismissible: true }] : []),
+    ...(!hideVoiceHint && obs?.paused === 'off' ? [{ tone: 'info' as const, text: '听歌识别已关闭，说话点歌没反应，从这里送歌照常', act: '去打开', go: () => navigate({ page: 'account' }), dismissible: true }] : []),
     ...(obs?.paused === 'sleep' ? [{ tone: 'info' as const, text: '在睡眠时段，说话点歌没反应，从这里送歌照常' }] : []),
-    ...(obs && !obs.paused && obs.devices.length === 0 ? [{ tone: 'info' as const, text: '还没有音箱在听', act: '去选音箱', go: () => navigate({ page: 'speakers' }) }] : []),
+    ...(!hideVoiceHint && obs && !obs.paused && obs.devices.length === 0 ? [{ tone: 'info' as const, text: '还没有音箱在听', act: '去选音箱', go: () => navigate({ page: 'speakers' }), dismissible: true }] : []),
   ];
+  const confirmDismissHint = () => {
+    setHideVoiceHint(true);
+    if (dontAskAgain) {
+      try { localStorage.setItem(HIDE_VOICE_HINT_KEY, '1'); } catch { /* 隐私模式忽略 */ }
+    }
+    setDismissModal(false);
+  };
   const sign = (d: string) => <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
   const tail = <>
     {tv ? <SwitchOutput key={ear} source={tvTarget(tv.id)} devices={devices} /> : isHere ? <SwitchOutput key={ear} source={HERE} devices={devices} /> : deck ? <SwitchOutput key={ear} source={deck.device_id} devices={devices} /> : null}
@@ -463,7 +479,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   return (
     <div className="home">
       <section className={`scene ${words ? 'player' : ''} ${wide ? 'player-wide' : ''} ${many ? 'with-spks' : ''} ${scene ? '' : 'idle'}`} onPointerDown={touch} onPointerMove={trail}>
-        {phone && alerts.length > 0 && <div className="scene-alerts">{alerts.map((a) => <div key={a.text} className={`scene-alert ${a.tone}`} role={a.tone === 'error' ? 'alert' : 'status'}><span>{a.text}</span>{a.act && <button type="button" onClick={a.go}>{a.act}</button>}</div>)}</div>}
+        {phone && alerts.length > 0 && <div className="scene-alerts">{alerts.map((a) => <div key={a.text} className={`scene-alert ${a.tone}`} role={a.tone === 'error' ? 'alert' : 'status'}><span>{a.text}</span><div className="scene-alert-acts">{a.act && <button type="button" onClick={a.go}>{a.act}</button>}{a.dismissible && <button type="button" className="scene-alert-x" aria-label="关闭提示" onClick={() => setDismissModal(true)}><svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M2.5 2.5l9 9M11.5 2.5l-9 9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>}</div></div>)}</div>}
         <div className="raft" ref={raft}>{native && <Fish water mood={trying ? 'searching' : 'idle'} />}</div>
         <div className="words">
           <div className="title" key={`t${scene?.key}`}>
@@ -481,7 +497,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
           </div>
           {words && <LyricSheet key={`l${scene?.key}`} words={words} now={now} big={wide} seek={now ? seek : undefined} own={playedFrom} />}
           {(now || words) && <div className="transport" key={`p${scene?.key}`}>
-            {now ? <Progress now={now} total={total} seek={seek} aim={isHere ? h.seeking : far.aim} buffered={isHere ? h.buffered : undefined} estimated={!tv && !isHere} /> : <span />}
+            {now ? <Progress now={now} total={total} seek={seek} aim={isHere ? h.seeking : far.aim} buffered={isHere ? h.buffered : undefined} estimated={!tv && !isHere} waiting={isHere ? h.waiting : tv ? playback?.phase === 'buffering' : now.phase === 'resuming'} /> : <span />}
             {words && <button type="button" className="expand" aria-pressed={wide} aria-label={wide ? '收起歌词' : '放大歌词'} onClick={() => setBig(!big)}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d={wide ? 'M9 4v5H4M15 20v-5h5M4 4l5 5M20 20l-5-5' : 'M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6'} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
           </div>}
           {/* Stays while songs change: its list may be open. */}
@@ -515,13 +531,28 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
       </section>
 
       {!tv && !phone && <section className="log">
-        {alerts.length > 0 && <div className="alerts">{alerts.map((a) => <Notice key={a.text} tone={a.tone} title={a.text}>{a.act && <div className="notice-actions"><button className="btn btn-small" onClick={a.go}>{a.act}</button></div>}</Notice>)}</div>}
+        {alerts.length > 0 && <div className="alerts">{alerts.map((a) => <Notice key={a.text} tone={a.tone} title={a.text}>{(a.act || a.dismissible) && <div className="notice-actions">{a.act && <button className="btn btn-small" onClick={a.go}>{a.act}</button>}{a.dismissible && <button className="btn btn-quiet btn-small" onClick={() => setDismissModal(true)}>关闭</button>}</div>}</Notice>)}</div>}
         {record}
       </section>}
       {/* One sheet at a time: a record takes the place of the log and gives it back when closed. */}
       {!tv && phone && history && !card && <Sheet title="点歌记录" onClose={() => setHistory(false)}><div className="log">{record}</div></Sheet>}
       {card && <RecordCard key={card.key} scene={card} devices={devices} navigate={navigate} onClose={() => setCard(null)} onPlayed={played} />}
       {reading && talk && talkSong && <TalkSheet song={talkSong} page={talk} start={reading.at} onClose={() => setReading(null)} />}
+      {dismissModal && (
+        <Sheet title="关闭语音提示" className="hint-dismiss-sheet" onClose={() => setDismissModal(false)}>
+          <div className="hint-dismiss">
+            <p>如果平时只在网页、手机或电视上听歌，不使用小爱语音点歌，可以关闭这条提示。之后随时仍可在「音箱」页开启语音接管。</p>
+            <label className="hint-dismiss-check">
+              <input type="checkbox" checked={dontAskAgain} onChange={(e) => setDontAskAgain(e.target.checked)} />
+              <span>不再提示</span>
+            </label>
+            <div className="hint-dismiss-acts">
+              <button type="button" className="btn btn-quiet" onClick={() => setDismissModal(false)}>取消</button>
+              <button type="button" className="btn btn-primary" onClick={confirmDismissHint}>关闭提示</button>
+            </div>
+          </div>
+        </Sheet>
+      )}
       {said}
       {far.toast}
     </div>
@@ -547,10 +578,18 @@ function RecordCard({ scene, devices, navigate, onClose, onPlayed }: { scene: Sc
   const play = async () => {
     setBusy(true);
     setError('');
+    const ferry = target !== HERE ? startFerry({ to: where, title: name, stage: `正在渡往 ${where}…` }) : null;
     try {
-      if (await playOn(target, what!)) onPlayed(where, target !== HERE);
+      if (await playOn(target, what!)) {
+        ferry?.done(`已送往 ${where}${tookNote()}`);
+        onPlayed(where, false);
+      } else {
+        ferry?.fail();
+      }
     } catch (e) {
-      setError((e as Error).message);
+      const msg = (e as Error).message;
+      ferry?.fail(msg);
+      setError(msg);
     } finally {
       setBusy(false);
     }

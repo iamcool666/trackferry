@@ -315,7 +315,11 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 <img src="docs/images/community.webp" alt="掌控喇叭的神：QQ 交流群 126231567，WX 支持码" width="100%">
 
-想聊用法、交流折腾心得，扫左边进 QQ 交流群（群号 126231567），手机上也可以直接点 [一键加群](https://qm.qq.com/q/BiVvUNeUiA)；觉得好用想请作者喝一杯，扫右边微信支持码，V50 随缘，音量随你。设置页“关于”里也有这两个码。
+<p align="center">
+  <a href="https://qm.qq.com/q/BiVvUNeUiA"><img src="https://img.shields.io/badge/QQ_%E4%BA%A4%E6%B5%81%E7%BE%A4-126231567_%E4%B8%80%E9%94%AE%E5%8A%A0%E7%BE%A4-8fd3d6?style=for-the-badge&logo=tencentqq&logoColor=8fd3d6&labelColor=142c38" alt="QQ 交流群 126231567 一键加群"></a>
+</p>
+
+想聊用法、交流折腾心得，扫左边进 QQ 交流群（群号 126231567），手机上也可以直接点上方徽章一键加群；觉得好用想请作者喝一杯，扫右边微信支持码，V50 随缘，音量随你。设置页“关于”里也有这两个码。
 
 <div align="center">
 

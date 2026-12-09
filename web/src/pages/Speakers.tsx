@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { api, ApiError, type Account, type Device, type ObserverStatus, type SyncInfo } from '../api';
 import { Notice } from '../components/Notice';
+import { Segments } from '../components/Segments';
 import { SpeakerRow } from '../components/Speaker';
+import { AlarmsPanel } from '../components/Alarms';
 import { useBackdrop } from '../stage/Stage';
 import { explainSync, timeAgo } from '../copy';
 
@@ -15,6 +17,9 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
   onRescan: () => void;
 }) {
   useBackdrop();
+  const [tab, setTab] = useState<'speakers' | 'alarms'>('speakers');
+  const [alarmCreateTick, setAlarmCreateTick] = useState(0);
+  const [alarmCount, setAlarmCount] = useState<number | null>(null);
   const [aiOpen, setAIOpen] = useState(false);
   const [aiSpeaker, setAISpeaker] = useState('');
   const [busy, setBusy] = useState(false);
@@ -56,12 +61,47 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
       <header className="page-head">
         <h1>音箱</h1>
         <div className="page-head-side">
-          {last && <small className="muted">{timeAgo(last.at)}同步</small>}
-          <button className="btn btn-small" onClick={sync} disabled={busy || !account.linked}>
-            {busy ? <><span className="spinner spinner-tiny" />正在同步…</> : '从小米同步'}
-          </button>
+          {tab === 'speakers' ? (
+            <>
+              {last && <small className="muted">{timeAgo(last.at)}同步</small>}
+              <button className="btn btn-small" onClick={sync} disabled={busy || !account.linked}>
+                {busy ? <><span className="spinner spinner-tiny" />正在同步…</> : '从小米同步'}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              disabled={present.length === 0}
+              onClick={() => setAlarmCreateTick((n) => n + 1)}
+            >
+              新建闹钟
+            </button>
+          )}
         </div>
       </header>
+
+      <div className="spk-tabs">
+        <Segments
+          label="切换视图"
+          value={tab}
+          items={[
+            { value: 'speakers', label: <>设备{present.length > 0 && <small className="num">{present.length}</small>}</> },
+            { value: 'alarms', label: <>音乐闹钟{alarmCount != null && alarmCount > 0 && <small className="num">{alarmCount}</small>}</> },
+          ]}
+          onChange={setTab}
+        />
+      </div>
+
+      {tab === 'alarms' ? (
+        <AlarmsPanel
+          devices={devices}
+          createTick={alarmCreateTick}
+          onCount={setAlarmCount}
+          onRescan={onRescan}
+        />
+      ) : (
+        <>
 
       {!account.linked && !account.relink_required && present.length > 0 && (
         <Notice tone="warn" title="还没有关联小米账号">
@@ -97,6 +137,8 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
       )}
       {gone.length > 0 && <><h2 className="sub">已不在账号中</h2><ul className="spk-list">{gone.map(row)}</ul></>}
       {account.linked && <p className="spk-foot muted">多久读一次音箱、没人说话时放慢、夜里睡眠时段，在<a href="#/account">设置 → 听歌识别</a>。常被小米限流时调长间隔。</p>}
+        </>
+      )}
 
     </section>
   );

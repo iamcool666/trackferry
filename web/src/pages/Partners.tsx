@@ -232,6 +232,10 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
         <button type="button" className="pt-back glass" onClick={back}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>设置
         </button>
+        <a className="pt-claim glass" href="https://tfapi.iuio.de/claim" target="_blank" rel="noreferrer">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+          凭单号修改我的名片
+        </a>
       </nav>
 
       <header className="pt-hero">
@@ -317,7 +321,23 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
             <ol className="pt-steps">
               <li><b>扫码赞赏</b><small>多少都是心意，V50 随缘。</small></li>
               <li><b>留一句话</b><small>想留在船上的名字和想说的话，写在赞赏留言里。</small></li>
-              <li><b>登船</b><small>记上之后，你会出现在这面墙上，还有一张自己的登船证。<br />想换头像、名字或补一句留言，<a href={qqGroup} target="_blank" rel="noreferrer">一键加 QQ 群</a>（群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span>）找作者就行。</small></li>
+              <li>
+                <b>登船</b>
+                <small>
+                  记上之后，你会出现在这面墙上，还有一张自己的登船证。<br />
+                  想换头像、名字或补一句留言，可直接 <a className="pt-claim-link" href="https://tfapi.iuio.de/claim" target="_blank" rel="noreferrer">凭收款单号自助修改一次</a>，或进 QQ 群（群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span>）找作者。
+                </small>
+                <a className="pt-qq-badge" href={qqGroup} target="_blank" rel="noreferrer" aria-label="一键加入 QQ 交流群">
+                  <span className="pt-qq-ico">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.395 15.035a39.548 39.548 0 0 0-.803-2.264l-1.079-2.695c.001-.032.014-.562.014-.836C19.526 4.632 17.351 0 12 0S4.474 4.632 4.474 9.241c0 .274.013.804.014.836l-1.08 2.695a38.97 38.97 0 0 0-.802 2.264c-1.021 3.283-.69 4.643-.438 4.673.54.065 2.103-2.472 2.103-2.472 0 1.469.756 3.387 2.394 4.771-.612.188-1.363.479-1.845.835-.434.32-.379.646-.301.778.343.578 5.883.369 7.482.189 1.6.18 7.14.389 7.483-.189.078-.132.132-.458-.3-.778-.483-.356-1.234-.646-1.846-.836 1.637-1.384 2.393-3.302 2.393-4.771 0 0 1.563 2.537 2.103 2.472.251-.03.581-1.39-.438-4.673z" /></svg>
+                    QQ 交流群
+                  </span>
+                  <span className="pt-qq-go">
+                    一键加群
+                    <svg className="pt-qq-arr" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+                  </span>
+                </a>
+              </li>
             </ol>
           </div>
         </div></div>

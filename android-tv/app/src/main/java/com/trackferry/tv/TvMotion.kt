@@ -31,6 +31,9 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -139,6 +142,44 @@ internal fun rememberBreath(playing: Boolean): MutableFloatState {
         }
     }
     return breath
+}
+
+/** 缓冲等待时的液态水光环 + 细水波脉冲，与网页端同源的深海暖金质感，尊重 Motion.calm。 */
+internal fun Modifier.liquidHalo(active: Boolean): Modifier = composed {
+    if (!active) return@composed this
+    val t = rememberClock(true)
+    val calm by Motion.calm.collectAsState()
+    drawWithContent {
+        drawContent()
+        val r = size.minDimension / 2f - 2.dp.toPx()
+        if (r <= 0f) return@drawWithContent
+        val stroke = 2.4.dp.toPx()
+        val angle = if (calm) 0f else (t.floatValue * 265f) % 360f
+        rotate(angle) {
+            drawCircle(
+                brush = Brush.sweepGradient(
+                    0.00f to Color.Transparent,
+                    0.42f to Color.Transparent,
+                    0.62f to FishLow.copy(alpha = .28f),
+                    0.80f to FishLow.copy(alpha = .82f),
+                    0.94f to Accent,
+                    0.99f to Color(0xFFFFF6DA),
+                    1.00f to Color.Transparent,
+                ),
+                radius = r,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
+        if (!calm) {
+            val pulse = (t.floatValue % 2.2f) / 2.2f
+            val eased = Settle.transform(pulse)
+            drawCircle(
+                color = FishLow.copy(alpha = .42f * (1f - eased)),
+                radius = r * (.96f + .44f * eased),
+                style = Stroke(width = 1.dp.toPx()),
+            )
+        }
+    }
 }
 
 /**

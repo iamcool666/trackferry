@@ -166,9 +166,9 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		if ctx.Err() != nil {
 			return false
 		}
-		err := e.sp.PlayURL(ctx, r.req.DeviceID, r.req.Hardware, n.URL)
+		err := e.playURL(ctx, r.req.DeviceID, r.req.Hardware, n.URL, r.req.AudioID)
 		for i := 0; !seek && err != nil && i < 3 && e.sleep(ctx, time.Duration(i+1)*400*time.Millisecond) == nil; i++ {
-			err = e.sp.PlayURL(ctx, r.req.DeviceID, r.req.Hardware, n.URL)
+			err = e.playURL(ctx, r.req.DeviceID, r.req.Hardware, n.URL, r.req.AudioID)
 		}
 		if err != nil && !seek {
 			r.step(StepResume, false, describe(err))
@@ -519,9 +519,13 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 
 // foreign reports that the speaker plays something that is certainly not ours.
 func (r *runner) foreign(p xiaomi.PlayStatus) bool {
-	return foreign(r.req.Hardware, p)
+	return foreignWith(r.req.Hardware, r.req.AudioID, p)
 }
 
 func foreign(hardware string, p xiaomi.PlayStatus) bool {
-	return p.Playing() && xiaomi.UsesMusicAPI(hardware) && p.AudioID != "" && p.AudioID != xiaomi.OurAudioID
+	return foreignWith(hardware, "", p)
+}
+
+func foreignWith(hardware, audioID string, p xiaomi.PlayStatus) bool {
+	return p.Playing() && xiaomi.UsesMusicAPI(hardware) && p.AudioID != "" && p.AudioID != xiaomi.EffectiveAudioID(audioID)
 }

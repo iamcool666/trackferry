@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -87,6 +88,21 @@ func TestLocalURL(t *testing.T) {
 	} {
 		if got, err := (Config{Listen: listen}).LocalURL(); err != nil || got != want {
 			t.Errorf("%s: %s %v", listen, got, err)
+		}
+	}
+}
+
+func TestHolidayURLNeedsYearPlaceholder(t *testing.T) {
+	for url, ok := range map[string]bool{
+		"":                                   true,
+		"https://example.com/hc/{year}.json": true,
+		"https://example.com/hc/2026.json":   false,
+		"ftp://example.com/{year}.json":      false,
+	} {
+		c := Config{DataDir: "/data", Listen: ":18561", HolidayURL: url}
+		err := c.Validate()
+		if got := err == nil || !strings.Contains(err.Error(), "HOLIDAY_URL"); got != ok {
+			t.Errorf("holiday_url %q: err = %v", url, err)
 		}
 	}
 }

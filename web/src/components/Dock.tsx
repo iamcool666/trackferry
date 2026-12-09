@@ -45,9 +45,9 @@ function NowBar({ devices, navigate, wide }: { devices: Device[]; navigate: Nav;
     else api.press(d.id, 'volume', { volume: v }).catch(() => {});
   };
   return (
-    <div className="nowbar glass dock-glass">
+    <div className={`nowbar glass dock-glass${d.waiting ? ' is-waiting' : ''}`}>
       <button type="button" className="nowbar-song" onClick={() => { if (shown !== d.id) pick(d.id); navigate({ page: 'home' }); }} aria-label={`正在放${d.title}，打开播放器`}>
-        <Cover cover={d.cover} title={d.title ?? ''} artist={d.artist} /><span><b>{d.title}</b><small>{d.waiting && d.id !== HERE ? `正在送到${d.name}` : d.name}</small></span>
+        <Cover cover={d.cover} title={d.title ?? ''} artist={d.artist} /><span><b>{d.title}</b><small>{d.waiting ? (d.id === HERE ? '正在取流…' : `正在渡往 ${d.name}…`) : d.name}</small></span>
       </button>
       <SwitchOutput key={d.id} source={d.id} devices={devices} className="nowbar-btn nowbar-switch" />
       <button type="button" className="nowbar-btn" disabled={busy} onClick={() => press(d.playing ? 'pause' : 'play')} aria-label={d.playing ? '暂停' : '播放'}>{d.waiting ? <span className="spinner spinner-tiny" /> : <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d={d.playing ? 'M7 5h3.6v14H7zM13.4 5H17v14h-3.6z' : 'M8 5.2v13.6L19 12z'} /></svg>}</button>

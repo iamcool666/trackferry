@@ -4,14 +4,14 @@
 .tv-settings header { justify-content: space-between; }
 .tv-settings h1 { font-size: 32px; }
 .tv-settings ul { list-style: none; padding: 0; margin: 0; }
-.tv-settings li { min-height: 66px; border-bottom: 1px solid rgb(255 255 255 / .1); }
+.tv-settings li { min-height: 66px; border-bottom: 1px solid rgb(var(--ink-rgb) / .1); }
 .tv-settings li > span { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .tv-settings li small { color: var(--ink2); }
-.tv-settings li small[data-online=true] { color: #a9dfd9; }
+.tv-settings li small[data-online=true] { color: var(--teal); }
 .device-pair-form { display: grid; gap: 12px; padding: 5px 14px 14px; }
 .device-pair-form p { margin: 0; color: var(--ink2); }
 .device-pair-form label { font-size: 13px; color: var(--ink2); }
-.device-pair-form input { min-width: 0; width: 100%; height: 56px; padding: 0 0 0 .35em; text-align: center; font: 600 28px/1 ui-monospace, monospace; letter-spacing: .35em; color: var(--ink); border: 1px solid rgb(255 255 255 / .19); border-radius: 14px; background: #101a20; }
+.device-pair-form input { min-width: 0; width: 100%; height: 56px; padding: 0 0 0 .35em; text-align: center; font: 600 28px/1 ui-monospace, monospace; letter-spacing: .35em; color: var(--ink); border: 1px solid rgb(var(--ink-rgb) / .19); border-radius: 14px; background: var(--well); }
 .device-pair-form .btn { width: 100%; min-height: 48px; }
 .topbar:has(.tv-arrival) { gap: 10px; }
 .topbar:has(.tv-arrival) .brand { flex: none; }

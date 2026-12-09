@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	crand "crypto/rand"
+	_ "embed"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -296,10 +297,21 @@ func (s *Server) register(it *item, ext string) (*Handle, error) {
 // ToneLength is the built-in tone's play length.
 const ToneLength = 20 * time.Second
 
+//go:embed tone.m4a
+var toneM4A []byte
+
 // Tone registers the built-in test tone: a gentle chime, ToneLength long, as WAV.
 func (s *Server) Tone() (*Handle, error) {
 	s.toneOnce.Do(func() { s.tone = chime() })
 	return s.register(&item{h: &Handle{Label: "提示音", Duration: ToneLength}, data: s.tone, ctype: "audio/wav", name: "trackferry-tone.wav"}, ".wav")
+}
+
+// ToneFor 根据机型返回合适的内置提示音：不支持 WAV 的带屏型号返回轻量化 AAC（.m4a），其余返回 WAV。
+func (s *Server) ToneFor(noWAV bool) (*Handle, error) {
+	if noWAV && len(toneM4A) > 0 {
+		return s.register(&item{h: &Handle{Label: "提示音", Duration: 10 * time.Second}, data: toneM4A, ctype: "audio/mp4", name: "trackferry-tone.m4a"}, ".m4a")
+	}
+	return s.Tone()
 }
 
 // Speech registers a short reply using the same range-capable transport as a test tone.

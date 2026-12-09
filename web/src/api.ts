@@ -135,9 +135,102 @@ export interface Device {
   can_mp3: boolean;
   /** A library server (飞牛音乐, Navidrome, Jellyfin, Emby) is linked: it converts its own songs, ffmpeg or not. */
   server_mp3: boolean;
+  /** 带屏音箱自定义静态默认封面 audio_id（空为默认）。 */
+  cover_audio_id?: string;
+  /** 该型号是否通过 player_play_music 推流（支持带屏默认封面）。 */
+  uses_music_api?: boolean;
   /** What this model's firmware does differently. */
   notes: { kind: string; text: string }[];
 }
+
+export interface LogEntry {
+  seq: number;
+  time: string;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  topic?: string;
+  message: string;
+  attrs?: Record<string, string>;
+}
+
+export interface ConfigImportOptions {
+  restore_credentials?: boolean;
+  subsonic_url_map?: Record<string, string>;
+}
+
+export interface ConfigImportReport {
+  dry_run: boolean;
+  applied_settings: number;
+  skipped_settings?: string[];
+  applied_devices: string[];
+  skipped_devices: string[];
+  applied_subsonic: string[];
+  pending_subsonic: string[];
+  imported_alarms: string[];
+  skipped_alarms: string[];
+  has_credentials?: boolean;
+  credential_items?: string[];
+  restored_creds?: string[];
+  restart_recommended?: boolean;
+  subsonic_urls?: { id: string; name: string; url: string }[];
+}
+
+export type AlarmRepeat = 'once' | 'weekdays' | 'cn_workday' | 'cn_restday' | 'cn_holiday';
+export type AlarmSourceKind = 'favorites' | 'list' | 'chart' | 'track' | 'online';
+export type AlarmEndMode = 'once' | 'repeat_count' | 'duration';
+
+export interface CalendarStatus {
+  years: number[];
+  checked_at?: string;
+  error?: string;
+}
+
+export interface AlarmPreviewItem {
+  date: string;
+  time: string;
+  weekday: string;
+  note?: string;
+}
+
+export interface AlarmActive {
+  alarm_id: number;
+  device_id: string;
+  status: 'ringing' | 'snoozed';
+  started_at: string;
+  snooze_until?: string;
+  round: number;
+  test?: boolean;
+  current_label?: string;
+}
+
+export interface Alarm {
+  id: number;
+  name: string;
+  enabled: boolean;
+  device_id: string;
+  device_name?: string;
+  hour: number;
+  minute: number;
+  repeat_kind: AlarmRepeat;
+  weekdays_mask: number;
+  source_kind: AlarmSourceKind;
+  source_ref: string;
+  source_label: string;
+  shuffle: boolean;
+  end_mode: AlarmEndMode;
+  end_value: number;
+  volume: number;
+  restore_volume: boolean;
+  conflict_mode: 'interrupt' | 'skip';
+  fallback_tone: boolean;
+  last_run_at?: string;
+  last_status?: string;
+  last_error?: string;
+  next?: AlarmPreviewItem[];
+  calendar_warning?: string;
+  active?: AlarmActive | null;
+}
+
+export type AlarmDraft = Omit<Alarm, 'id' | 'device_name' | 'last_run_at' | 'last_status' | 'last_error' | 'next' | 'calendar_warning' | 'active'>;
 
 export type SyncOutcome = 'ok' | 'empty' | 'relink_required' | 'error';
 
@@ -877,6 +970,29 @@ export const api = {
   onlineShelves: (kind: 'album' | 'artist', q: string, page = 1) => request<ShelfPage>('GET', `/api/library/online/${kind}s?q=${encodeURIComponent(q)}&page=${page}`),
   onlineArtistAlbums: (source: string, id: string, page = 1) => request<ShelfPage>('GET', `/api/library/online/artists/${encodeURIComponent(source)}/${encodeURIComponent(id)}/albums?page=${page}`),
   setMode: (id: string, mode: Mode) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { mode }),
+  setCoverAudioID: (id: string, cover_audio_id: string) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { cover_audio_id }),
+  logs: (params?: { level?: string; topic?: string; q?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.level) sp.set('level', params.level);
+    if (params?.topic) sp.set('topic', params.topic);
+    if (params?.q) sp.set('q', params.q);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    return request<{ entries: LogEntry[]; topics: string[] }>('GET', `/api/logs${sp.size ? `?${sp}` : ''}`);
+  },
+  importConfig: (backup: unknown, dryRun = false, options?: ConfigImportOptions) =>
+    request<ConfigImportReport>('POST', `/api/config/import${dryRun ? '?dry_run=1' : ''}`, options ? { backup, options } : backup),
+  alarms: () => request<{ alarms: Alarm[]; years: number[]; calendar?: CalendarStatus }>('GET', '/api/alarms'),
+  refreshCalendar: () => request<CalendarStatus>('POST', '/api/alarms/calendar/refresh'),
+  createAlarm: (a: AlarmDraft) => request<Alarm>('POST', '/api/alarms', a),
+  updateAlarm: (id: number, a: AlarmDraft) => request<Alarm>('PUT', `/api/alarms/${id}`, a),
+  deleteAlarm: (id: number) => request<{ ok: boolean }>('DELETE', `/api/alarms/${id}`),
+  previewAlarm: (p: { hour: number; minute: number; repeat_kind: AlarmRepeat; weekdays_mask: number }) =>
+    request<{ items: AlarmPreviewItem[]; warning?: string }>('POST', '/api/alarms/preview', p),
+  prepareAlarm: (p: { source_kind: AlarmSourceKind; source_ref: string }) =>
+    request<{ ok: boolean; state: string; detail: string }>('POST', '/api/alarms/prepare', p),
+  testAlarm: (id: number) => request<{ ok: boolean }>('POST', `/api/alarms/${id}/test`),
+  stopAlarm: (id: number) => request<{ stopped: boolean }>('POST', `/api/alarms/${id}/stop`),
+  snoozeAlarm: (id: number) => request<{ ok: boolean }>('POST', `/api/alarms/${id}/snooze`),
 };
 
 export function captchaURL(rev: number) {

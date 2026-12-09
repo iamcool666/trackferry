@@ -14,14 +14,44 @@ import (
 
 // New returns the logger for a format: "json" for machines, anything else for people.
 func New(w io.Writer, format string, debug bool) *slog.Logger {
+	return NewWithRing(w, format, debug, nil)
+}
+
+// NewWithRing 返回同时向环形结构化日志缓冲写入事件的 logger。
+func NewWithRing(w io.Writer, format string, debug bool, ring *Ring) *slog.Logger {
 	level := slog.LevelInfo
 	if debug {
 		level = slog.LevelDebug
 	}
 	if format == "json" {
-		return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level}))
+		base := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})
+		if ring == nil {
+			return slog.New(base)
+		}
+		return slog.New(&ringTeeHandler{base: base, ring: ring})
 	}
-	return slog.New(&handler{w: w, mu: &sync.Mutex{}, level: level})
+	return slog.New(&handler{w: w, mu: &sync.Mutex{}, level: level, ring: ring})
+}
+
+type ringTeeHandler struct {
+	base  slog.Handler
+	ring  *Ring
+	attrs []slog.Attr
+}
+
+func (h *ringTeeHandler) Enabled(ctx context.Context, l slog.Level) bool {
+	return h.base.Enabled(ctx, l)
+}
+func (h *ringTeeHandler) WithGroup(name string) slog.Handler {
+	return &ringTeeHandler{base: h.base.WithGroup(name), ring: h.ring, attrs: h.attrs}
+}
+func (h *ringTeeHandler) WithAttrs(a []slog.Attr) slog.Handler {
+	n := append(append([]slog.Attr{}, h.attrs...), a...)
+	return &ringTeeHandler{base: h.base.WithAttrs(a), ring: h.ring, attrs: n}
+}
+func (h *ringTeeHandler) Handle(ctx context.Context, r slog.Record) error {
+	h.ring.Add(r, h.attrs)
+	return h.base.Handle(ctx, r)
 }
 
 type handler struct {
@@ -29,6 +59,7 @@ type handler struct {
 	mu    *sync.Mutex
 	level slog.Level
 	attrs []slog.Attr
+	ring  *Ring
 }
 
 func (h *handler) Enabled(_ context.Context, l slog.Level) bool { return l >= h.level }
@@ -43,6 +74,9 @@ var levels = map[slog.Level]string{slog.LevelDebug: "调试", slog.LevelInfo: " 
 
 // Handle writes "11-24 09:08:12  注意  主题　内容  键=值".
 func (h *handler) Handle(_ context.Context, r slog.Record) error {
+	if h.ring != nil {
+		h.ring.Add(r, h.attrs)
+	}
 	var b strings.Builder
 	b.WriteString(r.Time.Format("01-02 15:04:05"))
 	b.WriteString("  ")

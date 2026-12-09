@@ -7,6 +7,7 @@ import { Cover } from './Cover';
 import { SourceIcon } from './SourceIcon';
 import { phaseText } from '../live';
 import { fishAtlas, Swimmer, type FishFrame } from './Fish';
+import { getThemeState, useTheme } from '../theme';
 import type { Layer, LayerName } from '../api';
 
 type P = [number, number];
@@ -14,7 +15,9 @@ type FixedNode = 'ear' | 'mind' | 'gate' | 'spk';
 type Node = FixedNode | SourceName;
 
 const BUILTINS: readonly SourceName[] = ['kuwo', 'kugou', 'migu', 'netease'];
-const GOLD = '244,201,93', PALE = '190,220,228', CORAL = '240,132,112', PEACH = '255,190,158';
+const DARK_PAL = { gold: '244,201,93', pale: '190,220,228', coral: '240,132,112', peach: '255,190,158', bed: 'rgba(190,220,228,.13)', dust: 'rgba(190,220,228,.3)', earOn: 'rgba(226,240,240,.82)', earOff: 'rgba(226,240,240,.3)', wake: '226,244,246' };
+const LIGHT_PAL = { gold: '60,124,134', pale: '42,118,128', coral: '200,68,46', peach: '168,97,58', bed: 'rgba(21,35,40,.21)', dust: 'rgba(21,35,40,.42)', earOn: 'rgba(21,35,40,.82)', earOff: 'rgba(21,35,40,.34)', wake: '60,124,134' };
+const riverPal = () => (getThemeState().resolved === 'light' ? LIGHT_PAL : DARK_PAL);
 
 /** A line, sampled once: x, y and the sideways step there. Dust: where, which lane, how fast. */
 interface Edge { pts: P[]; geo: Float32Array; dust: Float32Array; width: number }
@@ -108,6 +111,7 @@ export function River({ story, now, listening, activeSources }: { story: Story |
   const top = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<P>([0, 0]);
   const [, bumpNames] = useState(0);
+  const { resolved: themeTone } = useTheme();
   useEffect(() => {
     const onNamed = () => bumpNames((x) => x + 1);
     addEventListener(SERVERS_NAMED, onNamed);
@@ -197,10 +201,11 @@ export function River({ story, now, listening, activeSources }: { story: Story |
       const n = Math.max(2, Math.ceil((f1 - f0) * 48));
       for (let i = 0; i <= n; i++) { const q = along(p, f0 + (f1 - f0) * i / n); if (i) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]); }
     };
+    const pal = riverPal();
     const beds = document.createElement('canvas');
     beds.width = c.width; beds.height = c.height;
     const bg = beds.getContext('2d')!;
-    bg.scale(low, low); bg.lineCap = 'round'; bg.lineWidth = 1; bg.strokeStyle = 'rgba(190,220,228,.13)';
+    bg.scale(low, low); bg.lineCap = 'round'; bg.lineWidth = 1; bg.strokeStyle = pal.bed;
     for (const n of names) {
       const q = es[n].geo;
       bg.beginPath(); bg.moveTo(q[0], q[1]);
@@ -229,7 +234,7 @@ export function River({ story, now, listening, activeSources }: { story: Story |
           dot(e, x, e.dust[i + 1], sec, true); dot(e, Math.min(1, x + .014), e.dust[i + 1], sec, false);
         }
       }
-      g.lineWidth = 1; g.strokeStyle = 'rgba(190,220,228,.3)'; g.stroke();
+      g.lineWidth = 1; g.strokeStyle = pal.dust; g.stroke();
     };
     const current = (e: Edge, n: string, l: Lit, sec: number) => {
       const power = glow[n];
@@ -287,12 +292,12 @@ export function River({ story, now, listening, activeSources }: { story: Story |
         const made = s.kind === 'test' || s.kind === 'push';
         const heard = made ? 0 : part(t, s.start, s.seen);
         hearing = heard > 0 && heard < 1;
-        if (!made) { put('hear', smooth(heard), GOLD, .8, hearing ? 1 : .15); ring('heard', s.seen, t, mind, GOLD, 70); }
+        if (!made) { put('hear', smooth(heard), pal.gold, .8, hearing ? 1 : .15); ring('heard', s.seen, t, mind, pal.gold, 70); }
 
         const end = s.route && s.decided !== null && t >= s.decided ? (s.route.decision === 'native' ? 'xiaomi' : resolveLane(s.route.source)) : null;
         if (s.kind === 'push') {
           const pushTarget = resolveLane(s.route?.source);
-          put(inKey(pushTarget), smooth(part(t, s.start, s.start + 300)), GOLD, 1, .3);
+          put(inKey(pushTarget), smooth(part(t, s.start, s.start + 300)), pal.gold, 1, .3);
         }
         for (const visit of s.visits) {
           if (t < visit.from) continue;
@@ -301,22 +306,22 @@ export function River({ story, now, listening, activeSources }: { story: Story |
           const grow = smooth(part(t, visit.from, visit.from + Math.min(260, (visit.to ?? t + 260) - visit.from + 60)));
           const state = visit.layer?.state;
           const fine = state === 'hit' || state === 'miss' || state === 'skipped' || state === 'ambiguous' || !!visit.layer?.opinion;
-          const rgb = asking || end === vName ? GOLD : fine ? PALE : CORAL;
+          const rgb = asking || end === vName ? pal.gold : fine ? pal.pale : pal.coral;
           put(inKey(vName), grow, rgb, end === vName ? 1 : asking ? .6 : .24, asking ? 1 : end === vName ? .25 : 0);
-          ring(`asked ${vName}`, visit.to, t, xy(vName), state === 'hit' ? GOLD : rgb, 46);
+          ring(`asked ${vName}`, visit.to, t, xy(vName), state === 'hit' ? pal.gold : rgb, 46);
         }
         if (heard === 1 && !end) want = [mind[0] + Math.sin(sec * 1.1) * 26, mind[1] - 4 + Math.sin(sec * 2.2) * 5];
         if (end === 'xiaomi') {
           const f = part(t, s.decided!, s.decided! + 420), f2 = part(t, s.decided! + 320, s.decided! + 1000);
-          put(inKey('xiaomi'), smooth(f), PALE, .8, .3); put(outKey('xiaomi'), smooth(f2), PALE, .8, .3);
+          put(inKey('xiaomi'), smooth(f), pal.pale, .8, .3); put(outKey('xiaomi'), smooth(f2), pal.pale, .8, .3);
           want = along(es[inKey('xiaomi')].pts, smooth(f) * (upright ? .6 : .72));
-          ring('native', s.decided! + 900, t, spk, PALE, 80);
+          ring('native', s.decided! + 900, t, spk, pal.pale, 80);
         } else if (end) {
           const eIn = inKey(end), eOut = outKey(end);
           const f = part(t, s.decided!, s.decided! + 420);
           const goes = !s.route!.preview || !!s.run;
-          put(eOut, smooth(f) * (goes ? 1 : .5), GOLD, goes ? 1 : .3, goes ? .4 : 0);
-          ring('decided', s.decided, t, xy(end), GOLD, 90);
+          put(eOut, smooth(f) * (goes ? 1 : .5), pal.gold, goes ? 1 : .3, goes ? .4 : 0);
+          ring('decided', s.decided, t, xy(end), pal.gold, 90);
           const there = smooth(part(t, s.decided!, s.decided! + 380)), on = smooth(part(t, s.decided! + 420, s.decided! + 900));
           want = on > 0 && goes && es[eOut] ? along(es[eOut].pts, on * .8) : along(es[eIn].pts, there * .86);
           carry = on > 0 && goes;
@@ -330,9 +335,9 @@ export function River({ story, now, listening, activeSources }: { story: Story |
             const bad = s.failed && t > s.end - 900;
             const on = f === 1 && (over === null || t < over);
             sounding = on && (s.open ? s.player?.phase === 'playing' : t < s.end);
-            put('out', smooth(f), bad ? CORAL : GOLD, over !== null && t > over ? .3 : 1, sounding ? .55 : f < 1 ? 1 : .1);
-            ring('landed', got, t, spk, GOLD, 130);
-            ring('sure', when('confirmed'), t, spk, PEACH, 100);
+            put('out', smooth(f), bad ? pal.coral : pal.gold, over !== null && t > over ? .3 : 1, sounding ? .55 : f < 1 ? 1 : .1);
+            ring('landed', got, t, spk, pal.gold, 130);
+            ring('sure', when('confirmed'), t, spk, pal.peach, 100);
             carry = f < 1 && !bad;
             want = along(es.out.pts, smooth(f) * .92);
             if (f === 1) {
@@ -355,7 +360,7 @@ export function River({ story, now, listening, activeSources }: { story: Story |
       quiet(sec, lit);
       for (const n of names) if (lit[n]) current(es[n], n, lit[n]!, sec);
 
-      for (let i = 0; i < 2; i++) { const f = ((sec * .2 + i / 2) % 1); oval([mind[0], mind[1] + 22], 16 + f * 52, PALE, .3 * (1 - f)); }
+      for (let i = 0; i < 2; i++) { const f = ((sec * .2 + i / 2) % 1); oval([mind[0], mind[1] + 22], 16 + f * 52, pal.pale, .3 * (1 - f)); }
       rings = rings.filter((x) => wall - x.at < 2600);
       for (const x of rings) for (const d of [0, .16, .32]) {
         const f = (wall - x.at) / 2600 - d;
@@ -371,7 +376,7 @@ export function River({ story, now, listening, activeSources }: { story: Story |
         const x = ear[0] + (i - 12) * 3.9;
         g.moveTo(x, ear[1] - tallness / 2); g.lineTo(x, ear[1] + tallness / 2);
       }
-      g.lineWidth = 1.8; g.strokeStyle = hearing ? `rgba(${GOLD},1)` : ears ? 'rgba(226,240,240,.82)' : 'rgba(226,240,240,.3)'; g.stroke();
+      g.lineWidth = 1.8; g.strokeStyle = hearing ? `rgba(${pal.gold},1)` : ears ? pal.earOn : pal.earOff; g.stroke();
 
       if (sounding) {
         g.beginPath();
@@ -382,7 +387,7 @@ export function River({ story, now, listening, activeSources }: { story: Story |
           const r1 = r0 + 3 + v * (upright ? 12 : 20);
           g.moveTo(spk[0] + Math.cos(a) * r0, spk[1] + Math.sin(a) * r0); g.lineTo(spk[0] + Math.cos(a) * r1, spk[1] + Math.sin(a) * r1);
         }
-        g.lineWidth = 2; g.strokeStyle = `rgba(${GOLD},.85)`; g.stroke();
+        g.lineWidth = 2; g.strokeStyle = `rgba(${pal.gold},.85)`; g.stroke();
       }
 
       const room = fishSize * .55;
@@ -403,7 +408,7 @@ export function River({ story, now, listening, activeSources }: { story: Story |
       wake = wake.filter((x) => wall - x.at < 1600);
       for (const x of wake) {
         const f = (wall - x.at) / 1600;
-        k.beginPath(); k.arc(x.p[0], x.p[1] - f * 16, x.r * (1 + f), 0, 7); k.lineWidth = 1; k.strokeStyle = `rgba(226,244,246,${.7 * (1 - f)})`; k.stroke();
+        k.beginPath(); k.arc(x.p[0], x.p[1] - f * 16, x.r * (1 + f), 0, 7); k.lineWidth = 1; k.strokeStyle = `rgba(${pal.wake},${.7 * (1 - f)})`; k.stroke();
       }
       if (carry && s?.route) {
         const pic = playingPicture(s.route, 600);
@@ -436,7 +441,7 @@ export function River({ story, now, listening, activeSources }: { story: Story |
     see.observe(box.current!);
     raf = requestAnimationFrame(draw);
     return () => { cancelAnimationFrame(raf); see.disconnect(); };
-  }, [size, upright, lanesKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [size, upright, lanesKey, themeTone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const t = now();
   const s = story;

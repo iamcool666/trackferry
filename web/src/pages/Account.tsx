@@ -8,6 +8,7 @@ import { ListsSettings } from '../components/ListsSettings';
 import { LibraryServerCard } from '../components/LibraryServer';
 import { HomeAssistant } from '../components/HomeAssistant';
 import { HooksCard } from '../components/Hooks';
+import { BackupCard, LogsCard } from '../components/OpsCards';
 import { LockIcon, openSetting, Setting, SettingGroup, type Light } from '../components/Setting';
 import { SourceIcon } from '../components/SourceIcon';
 import { useInstall } from '../pwa';
@@ -40,7 +41,7 @@ const groups = [
   ['播放', [['quality', '音质']]],
   ['小爱音箱', [['xiaomi', '小米账号'], ['address', '取歌地址'], ['listen', '听歌识别'], ['playing', '连续播放']]],
   ['找歌', [['sources', '在线音源'], ['servers', 'Subsonic 服务器'], ['acquire', '转存'], ['comments', '歌曲热评']]],
-  ['设备与安全', [['storage', '缓存与空间'], ['me', '这台设备'], ['home', 'Home Assistant'], ['hooks', '事件推送'], ['password', '管理密码']]],
+  ['设备与安全', [['storage', '缓存与空间'], ['me', '这台设备'], ['home', 'Home Assistant'], ['hooks', '事件推送'], ['logs', '运行日志'], ['backup', '备份与恢复'], ['password', '管理密码']]],
   ['', [['about', '关于']]],
 ] as const;
 const parts = groups.flatMap(([, ps]) => [...ps] as (readonly [string, string])[]) as unknown as readonly (typeof groups[number][1][number])[];
@@ -210,6 +211,8 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
       <ThisDevice />
       <HomeAssistant onLight={homeLight} />
       <HooksCard onLight={hooksLight} />
+      <LogsCard />
+      <BackupCard onChanged={onChanged} />
       <PasswordCard onLogout={onLogout} />
       </SettingGroup>
 
@@ -318,7 +321,20 @@ function Crew() {
       <div className="crew-codes">
         <figure className="crew-code crew-qq">
           <img src={qrQQ} alt="QQ 交流群二维码" width={333} height={333} loading="lazy" />
-          <figcaption><b>QQ 交流群</b><small>群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span></small><a className="crew-join" href={qqGroup} target="_blank" rel="noreferrer">一键加群<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg></a></figcaption>
+          <figcaption>
+            <b>QQ 交流群</b>
+            <small>群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span></small>
+            <a className="crew-join" href={qqGroup} target="_blank" rel="noreferrer" aria-label="一键加入 QQ 交流群">
+              <span className="crew-join-ico">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.395 15.035a39.548 39.548 0 0 0-.803-2.264l-1.079-2.695c.001-.032.014-.562.014-.836C19.526 4.632 17.351 0 12 0S4.474 4.632 4.474 9.241c0 .274.013.804.014.836l-1.08 2.695a38.97 38.97 0 0 0-.802 2.264c-1.021 3.283-.69 4.643-.438 4.673.54.065 2.103-2.472 2.103-2.472 0 1.469.756 3.387 2.394 4.771-.612.188-1.363.479-1.845.835-.434.32-.379.646-.301.778.343.578 5.883.369 7.482.189 1.6.18 7.14.389 7.483-.189.078-.132.132-.458-.3-.778-.483-.356-1.234-.646-1.846-.836 1.637-1.384 2.393-3.302 2.393-4.771 0 0 1.563 2.537 2.103 2.472.251-.03.581-1.39-.438-4.673z" /></svg>
+                QQ 群
+              </span>
+              <span className="crew-join-go">
+                一键加群
+                <svg className="crew-join-arr" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+              </span>
+            </a>
+          </figcaption>
         </figure>
         <figure className="crew-code crew-wx">
           <img src={qrWX} alt="微信赞赏二维码" width={333} height={333} loading="lazy" />
