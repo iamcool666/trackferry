@@ -443,9 +443,13 @@ func TestDispatcherOnlyActsOnEnabledTakeoverSpeakers(t *testing.T) {
 		t.Fatal("nothing to play should leave it to Xiao AI and stop guarding")
 	}
 	c = add("f", false, "control")
+	c.IntentControl = "stop"
 	d.OnCommand(ctx, c, "LX06", store.ModeTakeover)
 	if stageOf(c.ID) != store.StageSkipped || fs.released != 2 {
 		t.Fatal("control should release the guard")
+	}
+	if len(fs.pressed) != 1 || fs.pressed[0] != ControlStop {
+		t.Fatalf("stop was not sent with a live context: %#v", fs.pressed)
 	}
 
 	// A newer command cancels the routing of an older one.
@@ -511,6 +515,7 @@ func (f *fakeDecider) Decide(ctx context.Context, _ intent.Intent, _ string) *ro
 type fakeStarter struct {
 	started  []Request
 	released int
+	pressed  []string
 }
 
 func (f *fakeStarter) Start(_ context.Context, r Request) (store.TakeoverRun, error) {
@@ -518,6 +523,13 @@ func (f *fakeStarter) Start(_ context.Context, r Request) (store.TakeoverRun, er
 	return store.TakeoverRun{}, nil
 }
 func (f *fakeStarter) Release(string)          { f.released++ }
+func (f *fakeStarter) Press(ctx context.Context, _ string, action string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.pressed = append(f.pressed, action)
+	return nil
+}
 func (f *fakeStarter) Hear(string, Heard)      {}
 func (f *fakeStarter) Quiet(string) func(bool) { return func(bool) {} }
 
