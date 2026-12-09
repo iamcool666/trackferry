@@ -484,8 +484,18 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 			case "resume":
 				err = press(ControlPlay)
 			case "stop":
+				// Halt cancels the current command generation. Do it before the
+				// player request, but detach that request from the canceled context
+				// so the stop operation itself can reach the speaker.
 				d.Halt(c.DeviceID)
-				err = press(ControlStop)
+				p, ok := d.Engine.(interface{ Press(context.Context, string, string) error })
+				if !ok {
+					err = errors.New("当前执行器不支持直接控制音箱")
+				} else {
+					stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+					err = p.Press(stopCtx, c.DeviceID, ControlStop)
+					cancel()
+				}
 			case "next":
 				err = d.Skip(ctx, c.DeviceID, 1)
 			case "previous":
