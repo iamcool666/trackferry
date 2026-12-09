@@ -471,14 +471,21 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		rt.Because("听成", "%s", routing.Heard(c.Query, in))
 		if take {
 			var err error
+			press := func(action string) error {
+				p, ok := d.Engine.(interface{ Press(context.Context, string, string) error })
+				if !ok {
+					return errors.New("当前执行器不支持直接控制音箱")
+				}
+				return p.Press(ctx, c.DeviceID, action)
+			}
 			switch in.Control {
 			case "pause":
-				err = d.Engine.Press(ctx, c.DeviceID, ControlPause)
+				err = press(ControlPause)
 			case "resume":
-				err = d.Engine.Press(ctx, c.DeviceID, ControlPlay)
+				err = press(ControlPlay)
 			case "stop":
 				d.Halt(c.DeviceID)
-				err = d.Engine.Press(ctx, c.DeviceID, ControlStop)
+				err = press(ControlStop)
 			case "next":
 				err = d.Skip(ctx, c.DeviceID, 1)
 			case "previous":
