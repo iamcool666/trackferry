@@ -31,5 +31,5 @@ func TestCleanVoiceCommandsKeepsOnlyKnownActionsAndDeduplicates(t *testing.T) {
 	})
 	if len(got) != 8 { t.Fatalf("got %d groups", len(got)) }
 	if len(got[0].Words) != 2 { t.Fatalf("pause words: %#v", got[0].Words) }
-	if len(got[1].Words) != 1 || got[1].Enabled { t.Fatalf("resume: %#v", got[1]) }
+	if len(got[1].Words) != 0 || got[1].Enabled { t.Fatalf("resume duplicate phrase should be removed: %#v", got[1]) }
 }
