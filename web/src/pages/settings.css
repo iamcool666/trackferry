@@ -70,3 +70,26 @@
 .roots details { flex-basis: 100%; font-size: 14px; color: var(--ink3); } .roots details ul { margin: 6px 0 0; padding-left: 18px; } .roots details li { overflow-wrap: anywhere; }
 .howto pre { margin: 10px 0; padding: 10px 14px; border-radius: 6px; background: rgb(246 243 236 / .07); overflow-x: auto; }
 .device-now { margin: 0 0 14px; color: var(--ink2); } .device-now b { color: var(--ink); font-weight: 560; }
+
+
+/* Voice command editor on the speaker page. */
+.voice-commands { margin-top: 30px; padding: 22px 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.voice-commands-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.voice-commands-head h2 { font-size: 19px; font-weight: 520; }
+.voice-commands-head p, .voice-commands-note { margin-top: 5px; color: var(--ink3); font-size: 13px; }
+.voice-commands-list { display: grid; }
+.voice-command-group { padding: 15px 0; border-top: 1px solid var(--line); }
+.voice-command-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 11px; }
+.voice-command-title h3 { font-size: 15px; font-weight: 520; }
+.voice-command-switch { display: inline-flex; align-items: center; gap: 7px; color: var(--ink2); font-size: 13px; cursor: pointer; }
+.voice-command-switch input { accent-color: var(--stone); width: 16px; height: 16px; }
+.voice-command-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-command-tag { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--well); color: var(--ink); font: inherit; font-size: 13px; }
+.voice-command-tag span { color: var(--ink3); font-size: 16px; line-height: 1; }
+.voice-command-tag:hover { border-color: var(--bad); }
+.voice-command-add { min-height: 32px; padding: 4px 11px; border: 1px dashed var(--line); border-radius: 999px; background: transparent; color: var(--stone); font: inherit; font-size: 13px; }
+.voice-command-add:hover { border-color: var(--stone); }
+.voice-command-add-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.voice-command-add-form input { width: 132px; min-height: 34px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--well); color: var(--ink); font: inherit; font-size: 13px; }
+.voice-commands-note { margin-top: 12px; }
+@media (max-width: 600px) { .voice-commands { padding: 18px 16px; } .voice-command-title { align-items: flex-start; } .voice-command-add-form { width: 100%; } .voice-command-add-form input { flex: 1; min-width: 100px; } }
