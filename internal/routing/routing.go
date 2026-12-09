@@ -631,22 +631,32 @@ func (r *Router) near(rt *Route, in intent.Intent, query string) bool {
  // misheard tells what the library has a character off what was said: 0 nothing, 1 a single
  // song by the singer that was named, 2 something less certain.
 func (r *Router) misheard(in intent.Intent, query string) int {
+	uncertain := false
 	for i, rd := range Readings(in) {
 		res := r.Library.Near(rd.Title, rd.Artist, query)
 		if len(res.Matches) == 0 {
 			continue
 		}
 		if i > 0 || in.Artist == "" || res.Ambiguous {
-			return 2
+			uncertain = true
+			continue
 		}
 		title := names.Norm(res.Matches[0].Title)
+		singleSinger := true
 		for _, m := range res.Matches {
 			// Copies of one song in other formats are still the one song.
 			if names.Norm(m.Title) != title || !names.ArtistMatch(m.Artist, in.Artist) {
-				return 2
+				singleSinger = false
+				break
 			}
 		}
-		return 1
+		if singleSinger {
+			return 1
+		}
+		uncertain = true
+	}
+	if uncertain {
+		return 2
 	}
 	return 0
 }
