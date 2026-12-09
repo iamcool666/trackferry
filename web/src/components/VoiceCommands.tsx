@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, type VoiceCommandGroup } from '../api';
+import { Setting } from './Setting';
 
 export function VoiceCommands() {
   const [groups, setGroups] = useState<VoiceCommandGroup[]>([]);
@@ -57,16 +58,13 @@ export function VoiceCommands() {
     setEditing(null);
   };
 
-  if (loading) return <section className="voice-commands"><p className="muted">正在读取语音口令…</p></section>;
+  const enabled = groups.filter((g) => g.enabled).length;
+  const icon = <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21m-4 0h8"/></svg>;
 
   return (
-    <section className="voice-commands">
-      <header className="voice-commands-head">
-        <div>
-          <h2>自定义语音口令</h2>
-          <p>默认口令直接展示，可按动作添加自己的说法。</p>
-        </div>
-      </header>
+    <Setting id="voice-commands" icon={icon} title="自定义语音口令" says="默认口令直接展示，可按动作添加自己的说法" light={error ? 'bad' : enabled ? 'ok' : 'off'} state={loading ? '读取中' : `${enabled} 项启用`}>
+      <div className="voice-commands">
+      {loading && <p className="muted">正在读取语音口令…</p>}
       {error && <p className="voice-commands-note" role="alert">{error}</p>}
       <div className="voice-commands-list">
         {groups.map((group) => (
@@ -98,6 +96,7 @@ export function VoiceCommands() {
         ))}
       </div>
       <p className="voice-commands-note">{saving ? '正在保存…' : '点击口令标签即可删除；每个动作可单独启用或停用。'}</p>
-    </section>
+      </div>
+    </Setting>
   );
 }
