@@ -282,3 +282,25 @@ func TestMemberSongsAreNotKept(t *testing.T) {
 		t.Fatal(err, "kept")
 	}
 }
+
+
+func TestKeepStoresLossless(t *testing.T) {
+	ctx, dir, log := context.Background(), t.TempDir(), slog.New(slog.DiscardHandler)
+	c, err := Open(dir, "", 1, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.free = func(string) (int64, error) { return 1 << 40, nil }
+	flac := append([]byte("fLaC"), bytes.Repeat([]byte{9}, 400<<10-4)...)
+	if err := c.Keep(ctx, song("flac-1"), "ask-flac", from(flac, int64(len(flac)))); err != nil {
+		t.Fatal(err)
+	}
+	e := c.songs[keyOf(online.Save(song("flac-1")))]
+	if e == nil || !strings.HasSuffix(e.File, ".flac") {
+		t.Fatalf("lossless cache entry = %+v", e)
+	}
+	reopened, err := Open(dir, "", 1, log)
+	if err != nil || reopened.Find("ask-flac") == nil {
+		t.Fatalf("lossless cache did not survive restart: %v", err)
+	}
+}
