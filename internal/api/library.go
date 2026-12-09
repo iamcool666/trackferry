@@ -46,6 +46,10 @@ func (s *Server) libraryScan(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]bool{"started": s.Library.Rescan()})
 }
 
+func (s *Server) libraryForgetEmpty(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusAccepted, map[string]bool{"started": s.Library.ForgetEmpty()})
+}
+
 func (s *Server) librarySearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if len([]rune(q)) > 100 {
