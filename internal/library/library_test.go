@@ -210,7 +210,7 @@ func TestFindToleratesAMisheardCharacter(t *testing.T) {
 		t.Fatalf("as typed: %d", len(ms))
 	}
 	ms := l.Find("杨澜一", 50)
-	if len(ms) != 2 || ms[0].Artist != "洋澜一" {
+	if len(ms) != 2 || ms[0].Artist != "洋澜一" || !ms[0].Near || !ms[1].Near {
 		t.Fatalf("near singer: %+v", ms)
 	}
 	if ms := l.Find("乌兰巴托之夜", 50); len(ms) != 1 || ms[0].Title != "乌兰巴托的夜" {
