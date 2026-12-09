@@ -158,7 +158,8 @@ func credited(t store.TrackRow, singers map[string]bool) (artist, title string, 
 // Match is one file that fits a request. Lower Score is better.
 type Match struct {
 	store.TrackRow
-	Score int `json:"score"`
+	Score int  `json:"score"`
+	Near  bool `json:"near,omitempty"` // found by one misheard character
 }
 
 // Result of looking a song up.
