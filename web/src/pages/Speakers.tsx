@@ -5,6 +5,7 @@ import { SpeakerRow } from '../components/Speaker';
 import { useBackdrop } from '../stage/Stage';
 import { explainSync, timeAgo } from '../copy';
 import { VoiceCommands } from '../components/VoiceCommands';
+import './settings.css';
 
 export function Speakers({ account, devices, onDevices, onRescan }: {
   account: Account;
