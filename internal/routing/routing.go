@@ -645,7 +645,7 @@ func (r *Router) misheard(in intent.Intent, query string) int {
 		singleSinger := true
 		for _, m := range res.Matches {
 			// Copies of one song in other formats are still the one song.
-			if names.Norm(m.Title) != title || !names.ArtistMatch(m.Artist, in.Artist) {
+			if names.Norm(m.Title) != title || !names.CreditNear(m.Artist, in.Artist) {
 				singleSinger = false
 				break
 			}
