@@ -95,6 +95,8 @@ func TestLouderReadingIsTheVolume(t *testing.T) {
 	sp.mu.Lock()
 	sp.volume = 60
 	sp.mu.Unlock()
+	// Prime performs the status read before muting starts, as the periodic refresh does.
+	e.Prime(context.Background(), "d1")
 	if m := e.mute(context.Background(), "d1"); m.volume != 60 {
 		t.Fatalf("%+v", m)
 	}
