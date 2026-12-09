@@ -72,6 +72,17 @@
 .device-now { margin: 0 0 14px; color: var(--ink2); } .device-now b { color: var(--ink); font-weight: 560; }
 
 
+/* Voice commands render on the speaker page, outside .settings.
+   Match the native settings card surface exactly on mobile. */
+@media (max-width: 860px) {
+  #set-voice-commands {
+    scroll-margin-top: 80px;
+    border-radius: 26px;
+    background: rgb(14 22 26 / .5);
+    box-shadow: inset 0 0 0 .5px rgb(255 255 255 / .12), inset 0 1px 0 rgb(255 255 255 / .08);
+    overflow: clip;
+  }
+}
 /* Voice commands use the same compact rows and settings surfaces as online sources. */
 .voice-commands { width: 100%; min-width: 0; }
 .voice-commands-list { display: grid; }
