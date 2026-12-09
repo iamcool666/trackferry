@@ -72,24 +72,33 @@
 .device-now { margin: 0 0 14px; color: var(--ink2); } .device-now b { color: var(--ink); font-weight: 560; }
 
 
-/* Voice command editor on the speaker page. */
-.voice-commands { margin-top: 30px; padding: 22px 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.voice-commands-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-.voice-commands-head h2 { font-size: 19px; font-weight: 520; }
-.voice-commands-head p, .voice-commands-note { margin-top: 5px; color: var(--ink3); font-size: 13px; }
+/* Voice commands use the same compact rows and settings surfaces as online sources. */
+.voice-commands { width: 100%; min-width: 0; }
 .voice-commands-list { display: grid; }
-.voice-command-group { padding: 15px 0; border-top: 1px solid var(--line); }
-.voice-command-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 11px; }
+.voice-command-group { display: grid; gap: 10px; padding: 16px 0; border-top: 1px solid var(--line); }
+.voice-command-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .voice-command-title h3 { font-size: 15px; font-weight: 520; }
 .voice-command-switch { display: inline-flex; align-items: center; gap: 7px; color: var(--ink2); font-size: 13px; cursor: pointer; }
-.voice-command-switch input { accent-color: var(--stone); width: 16px; height: 16px; }
+.voice-command-switch input { appearance: none; position: relative; width: 48px; height: 28px; margin: 0; border-radius: 999px; background: rgb(246 243 236 / .18); transition: background .2s; cursor: pointer; }
+.voice-command-switch input::after { content: ''; position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; border-radius: 50%; background: var(--ink); transition: transform .2s; }
+.voice-command-switch input:checked { background: var(--stone); }
+.voice-command-switch input:checked::after { transform: translateX(20px); background: #fff; }
+.voice-command-switch input:disabled { opacity: .55; cursor: wait; }
 .voice-command-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.voice-command-tag { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--well); color: var(--ink); font: inherit; font-size: 13px; }
-.voice-command-tag span { color: var(--ink3); font-size: 16px; line-height: 1; }
+.voice-command-tag { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 8px; background: rgb(246 243 236 / .07); color: var(--ink); font: inherit; font-size: 14px; }
+.voice-command-tag span { color: var(--ink3); font-size: 17px; line-height: 1; }
 .voice-command-tag:hover { border-color: var(--bad); }
-.voice-command-add { min-height: 32px; padding: 4px 11px; border: 1px dashed var(--line); border-radius: 999px; background: transparent; color: var(--stone); font: inherit; font-size: 13px; }
-.voice-command-add:hover { border-color: var(--stone); }
-.voice-command-add-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.voice-command-add-form input { width: 132px; min-height: 34px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--well); color: var(--ink); font: inherit; font-size: 13px; }
-.voice-commands-note { margin-top: 12px; }
-@media (max-width: 600px) { .voice-commands { padding: 18px 16px; } .voice-command-title { align-items: flex-start; } .voice-command-add-form { width: 100%; } .voice-command-add-form input { flex: 1; min-width: 100px; } }
+.voice-command-add { min-height: 34px; padding: 5px 12px; border: 1px dashed var(--line); border-radius: 8px; background: transparent; color: var(--stone); font: inherit; font-size: 14px; }
+.voice-command-add:hover { border-color: var(--stone); background: rgb(246 243 236 / .04); }
+.voice-command-add-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.voice-command-add-form input { width: 150px; min-height: 38px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--well); color: var(--ink); font: inherit; font-size: 14px; }
+.voice-commands-note { margin-top: 12px; color: var(--ink3); font-size: 13px; }
+@media (max-width: 860px) {
+  .voice-command-group { gap: 12px; padding: 16px 0; }
+  .voice-command-title h3 { font-size: 15px; }
+  .voice-command-tags { gap: 8px; }
+  .voice-command-tag, .voice-command-add { min-height: 36px; border-radius: 10px; font-size: 14px; }
+  .voice-command-add-form { width: 100%; }
+  .voice-command-add-form input { flex: 1; min-width: 100px; min-height: 46px; border-radius: 14px; font-size: 15px; }
+  .voice-command-add-form .btn { min-height: 44px; }
+}
