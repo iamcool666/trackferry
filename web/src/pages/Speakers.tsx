@@ -4,6 +4,7 @@ import { Notice } from '../components/Notice';
 import { SpeakerRow } from '../components/Speaker';
 import { useBackdrop } from '../stage/Stage';
 import { explainSync, timeAgo } from '../copy';
+import { VoiceCommands } from '../components/VoiceCommands';
 
 export function Speakers({ account, devices, onDevices, onRescan }: {
   account: Account;
@@ -89,6 +90,7 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
       )}
       {gone.length > 0 && <><h2 className="sub">已不在账号中</h2><ul className="spk-list">{gone.map(row)}</ul></>}
 
+      <VoiceCommands />
     </section>
   );
 }
