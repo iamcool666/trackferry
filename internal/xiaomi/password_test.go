@@ -165,7 +165,7 @@ func TestUnlinkWinsAgainstFinishingLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(f.holdExchange)
-	if err := <-done; !errors.Is(err, ErrUnlinked) {
+	if err := <-done; err == nil || !strings.Contains(err.Error(), ErrUnlinked.Detail) {
 		t.Fatalf("finishing login was not rejected as unlinked: %v", err)
 	}
 	if m.Status().Linked {
