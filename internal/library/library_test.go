@@ -285,3 +285,88 @@ func TestForgetEmptyDropsAtOnce(t *testing.T) {
 		t.Fatalf("explicit forget failed: %v %+v", err, l.Status())
 	}
 }
+
+
+func TestTitleThatCarriesTheSinger(t *testing.T) {
+	x := newIndex([]store.TrackRow{
+		{ID: 1, Title: "周杰伦 - 晴天", Artist: "周杰伦", Tagged: true, Format: "mp3"},
+		{ID: 2, Title: "后来 - 刘若英", Artist: "刘若英", Tagged: true, Format: "mp3"},
+		{ID: 3, Title: "晴天 - Live", Artist: "孙燕姿", Tagged: true, Format: "mp3"},
+		{ID: 4, Title: "赵本山 - 慌啥子嘛", Tagged: true, Format: "mp3"},
+		{ID: 5, Title: "稻香 - Live", Tagged: true, Format: "mp3"},
+		{ID: 6, Title: "卖拐 - 赵本山", Tagged: true, Format: "mp3"},
+		{ID: 7, Title: "不差钱", Artist: "赵本山", Tagged: true, Format: "mp3"},
+		{ID: 8, Title: "小品 - 无名氏", Tagged: true, Format: "mp3"},
+		{ID: 9, Path: "七里香 - 周杰伦.mp3", Title: "周杰伦", Artist: "七里香", Format: "mp3"},
+	})
+	l := &Library{idx: x}
+	for i, want := range map[int]string{0: "晴天/周杰伦", 3: "慌啥子嘛/赵本山", 5: "卖拐/赵本山", 7: "小品 - 无名氏/", 8: "七里香/周杰伦"} {
+		if got := x.rows[i].Title + "/" + x.rows[i].Artist; got != want {
+			t.Errorf("row %d shows as %s", i+1, got)
+		}
+	}
+	if x.stored[0].Title != "周杰伦 - 晴天" || x.stored[8].Artist != "七里香" || len(x.stored) != 5 {
+		t.Errorf("original rows were not retained: %+v", x.stored)
+	}
+	for name, want := range map[string]string{"赵本山": "467", "无名氏": "8", "小品": "8", "周杰伦": "19"} {
+		got := ""
+		for _, id := range l.ArtistIDs(name) {
+			got += strconv.FormatInt(id, 10)
+		}
+		if got != want {
+			t.Errorf("songs of %s: %s, want %s", name, got, want)
+		}
+	}
+	if got := x.song("周杰伦", "七里香", "播放七里香的周杰伦"); len(got.Matches) != 0 {
+		t.Errorf("a correctly ordered file was reversed: %+v", got.Matches)
+	}
+	for _, c := range []struct {
+		title, artist string
+		id            int64
+	}{
+		{"慌啥子嘛", "赵本山", 4}, {"慌啥子嘛", "", 4}, {"卖拐", "赵本山", 6}, {"卖拐", "", 6},
+		{"小品", "无名氏", 8}, {"无名氏", "小品", 8},
+	} {
+		got := x.song(c.title, c.artist, "播放"+c.artist+c.title)
+		if len(got.Matches) != 1 || got.Matches[0].ID != c.id || got.Matches[0].Title != c.title {
+			t.Fatalf("%s by %q: %+v", c.title, c.artist, got.Matches)
+		}
+	}
+	if got := x.song("赵本山", "", "播放赵本山"); len(got.Matches) != 0 {
+		t.Fatalf("a singer name is not a song title: %+v", got.Matches)
+	}
+	if got := x.song("稻香", "", "播放稻香"); len(got.Matches) != 1 || got.Matches[0].Title != "稻香 - Live" {
+		t.Fatalf("version title: %+v", got.Matches)
+	}
+	if got := x.song("晴天", "周杰伦", "播放周杰伦的晴天"); len(got.Matches) != 1 || got.Matches[0].ID != 1 {
+		t.Fatalf("晴天: %+v", got.Matches)
+	}
+	if got := x.song("后来", "", "播放后来"); len(got.Matches) != 1 || got.Matches[0].ID != 2 {
+		t.Fatalf("后来: %+v", got.Matches)
+	}
+	if got := x.song("Live", "", "播放Live"); len(got.Matches) != 0 {
+		t.Fatalf("a version label is not a song: %+v", got.Matches)
+	}
+}
+
+func TestAlbumInFileOrder(t *testing.T) {
+	x := newIndex([]store.TrackRow{
+		{ID: 1, Path: "a/100 晚.mp3", Title: "晚", Album: "A", AlbumID: "1"},
+		{ID: 2, Path: "a/000 早.mp3", Title: "早", Album: "A", AlbumID: "1"},
+		{ID: 3, Path: "a/10 午.mp3", Title: "午", Album: "A", AlbumID: "1"},
+		{ID: 4, Path: "a/2 晨.mp3", Title: "晨", Album: "A", AlbumID: "1"},
+		{ID: 5, Path: "fn:x", GUID: "x", Title: "Track 10", Album: "B", AlbumID: "2"},
+		{ID: 6, Path: "fn:y", GUID: "y", Title: "Track 9", Album: "B", AlbumID: "2"},
+	})
+	l := &Library{idx: x}
+	for id, want := range map[string]string{"1": "早晨午晚", "2": "Track 9Track 10"} {
+		_, rows := l.AlbumTracks(id)
+		got := ""
+		for _, row := range rows {
+			got += row.Title
+		}
+		if got != want {
+			t.Errorf("album %s: %s, want %s", id, got, want)
+		}
+	}
+}
