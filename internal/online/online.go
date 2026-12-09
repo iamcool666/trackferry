@@ -875,7 +875,7 @@ func (s *Service) plays(ctx context.Context, client *http.Client, u string) (for
 		return "", 0, 0, 0, false, httpError(resp.StatusCode)
 	}
 	head, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if !audioHead(head) {
+	if !AudioHead(head) {
 		return "", 0, 0, 0, false, nil
 	}
 	if n := audio.ID3Size(head); n > 0 && int(n) < len(head) {
@@ -1046,11 +1046,11 @@ func looksAudio(resp *http.Response) (head []byte, ok bool) {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(head), resp.Body), resp.Body}
-	return head, audioHead(head)
+	return head, AudioHead(head)
 }
 
 // audioHead reports a recognised audio container from its first bytes.
-func audioHead(b []byte) bool {
+func AudioHead(b []byte) bool {
 	if len(b) >= 4 {
 		switch string(b[:4]) {
 		case "fLaC", "OggS", "RIFF", "FORM":
