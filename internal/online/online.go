@@ -429,6 +429,23 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 			tell(outs[r.i])
 		}
 	}
+	if found != nil {
+		// Voice-found songs need the same stable key and retained candidate as page searches:
+		// lyrics and later queue turns resolve the song by this key.
+		found.Candidate.Key = found.Candidate.Source + ":" + found.Candidate.ID
+		s.offMu.Lock()
+		if s.offered == nil {
+			s.offered = map[string]Candidate{}
+		}
+		if _, ok := s.offered[found.Candidate.Key]; !ok {
+			s.order = append(s.order, found.Candidate.Key)
+		}
+		s.offered[found.Candidate.Key] = found.Candidate
+		s.offMu.Unlock()
+		if s.Remember != nil {
+			go s.Remember(map[string]Saved{found.Candidate.Key: savedOf(found.Candidate)})
+		}
+	}
 	return found, outs
 }
 
