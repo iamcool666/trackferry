@@ -279,7 +279,12 @@ func (l *Library) Find(q string, limit int) []Match {
 			out = append(out, Match{TrackRow: t, Score: score})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Score < out[j].Score })
+	if len(out) == 0 {
+		// If nothing matches as typed, allow one likely misheard character in a title or singer.
+		out = x.nearTerms(strings.Join(terms, ""))
+	} else {
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Score < out[j].Score })
+	}
 	return out[:min(limit, len(out))]
 }
 
