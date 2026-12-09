@@ -236,6 +236,7 @@ func (s *Server) Handler() http.Handler {
 		authed("GET /api/library", s.libraryStatus)
 		authed("GET /api/library/search", s.librarySearch)
 		authed("POST /api/library/scan", s.libraryScan)
+		authed("POST /api/library/forget-empty", s.libraryForgetEmpty)
 		authed("PUT /api/library/every", s.libraryEvery)
 		authed("PUT /api/library/tracks/{id}/lyrics", s.lyricsOffset)
 		if s.Stream != nil {
