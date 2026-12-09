@@ -2,6 +2,7 @@ package xiaomi
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,5 +109,69 @@ func TestMaskAccount(t *testing.T) {
 		if got := maskAccount(in); got != want {
 			t.Errorf("maskAccount(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+
+func TestUnlinkCancelsPasswordLogin(t *testing.T) {
+	f := newFake(t)
+	f.pwFlow = "captcha"
+	path := filepath.Join(t.TempDir(), "xiaomi.json")
+	m, _ := newManager(t, f, path)
+	ctx := context.Background()
+	if _, err := m.StartPassword(ctx, "me@example.com", "secret-pw"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Unlink(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.Password(); ok {
+		t.Fatal("password login survived unlink")
+	}
+	if _, err := m.SubmitCaptcha(ctx, "ABCD"); err == nil {
+		t.Fatal("captcha after unlink must not link the account")
+	}
+	if m.Status().Linked {
+		t.Fatal("linked after unlink")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("credentials file exists after unlink: %v", err)
+	}
+}
+
+func TestUnlinkWinsAgainstFinishingLogin(t *testing.T) {
+	f := newFake(t)
+	f.pwFlow = "captcha"
+	path := filepath.Join(t.TempDir(), "xiaomi.json")
+	m, _ := newManager(t, f, path)
+	ctx := context.Background()
+	f.holdExchange = make(chan struct{})
+	if _, err := m.StartPassword(ctx, "me@example.com", "secret-pw"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.SubmitCaptcha(ctx, "ABCD")
+		done <- err
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for f.exchangeHits.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if f.exchangeHits.Load() == 0 {
+		t.Fatal("login never reached token exchange")
+	}
+	if err := m.Unlink(); err != nil {
+		t.Fatal(err)
+	}
+	close(f.holdExchange)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), ErrUnlinked.Detail) {
+		t.Fatalf("finishing login was not rejected as unlinked: %v", err)
+	}
+	if m.Status().Linked {
+		t.Fatal("linked after unlink")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("credentials file was restored: %v", err)
 	}
 }

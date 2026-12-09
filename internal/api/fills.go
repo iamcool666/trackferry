@@ -36,7 +36,8 @@ func (s *Server) netCover(w http.ResponseWriter, r *http.Request, id string) {
 }
 
 // A miss is asked for again after this; lyrics found are kept.
-const onlineLyricsAgain = 3 * 24 * time.Hour
+// A transient miss is retried soon: online lyric providers can fail one request and recover.
+const onlineLyricsAgain = 10 * time.Minute
 
 // onlineLyrics gets an online song's lyrics: ?key=. Kept once found, misses for a while.
 func (s *Server) onlineLyrics(w http.ResponseWriter, r *http.Request) {

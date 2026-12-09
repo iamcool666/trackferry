@@ -576,7 +576,8 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		stage(store.StageSkipped, "superseded while preparing")
 		return
 	}
-	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, Trace: tr, Answer: utf8.RuneCountInString(c.Answer)}
+	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, Trace: tr, Answer: utf8.RuneCountInString(c.Answer),
+		Song: &store.Song{TrackID: rt.TrackID, Title: rt.Title, Artist: rt.Artist, Album: rt.Album, Cover: rt.Cover, DurationMS: rt.DurationMS, List: rt.List, Online: onlineKey(rt)}}
 	ids, onlineSongs := rt.Queue(), rt.OnlineQueue()
 	if (len(ids) > 0 || len(onlineSongs) > 0) && d.Next != nil {
 		q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: slices.Clone(ids), order: slices.Clone(rt.Order())}

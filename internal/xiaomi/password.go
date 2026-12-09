@@ -61,9 +61,10 @@ func (c *Client) newPasswordAttempt(user, password string) (*passwordAttempt, er
 		c: c, jar: jar, deviceID: NewDeviceID(), user: user,
 		hash: strings.ToUpper(hex.EncodeToString(sum[:])),
 	}
+	loginClient := c.loginClient()
 	a.hc = &http.Client{
-		Timeout:       c.http.Timeout,
-		Transport:     c.http.Transport,
+		Timeout:       loginClient.Timeout,
+		Transport:     loginClient.Transport,
 		Jar:           jar,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

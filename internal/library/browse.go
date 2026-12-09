@@ -3,11 +3,15 @@ package library
 import (
 	"context"
 	"errors"
+	"maps"
 	"math/rand/v2"
+	"path"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"trackferry/internal/names"
 	"trackferry/internal/store"
@@ -51,9 +55,16 @@ func (x *index) group() {
 		if a.Cover == "" {
 			a.Cover = t.Cover
 		}
-		if a.Artist != t.Artist && len(names.Artists(t.Artist)) < len(names.Artists(a.Artist)) {
-			a.Artist = t.Artist // the shortest credit is the album's main artist
+		// The shortest credit is the album's main artist, but an empty credit is not a shorter one.
+		if a.Artist != t.Artist && len(names.Artists(t.Artist)) > 0 && len(names.Artists(t.Artist)) < len(names.Artists(a.Artist)) {
+			a.Artist = t.Artist
 		}
+	}
+	for k := range x.albums {
+		rows := x.albums[k].rows
+		sort.SliceStable(rows, func(i, j int) bool {
+			return natural(trackKey(x.rows[rows[i]]), trackKey(x.rows[rows[j]]))
+		})
 	}
 	sort.SliceStable(x.albums, func(i, j int) bool { return x.albums[i].AddedMS > x.albums[j].AddedMS })
 	for _, ids := range x.byArtist {
@@ -209,6 +220,11 @@ func (l *Library) SetFavorite(ctx context.Context, id int64, on bool) (store.Tra
 	if i, ok := x.byID[id]; ok {
 		x.rows = slices.Clone(x.rows)
 		x.rows[i].Favorite = on
+		if original, read := x.stored[i]; read {
+			x.stored = maps.Clone(x.stored)
+			original.Favorite = on
+			x.stored[i] = original
+		}
 		l.idx = &x
 	}
 	l.mu.Unlock()
@@ -337,7 +353,7 @@ func close1(a, b string) bool {
 func (l *Library) ArtistTracks(name string, limit int) []store.TrackRow {
 	x := l.index()
 	out := []store.TrackRow{}
-	for _, i := range x.byArtist[names.Norm(strings.TrimSpace(name))] {
+	for _, i := range x.artist(name) {
 		out = append(out, x.rows[i])
 	}
 	score := func(t store.TrackRow) int {
@@ -387,7 +403,7 @@ func (l *Library) RandomFavoriteIDs(n int) []int64 {
 func (l *Library) ArtistIDs(name string) []int64 {
 	x := l.index()
 	out := []int64{}
-	for _, i := range x.ordinary(x.byArtist[names.Norm(strings.TrimSpace(name))]) {
+	for _, i := range x.ordinary(x.artist(name)) {
 		out = append(out, x.rows[i].ID)
 	}
 	return out
@@ -431,3 +447,48 @@ func (l *Library) Coverless() [][]store.TrackRow {
 	}
 	return out
 }
+
+// trackKey orders an album by its numbered file name; server-library songs use their title.
+func trackKey(t store.TrackRow) string {
+	if t.GUID != "" || strings.HasPrefix(t.Path, "fn:") {
+		return t.Title
+	}
+	return path.Base(t.Path)
+}
+
+// natural compares digit runs numerically, so "2" sorts before "10".
+func natural(a, b string) bool {
+	for a != "" && b != "" {
+		da, db := digits(a), digits(b)
+		if da > 0 && db > 0 {
+			na, nb := strings.TrimLeft(a[:da], "0"), strings.TrimLeft(b[:db], "0")
+			if len(na) != len(nb) {
+				return len(na) < len(nb)
+			}
+			if na != nb {
+				return na < nb
+			}
+			if da != db {
+				return da > db
+			}
+			a, b = a[da:], b[db:]
+			continue
+		}
+		ra, sa := utf8.DecodeRuneInString(a)
+		rb, sb := utf8.DecodeRuneInString(b)
+		if la, lb := unicode.ToLower(ra), unicode.ToLower(rb); la != lb {
+			return la < lb
+		}
+		a, b = a[sa:], b[sb:]
+	}
+	return len(a) < len(b)
+}
+
+func digits(s string) int {
+	n := 0
+	for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+		n++
+	}
+	return n
+}
+

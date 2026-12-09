@@ -152,6 +152,44 @@ type item struct {
 	here       bool // heard in a browser, not on a speaker
 }
 
+	mu      sync.Mutex // protects the completed in-memory copy and its single filler
+	filling bool
+}
+
+// whole is the complete in-memory copy, if the first pull has finished draining it.
+func (it *item) whole() []byte {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	return it.data
+}
+
+func (it *item) keepWhole(b []byte) bool {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.data != nil {
+		return false
+	}
+	it.data = b
+	it.filling = false
+	return true
+}
+
+func (it *item) claimFill() bool {
+	it.mu.Lock()
+	defer it.mu.Unlock()
+	if it.data != nil || it.filling {
+		return false
+	}
+	it.filling = true
+	return true
+}
+
+func (it *item) releaseFill() {
+	it.mu.Lock()
+	it.filling = false
+	it.mu.Unlock()
+}
+
 // Server registers and serves streams.
 type Server struct {
 	base     string // public base URL the speakers can reach, e.g. http://10.0.0.2:18561
@@ -487,8 +525,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 		s.middle(w, r, it)
 		return
 	}
-	if it.data != nil {
-		http.ServeContent(w, r, it.name, time.Time{}, bytes.NewReader(it.data))
+	if data := it.whole(); data != nil {
+		http.ServeContent(w, r, it.name, time.Time{}, bytes.NewReader(data))
 		return
 	}
 	if it.open != nil {
@@ -509,13 +547,27 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 	http.ServeContent(w, r, it.name, fi.ModTime(), f)
 }
 
+// wholeCap bounds the per-stream memory copy kept for subsequent speaker range probes.
+const wholeCap = 64 << 20
+
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	resp, err := openAgain(ctx, it.open, r.Header.Get("Range"))
+	draining := fromStart(r.Header.Get("Range")) && it.claimFill()
+	life, lcancel := context.WithCancel(r.Context())
+	if draining {
+		// The speaker often closes its first sniffing request early. Keep the source alive
+		// long enough to finish the one whole read for the range requests that follow.
+		life, lcancel = context.WithCancel(context.Background())
+	}
+	defer lcancel()
+	read, readCancel := context.WithCancel(life)
+	defer readCancel()
+	resp, err := openAgain(read, it.open, r.Header.Get("Range"))
 	if err != nil {
+		if draining {
+			it.releaseFill()
+		}
 		if s.Log != nil && r.Context().Err() == nil {
-			s.Log.Warn("音频　来源中断", "音频", it.h.Label) // the error may carry the address
+			s.Log.Warn("音频　来源中断", "音频", it.h.Label)
 		}
 		http.Error(w, "source unavailable", http.StatusBadGateway)
 		return
@@ -527,19 +579,44 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	if r.Method != http.MethodHead {
-		body := io.Reader(resp.Body)
-		if st := s.steady(r.Context(), it, resp, cancel); st != nil {
-			defer st.Close()
-			body = st
+	if r.Method == http.MethodHead {
+		if draining {
+			it.releaseFill()
 		}
-		n, err := io.Copy(w, body)
-		if s.Log != nil && !it.here {
-			s.Log.Info("音频　传完", "音频", it.h.Label, "字节", n, "完整", err == nil)
+		return
+	}
+	body := io.Reader(resp.Body)
+	var st *steady
+	var buf *bytes.Buffer
+	if st = s.steady(life, it, resp, readCancel); st != nil {
+		defer st.Close()
+		body = st
+		if draining && st.off == 0 && st.end == st.total && st.total > 0 && st.total <= wholeCap {
+			buf = bytes.NewBuffer(make([]byte, 0, st.total))
+			body = io.TeeReader(body, buf)
+		} else if draining {
+			it.releaseFill()
 		}
+	} else if draining {
+		it.releaseFill()
+	}
+	n, copyErr := io.Copy(w, body)
+	if s.Log != nil && !it.here {
+		s.Log.Info("音频　传完", "音频", it.h.Label, "字节", n, "完整", copyErr == nil)
+	}
+	if buf != nil && st.body != nil {
+		// Drain what the speaker did not read. Later range probes are served from memory,
+		// without opening the LX/source URL again.
+		_, _ = io.Copy(io.Discard, body)
+		if int64(buf.Len()) != st.total {
+			it.releaseFill()
+		} else {
+			it.keepWhole(buf.Bytes())
+		}
+	} else if buf != nil {
+		it.releaseFill()
 	}
 }
-
 // steady wraps a response so it survives its source breaking off; nil when the response does
 // not say which bytes it holds.
 func (s *Server) steady(ctx context.Context, it *item, resp *http.Response, cancel context.CancelFunc) *steady {

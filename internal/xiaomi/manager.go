@@ -97,6 +97,7 @@ type Manager struct {
 	lastSync *SyncInfo
 	qr       *qrLogin
 	pw       *pwLogin
+	gen      int        // bumped by Unlink so a login still finishing cannot restore the account
 	pwMu     sync.Mutex // serialises password login steps
 	syncMu   sync.Mutex // serialises syncs and token renewals
 	tried    time.Time  // last renewal that failed; with syncMu
@@ -104,6 +105,9 @@ type Manager struct {
 	miot     *Session  // a Mi Home token; with syncMu
 	renewed  time.Time // last renewal that worked; with syncMu
 }
+
+// ErrUnlinked means the account was unlinked while a login was still finishing.
+var ErrUnlinked = &Error{Kind: KindExpired, Detail: "the account was unlinked meanwhile"}
 
 // NewManager loads credentials from path (data/private/xiaomi.json) if present.
 func NewManager(client *Client, path string, sink DeviceSink, log *slog.Logger) (*Manager, error) {
@@ -180,11 +184,14 @@ func (m *Manager) save(s *Session) error {
 // Unlink forgets the account. Speakers stay in the database with their settings.
 func (m *Manager) Unlink() error {
 	m.CancelQR()
+	m.CancelPassword()
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
+	// Serialize credential removal with link's save: whichever gets mu first wins.
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.gen++
 	m.sess, m.relink, m.lastSync, m.miot = nil, false, nil, nil
-	m.mu.Unlock()
 	if err := os.Remove(m.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -344,18 +351,25 @@ func (m *Manager) finishLogin(login *qrLogin, res PollResult) {
 
 // link turns a fresh passToken into a stored, linked account and runs the first sync.
 func (m *Manager) link(ctx context.Context, s Session) (SyncInfo, error) {
+	m.mu.Lock()
+	gen := m.gen
+	m.mu.Unlock()
 	s.LinkedAt = time.Now()
 	s, err := m.client.Exchange(ctx, s)
 	if err == nil {
-		err = m.save(&s)
+		// The generation check and credential write are atomic with respect to Unlink.
+		m.mu.Lock()
+		if m.gen != gen {
+			err = ErrUnlinked
+		} else if err = m.save(&s); err == nil {
+			m.sess, m.relink = &s, false
+		}
+		m.mu.Unlock()
 	}
 	if err != nil {
 		m.log.Warn("小米　关联失败", "类型", KindOf(err), "原因", err)
 		return SyncInfo{}, err
 	}
-	m.mu.Lock()
-	m.sess, m.relink = &s, false
-	m.mu.Unlock()
 	m.syncMu.Lock()
 	m.triedErr = nil
 	m.syncMu.Unlock()

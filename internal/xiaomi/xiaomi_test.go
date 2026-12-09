@@ -35,6 +35,7 @@ type fake struct {
 	plainEmpty   bool         // plain device_list returns [] and only master=1 has devices
 	listCalls    sync.Map
 	exchangeHits atomic.Int32
+	holdExchange chan struct{} // holds token exchange to test Unlink races
 	pwFlow       string // password flow: "direct", "captcha" or "verify"
 	pwSubmits    atomic.Int32
 	ubusMu       sync.Mutex
@@ -63,6 +64,13 @@ func newFake(t *testing.T) *fake {
 				return
 			}
 			f.exchangeHits.Add(1)
+			if f.holdExchange != nil {
+				select {
+				case <-f.holdExchange:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			fmt.Fprintf(w, `&&&START&&&{"code":0,"userId":12345678,"ssecurity":"SEC","nonce":%s,"location":"%s/sts?d=1"}`, nonce, f.srv.URL)
 		}
 	})
@@ -454,5 +462,30 @@ func TestConversationsParsesRecordsAndRenewsToken(t *testing.T) {
 	}
 	if f.exchangeHits.Load() != before+1 {
 		t.Fatal("token was not renewed")
+	}
+}
+
+
+func TestLoginUsesSeparateLongTimeoutClient(t *testing.T) {
+	c := NewClient(Endpoints{})
+	if c.http == nil || c.login == nil {
+		t.Fatal("both Xiaomi clients must be initialized")
+	}
+	if c.http == c.login || c.http.Transport == c.login.Transport {
+		t.Fatal("login must not share the speaker polling client or transport")
+	}
+	if c.http.Timeout != 40*time.Second || c.login.Timeout != 60*time.Second {
+		t.Fatalf("unexpected client timeouts: polling=%v login=%v", c.http.Timeout, c.login.Timeout)
+	}
+	if c.loginClient() != c.login {
+		t.Fatal("loginClient did not return the dedicated login client")
+	}
+}
+
+func TestLoginClientFallsBackForTestClients(t *testing.T) {
+	hc := &http.Client{Timeout: 3 * time.Second}
+	c := &Client{http: hc}
+	if c.loginClient() != hc {
+		t.Fatal("a client constructed without login transport must use its regular client")
 	}
 }

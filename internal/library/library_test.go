@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -173,5 +174,199 @@ func TestScanAndLookup(t *testing.T) {
 	}
 	if os.Getuid() != 0 && (s.Last.Roots[1].Error == "" || s.Tracks != 4) {
 		t.Fatalf("unreadable root: %+v tracks %d", s.Last.Roots[1], s.Tracks)
+	}
+}
+
+
+// A track of the album with no credit at all does not wipe the album's main artist away.
+func TestAlbumKeepsItsArtistOverAnEmptyCredit(t *testing.T) {
+	x := newIndex([]store.TrackRow{
+		{ID: 1, Title: "晴天", Artist: "周杰伦", Album: "叶惠美", AlbumID: "7", Format: "flac"},
+		{ID: 2, Title: "轨迹", Artist: "", Album: "叶惠美", AlbumID: "7", Format: "flac"},
+	})
+	for _, a := range x.albums {
+		if a.Name != "叶惠美" {
+			continue
+		}
+		if a.Artist != "周杰伦" || a.Tracks != 2 {
+			t.Fatalf("album artist wiped by the empty credit: %+v", a)
+		}
+		return
+	}
+	t.Fatal("no album")
+}
+
+
+func TestFindToleratesAMisheardCharacter(t *testing.T) {
+	l, _ := newLib(t, map[string][]byte{
+		"A/a.flac": flac("乌兰巴托的夜", "洋澜一", 240),
+		"A/b.flac": flac("哭砂", "洋澜一", 250),
+		"A/c.flac": flac("晴天", "周杰伦", 269),
+	})
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ms := l.Find("洋澜一", 50); len(ms) != 2 {
+		t.Fatalf("as typed: %d", len(ms))
+	}
+	ms := l.Find("杨澜一", 50)
+	if len(ms) != 2 || ms[0].Artist != "洋澜一" || !ms[0].Near || !ms[1].Near {
+		t.Fatalf("near singer: %+v", ms)
+	}
+	if ms := l.Find("乌兰巴托之夜", 50); len(ms) != 1 || ms[0].Title != "乌兰巴托的夜" {
+		t.Fatalf("near title: %+v", ms)
+	}
+	if ms := l.Find("张三李四", 50); len(ms) != 0 {
+		t.Fatalf("nothing near: %+v", ms)
+	}
+}
+
+
+func TestEmptiedFolderKeepsTracksUntilItStaysEmpty(t *testing.T) {
+	ctx := context.Background()
+	l, dir := newLib(t, map[string][]byte{"A/晴天.flac": flac("晴天", "周杰伦", 269)})
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatal(err, l.Size())
+	}
+	os.RemoveAll(filepath.Join(dir, "A"))
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := l.Status()
+	if s.Tracks != 1 || s.EmptySince == 0 {
+		t.Fatalf("empty read dropped tracks too early: %+v", s)
+	}
+	first := s.EmptySince
+	if err := l.Scan(ctx); err != nil || l.Status().EmptySince != first {
+		t.Fatalf("empty mark changed: %v %+v", err, l.Status())
+	}
+	os.MkdirAll(filepath.Join(dir, "A"), 0o755)
+	if err := os.WriteFile(filepath.Join(dir, "A/晴天.flac"), flac("晴天", "周杰伦", 269), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 || l.Status().EmptySince != 0 {
+		t.Fatalf("refilled folder: %v %+v", err, l.Status())
+	}
+	os.RemoveAll(filepath.Join(dir, "A"))
+	old := time.Now().Add(-EmptyGrace - time.Minute).UnixMilli()
+	if err := l.st.SetSetting(ctx, settingEmptySince, strconv.FormatInt(old, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := l.Status(); s.Tracks != 0 || s.EmptySince != 0 || s.Last.Removed != 1 {
+		t.Fatalf("expired empty grace did not remove tracks: %+v %+v", s, s.Last)
+	}
+	if got := l.Find("晴天", 5); len(got) != 0 {
+		t.Fatalf("stale track still searchable: %+v", got)
+	}
+}
+
+func TestForgetEmptyDropsAtOnce(t *testing.T) {
+	ctx := context.Background()
+	l, dir := newLib(t, map[string][]byte{"晴天.flac": flac("晴天", "周杰伦", 269)})
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatal(err, l.Size())
+	}
+	if err := os.Remove(filepath.Join(dir, "晴天.flac")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+		t.Fatalf("tracks dropped before explicit request: %v", err)
+	}
+	l.mu.Lock()
+	l.forget = true
+	l.mu.Unlock()
+	if err := l.Scan(ctx); err != nil || l.Size() != 0 || l.Status().EmptySince != 0 {
+		t.Fatalf("explicit forget failed: %v %+v", err, l.Status())
+	}
+}
+
+
+func TestTitleThatCarriesTheSinger(t *testing.T) {
+	x := newIndex([]store.TrackRow{
+		{ID: 1, Title: "周杰伦 - 晴天", Artist: "周杰伦", Tagged: true, Format: "mp3"},
+		{ID: 2, Title: "后来 - 刘若英", Artist: "刘若英", Tagged: true, Format: "mp3"},
+		{ID: 3, Title: "晴天 - Live", Artist: "孙燕姿", Tagged: true, Format: "mp3"},
+		{ID: 4, Title: "赵本山 - 慌啥子嘛", Tagged: true, Format: "mp3"},
+		{ID: 5, Title: "稻香 - Live", Tagged: true, Format: "mp3"},
+		{ID: 6, Title: "卖拐 - 赵本山", Tagged: true, Format: "mp3"},
+		{ID: 7, Title: "不差钱", Artist: "赵本山", Tagged: true, Format: "mp3"},
+		{ID: 8, Title: "小品 - 无名氏", Tagged: true, Format: "mp3"},
+		{ID: 9, Path: "七里香 - 周杰伦.mp3", Title: "周杰伦", Artist: "七里香", Format: "mp3"},
+	})
+	l := &Library{idx: x}
+	for i, want := range map[int]string{0: "晴天/周杰伦", 3: "慌啥子嘛/赵本山", 5: "卖拐/赵本山", 7: "小品 - 无名氏/", 8: "七里香/周杰伦"} {
+		if got := x.rows[i].Title + "/" + x.rows[i].Artist; got != want {
+			t.Errorf("row %d shows as %s", i+1, got)
+		}
+	}
+	if x.stored[0].Title != "周杰伦 - 晴天" || x.stored[8].Artist != "七里香" || len(x.stored) != 5 {
+		t.Errorf("original rows were not retained: %+v", x.stored)
+	}
+	for name, want := range map[string]string{"赵本山": "467", "无名氏": "8", "小品": "8", "周杰伦": "19"} {
+		got := ""
+		for _, id := range l.ArtistIDs(name) {
+			got += strconv.FormatInt(id, 10)
+		}
+		if got != want {
+			t.Errorf("songs of %s: %s, want %s", name, got, want)
+		}
+	}
+	if got := x.song("周杰伦", "七里香", "播放七里香的周杰伦"); len(got.Matches) != 0 {
+		t.Errorf("a correctly ordered file was reversed: %+v", got.Matches)
+	}
+	for _, c := range []struct {
+		title, artist string
+		id            int64
+	}{
+		{"慌啥子嘛", "赵本山", 4}, {"慌啥子嘛", "", 4}, {"卖拐", "赵本山", 6}, {"卖拐", "", 6},
+		{"小品", "无名氏", 8}, {"无名氏", "小品", 8},
+	} {
+		got := x.song(c.title, c.artist, "播放"+c.artist+c.title)
+		if len(got.Matches) != 1 || got.Matches[0].ID != c.id || got.Matches[0].Title != c.title {
+			t.Fatalf("%s by %q: %+v", c.title, c.artist, got.Matches)
+		}
+	}
+	if got := x.song("赵本山", "", "播放赵本山"); len(got.Matches) != 0 {
+		t.Fatalf("a singer name is not a song title: %+v", got.Matches)
+	}
+	if got := x.song("稻香", "", "播放稻香"); len(got.Matches) != 1 || got.Matches[0].Title != "稻香 - Live" {
+		t.Fatalf("version title: %+v", got.Matches)
+	}
+	if got := x.song("晴天", "周杰伦", "播放周杰伦的晴天"); len(got.Matches) != 1 || got.Matches[0].ID != 1 {
+		t.Fatalf("晴天: %+v", got.Matches)
+	}
+	if got := x.song("后来", "", "播放后来"); len(got.Matches) != 1 || got.Matches[0].ID != 2 {
+		t.Fatalf("后来: %+v", got.Matches)
+	}
+	if got := x.song("Live", "", "播放Live"); len(got.Matches) != 0 {
+		t.Fatalf("a version label is not a song: %+v", got.Matches)
+	}
+}
+
+func TestAlbumInFileOrder(t *testing.T) {
+	x := newIndex([]store.TrackRow{
+		{ID: 1, Path: "a/100 晚.mp3", Title: "晚", Album: "A", AlbumID: "1"},
+		{ID: 2, Path: "a/000 早.mp3", Title: "早", Album: "A", AlbumID: "1"},
+		{ID: 3, Path: "a/10 午.mp3", Title: "午", Album: "A", AlbumID: "1"},
+		{ID: 4, Path: "a/2 晨.mp3", Title: "晨", Album: "A", AlbumID: "1"},
+		{ID: 5, Path: "fn:x", GUID: "x", Title: "Track 10", Album: "B", AlbumID: "2"},
+		{ID: 6, Path: "fn:y", GUID: "y", Title: "Track 9", Album: "B", AlbumID: "2"},
+	})
+	l := &Library{idx: x}
+	for id, want := range map[string]string{"1": "早晨午晚", "2": "Track 9Track 10"} {
+		_, rows := l.AlbumTracks(id)
+		got := ""
+		for _, row := range rows {
+			got += row.Title
+		}
+		if got != want {
+			t.Errorf("album %s: %s, want %s", id, got, want)
+		}
 	}
 }

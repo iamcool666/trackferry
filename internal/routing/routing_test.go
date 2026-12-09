@@ -300,3 +300,43 @@ func TestArtistSearchRunsLXAlongsideFullLocalLibrary(t *testing.T) {
 		t.Fatalf("local queue should still be playable: decision=%s queue=%d", rt.Decision, len(rt.Queue()))
 	}
 }
+
+
+type countingSource struct{ calls int }
+
+func (s *countingSource) Name() string { return "counting" }
+func (s *countingSource) Search(context.Context, string) ([]online.Candidate, error) {
+	s.calls++
+	return nil, nil
+}
+func (s *countingSource) Resolve(context.Context, online.Candidate) (string, error) {
+	return "", nil
+}
+
+func TestSingleNearSongByNamedSingerSkipsOnlineSearch(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "周杰伦 - 晴天.mp3"), []byte("no tags in this little file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	log := slog.New(slog.DiscardHandler)
+	lib := library.New(dir, st, log)
+	if err := lib.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	src := &countingSource{}
+	r := &Router{Library: lib, Online: online.New(log, &http.Client{}, src), Log: log}
+	q := "播放周结伦的晴天"
+	rt := r.Decide(ctx, intent.Parse(q), q)
+	if rt.Decision != Local || rt.Artist != "周杰伦" || rt.Title != "晴天" {
+		t.Fatalf("near local song was not played: %+v", rt)
+	}
+	if src.calls != 0 {
+		t.Fatalf("online search was unnecessarily asked %d times", src.calls)
+	}
+}

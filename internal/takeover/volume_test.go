@@ -71,3 +71,32 @@ func TestVolumeThatDoesNotReturnIsSetAgain(t *testing.T) {
 	}
 	sp.mu.Unlock()
 }
+
+
+// A speaker that fades out answers in between once the mute is on its way: that lower
+// intermediate volume must not replace the known restore level.
+func TestFadingReadingIsNotTheVolume(t *testing.T) {
+	e, sp, st := setup(t)
+	sp.least, sp.late = 20, true
+	e.know("d1", 40)
+	m := e.mute(context.Background(), "d1")
+	if m.volume != 40 || !m.muted {
+		t.Fatalf("%+v", m)
+	}
+	if v, _, _ := st.PendingVolume(context.Background(), "d1"); v != 40 {
+		t.Fatal(v)
+	}
+}
+
+// A louder reading means the user turned the volume up since the last refresh.
+func TestLouderReadingIsTheVolume(t *testing.T) {
+	e, sp, _ := setup(t)
+	sp.inOrder = true
+	e.know("d1", 40)
+	sp.mu.Lock()
+	sp.volume = 60
+	sp.mu.Unlock()
+	if m := e.mute(context.Background(), "d1"); m.volume != 60 {
+		t.Fatalf("%+v", m)
+	}
+}

@@ -261,6 +261,11 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 		}
 		w.failures++
 		backoff := o.interval << min(w.failures, 5)
+		// Xiaomi occasionally refuses a single conversation read (for example code 999).
+		// Retry that first upstream refusal at the normal interval instead of doubling it.
+		if w.failures == 1 && xiaomi.KindOf(err) == xiaomi.KindUpstream {
+			backoff = o.interval
+		}
 		if k := xiaomi.KindOf(err); k == xiaomi.KindNetwork {
 			backoff = min(backoff, maxOffline)
 		} else if w.failures > 3 { // refused: leave Xiaomi alone for a while

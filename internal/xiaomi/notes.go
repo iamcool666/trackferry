@@ -2,9 +2,9 @@ package xiaomi
 
 import "strings"
 
-// noFLAC are models that cannot decode FLAC pushed to them, as users and other speaker
-// projects (xiaomusic) found: such songs are fetched and then stay silent.
-var noFLAC = map[string]bool{"L05B": true, "L05C": true, "LX05": true, "LX06": true, "L16A": true}
+// noFLAC are models reported unable to decode FLAC pushed to them. LX06 is excluded:
+// its owners confirmed it can play FLAC.
+var noFLAC = map[string]bool{"L05B": true, "L05C": true, "LX05": true, "L16A": true}
 
 // NoFLAC reports whether a model is known to stay silent on FLAC.
 func NoFLAC(hardware string) bool { return noFLAC[strings.ToUpper(hardware)] }

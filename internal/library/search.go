@@ -2,6 +2,7 @@ package library
 
 import (
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 
@@ -12,6 +13,8 @@ import (
 // index is immutable once built.
 type index struct {
 	rows     []store.TrackRow
+	stored   map[int]store.TrackRow // original rows when the display index normalises a mis-tagged title
+	loose    map[string][]int       // uncredited "A - B" titles, indexed under both halves
 	byTitle  map[string][]int // normalised full and plain titles
 	byArtist map[string][]int
 	byPath   map[string]int
@@ -25,7 +28,23 @@ type index struct {
 func newIndex(rows []store.TrackRow) *index {
 	x := &index{rows: rows, byTitle: map[string][]int{}, byArtist: map[string][]int{},
 		byPath: make(map[string]int, len(rows)), byID: make(map[int64]int, len(rows)), hay: make([]string, len(rows)), covers: map[string]bool{}}
+	singers := map[string]bool{}
+	for _, t := range rows {
+		if t.Tagged {
+			for _, a := range names.Artists(t.Artist) {
+				singers[a] = true
+			}
+		}
+	}
 	for i, t := range rows {
+		if a, b, ok := credited(t, singers); ok {
+			if x.stored == nil {
+				x.stored = map[int]store.TrackRow{}
+			}
+			x.stored[i] = t
+			rows[i].Title, rows[i].Artist = b, a
+			t = rows[i]
+		}
 		x.byPath[t.Path], x.byID[t.ID] = i, i
 		if strings.HasPrefix(t.Cover, LocalCover) {
 			x.covers[t.Cover] = true
@@ -34,8 +53,16 @@ func newIndex(rows []store.TrackRow) *index {
 		keys := map[string]bool{names.Norm(t.Title): true}
 		plain, _ := names.SplitTitle(t.Title)
 		keys[names.Norm(plain)] = true
-		if !t.Tagged {
-			// "歌名 - 歌手" naming is common too: find the file by either half.
+		if a, b, ok := halves(t); ok {
+			keys[names.Norm(a)], keys[names.Norm(b)] = true, true
+			if x.loose == nil {
+				x.loose = map[string][]int{}
+			}
+			for _, n := range []string{names.Norm(a), names.Norm(b)} {
+				x.loose[n] = append(x.loose[n], i)
+			}
+		}
+		if _, read := x.stored[i]; !t.Tagged && !read {
 			keys[names.Norm(t.Artist)] = true
 		}
 		for k := range keys {
@@ -55,10 +82,84 @@ func newIndex(rows []store.TrackRow) *index {
 	return x
 }
 
+
+func (x *index) artist(name string) []int {
+	n := names.Norm(strings.TrimSpace(name))
+	if len(x.loose[n]) == 0 {
+		return x.byArtist[n]
+	}
+	return append(slices.Clone(x.byArtist[n]), x.loose[n]...)
+}
+
+// withoutArtist removes a singer repeated in a title such as "歌手 - 歌名".
+func withoutArtist(title, artist string) string {
+	a, b, ok := strings.Cut(title, " - ")
+	if !ok || strings.TrimSpace(artist) == "" {
+		return ""
+	}
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return ""
+	}
+	if names.ArtistMatch(a, artist) {
+		return b
+	}
+	if names.ArtistMatch(b, artist) {
+		return a
+	}
+	return ""
+}
+
+// halves splits an uncredited "A - B" title, excluding versions and track numbers.
+func halves(t store.TrackRow) (a, b string, ok bool) {
+	if strings.TrimSpace(t.Artist) != "" {
+		return "", "", false
+	}
+	a, b, ok = strings.Cut(t.Title, " - ")
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if !ok || a == "" || b == "" || len(names.Versions(b)) > 0 || strings.Trim(a, "0123456789") == "" {
+		return "", "", false
+	}
+	return a, b, true
+}
+
+// credited repairs a title that carries its singer, using other tagged rows as evidence.
+func credited(t store.TrackRow, singers map[string]bool) (artist, title string, ok bool) {
+	if bare := withoutArtist(t.Title, t.Artist); bare != "" {
+		return t.Artist, bare, true
+	}
+	known := func(s string) bool {
+		for _, n := range names.Artists(s) {
+			if singers[n] {
+				return true
+			}
+		}
+		return false
+	}
+	if !t.Tagged {
+		if t.Artist != "" && known(t.Title) && !known(t.Artist) {
+			return t.Title, t.Artist, true
+		}
+		return "", "", false
+	}
+	a, b, ok := halves(t)
+	if !ok {
+		return "", "", false
+	}
+	switch ka, kb := known(a), known(b); {
+	case ka && !kb:
+		return a, b, true
+	case kb && !ka:
+		return b, a, true
+	}
+	return "", "", false
+}
+
 // Match is one file that fits a request. Lower Score is better.
 type Match struct {
 	store.TrackRow
-	Score int `json:"score"`
+	Score int  `json:"score"`
+	Near  bool `json:"near,omitempty"` // found by one misheard character
 }
 
 // Result of looking a song up.
@@ -100,6 +201,13 @@ func (x *index) song(title, artist, request string) Result {
 					continue
 				}
 				t.Title, t.Artist = t.Artist, t.Title
+			}
+		}
+		if a, b, ok := halves(t); ok && names.Norm(t.Title) != want {
+			if names.Norm(a) == want {
+				t.Title, t.Artist = a, b
+			} else {
+				t.Title, t.Artist = b, a
 			}
 		}
 		if artist != "" && !names.ArtistMatch(t.Artist, artist) {
@@ -170,7 +278,7 @@ func (l *Library) Split(text, request string) (Result, string, string) {
 	x := l.idx
 	l.mu.RUnlock()
 	try := func(artist, title string) (Result, bool) {
-		if len(x.byArtist[names.Norm(artist)]) == 0 {
+		if len(x.artist(artist)) == 0 {
 			return Result{}, false
 		}
 		r := x.song(title, artist, request)
@@ -209,7 +317,7 @@ func (l *Library) Artist(name string) (Match, int) {
 	l.mu.RLock()
 	x := l.idx
 	l.mu.RUnlock()
-	return x.pick(x.byArtist[names.Norm(name)])
+	return x.pick(x.artist(name))
 }
 
 // Random returns any song.
@@ -279,7 +387,12 @@ func (l *Library) Find(q string, limit int) []Match {
 			out = append(out, Match{TrackRow: t, Score: score})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Score < out[j].Score })
+	if len(out) == 0 {
+		// If nothing matches as typed, allow one likely misheard character in a title or singer.
+		out = x.nearTerms(strings.Join(terms, ""))
+	} else {
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Score < out[j].Score })
+	}
 	return out[:min(limit, len(out))]
 }
 
@@ -290,7 +403,7 @@ func (l *Library) Count(artist string) int {
 	l.mu.RUnlock()
 	n := 0
 	for _, a := range names.Artists(artist) {
-		n = max(n, len(x.byArtist[a]))
+		n = max(n, len(x.byArtist[a])+len(x.loose[a]))
 	}
 	return n
 }
