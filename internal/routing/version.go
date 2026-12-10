@@ -30,7 +30,7 @@ func (r *Router) version(ctx context.Context, in intent.Intent, query string) (i
 	var singers []string
 	if after {
 		for _, m := range r.Library.Song(prev.Title, "", query).Matches {
-			if !slices.Contains(singers, m.Artist) {
+			if r.openable(m) && !slices.Contains(singers, m.Artist) {
 				singers = append(singers, m.Artist)
 			}
 		}
