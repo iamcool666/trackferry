@@ -867,6 +867,9 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 			rt.Layers = append(rt.Layers, layer(o))
 		}
 		if result.found != nil && (!localPlayed || rand.Intn(2) == 0) {
+			// The route may already hold the local random draw; clear its local identity
+			// before replacing it with the online selection.
+			rt.match, rt.TrackID, rt.Path, rt.Album = nil, 0, "", ""
 			rt.takeOnline(result.found)
 			rt.Reason = ""
 			l.State = online.StateHit
