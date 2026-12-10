@@ -41,6 +41,21 @@ func (r *Router) version(ctx context.Context, in intent.Intent, query string) (i
 				return intent.Intent{Kind: intent.KindSong, Title: prev.Title, Artist: s}, true
 			}
 		}
+		// The previous song may have come from an online source (Track == 0), or
+		// the local library may contain no alternate singer. Search all enabled online
+		// sources in their configured priority order before giving up.
+		if r.Online != nil {
+			candidates, _ := r.Online.Search(ctx, prev.Title)
+			for _, c := range candidates {
+				if names.Norm(c.Title) != names.Norm(prev.Title) || names.VersionPenalty(c.Title, prev.Title) > 0 {
+					continue
+				}
+				if c.Artist == "" || slices.ContainsFunc(prev.Tried, func(t string) bool { return names.SameArtist(t, c.Artist) }) {
+					continue
+				}
+				return intent.Intent{Kind: intent.KindSong, Title: prev.Title, Artist: c.Artist}, true
+			}
+		}
 		return in, false
 	}
 	song := intent.Intent{Kind: intent.KindSong, Title: in.Title}
