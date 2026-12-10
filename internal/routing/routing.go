@@ -771,6 +771,22 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 		}
 	}
 
+	// Start online random discovery before touching the local library. Like the
+	// singer flow, local and online work proceed in parallel.
+	type randomSearch struct {
+		found *online.Found
+		outs  []online.Outcome
+	}
+	var randomResult <-chan randomSearch
+	if in.Kind == intent.KindRandom && r.Online != nil {
+		ch := make(chan randomSearch, 1)
+		randomResult = ch
+		go func() {
+			found, outs := r.Online.FindRandom(ctx, 30)
+			ch <- randomSearch{found: found, outs: outs}
+		}()
+	}
+
 	// Start the LX singer search before touching the local library. Both layers work
 	// at the same time; the local result must not delay asking the online source.
 	type artistSearch struct {
@@ -845,6 +861,28 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 
 	// Join the parallel LX search after the local selection has completed. The queue
 	// still contains both sources, with duplicate titles removed.
+	if in.Kind == intent.KindRandom && randomResult != nil {
+		result := <-randomResult
+		for _, o := range result.outs {
+			rt.Layers = append(rt.Layers, layer(o))
+		}
+		if result.found != nil && (!localPlayed || rand.Intn(2) == 0) {
+			rt.takeOnline(result.found)
+			rt.Reason = ""
+			l.State = online.StateHit
+			l.Detail = "本地曲库与在线音源并行随机抽取，选中在线歌曲"
+			l.Candidates = []Candidate{{Title: result.found.Candidate.Title, Artist: result.found.Candidate.Artist,
+				DurationMS: result.found.Candidate.DurationMS, Cover: onlineCover(result.found.Candidate.ID)}}
+			rt.Because("选它", "本地曲库与所有已启用在线音源并行获取候选，随机选中在线可播放歌曲")
+		} else if result.found == nil && !localPlayed {
+			rt.Reason = "本地曲库和在线音源都没有可随机播放的歌曲"
+			if len(result.outs) > 0 && result.outs[0].Detail != "" {
+				rt.Reason += "；" + result.outs[0].Detail
+			}
+		} else if result.found != nil && localPlayed {
+			rt.Because("随机来源", "本地曲库与在线音源均找到可播放歌曲，随机选中本地歌曲")
+		}
+	}
 	if in.Kind == intent.KindArtist && onlineResult != nil {
 		result := <-onlineResult
 		for _, o := range result.outs {
