@@ -49,8 +49,8 @@ func TestFindRandomResolvesAPlayableCandidate(t *testing.T) {
 	}}
 	s := New(log, nil, src)
 	got, outs := s.FindRandom(context.Background(), 10)
-	if got == nil || got.Candidate.ID != "free" {
-		t.Fatalf("wanted playable random candidate, got %#v", got)
+	if got == nil || (got.Candidate.ID != "free" && got.Candidate.ID != "free2") {
+		t.Fatalf("wanted one of the playable random candidates, got %#v", got)
 	}
 	if len(outs) != 1 || outs[0].State != StateHit {
 		t.Fatalf("unexpected source outcomes: %#v", outs)
@@ -58,9 +58,14 @@ func TestFindRandomResolvesAPlayableCandidate(t *testing.T) {
 	if len(got.Queue) != 2 {
 		t.Fatalf("wanted both playable recommendations retained for queue, got %#v", got.Queue)
 	}
+	queued := map[string]bool{}
 	for _, c := range got.Queue {
 		if c.Key == "" {
 			t.Fatalf("random queue candidate has no take key: %#v", c)
 		}
+		queued[c.ID] = true
+	}
+	if !queued["free"] || !queued["free2"] || queued["paid"] {
+		t.Fatalf("random queue should retain both playable songs and exclude restricted songs: %#v", got.Queue)
 	}
 }
