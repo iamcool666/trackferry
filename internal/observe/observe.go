@@ -241,6 +241,11 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 	started := o.now()
 	rctx, cancel := context.WithTimeout(ctx, pollTimeout)
 	recs, err := o.src.Conversations(rctx, id, hardware, 5)
+	if xiaomi.Hiccup(err) && rctx.Err() == nil {
+		// Xiaomi's code 999 is transient; retry immediately once without
+		// changing the polling cadence or treating it as an account limit.
+		recs, err = o.src.Conversations(rctx, id, hardware, 5)
+	}
 	cancel()
 
 	o.mu.Lock()
@@ -368,6 +373,9 @@ func (o *Observer) handle(ctx context.Context, id string, w *watch, r xiaomi.Rec
 func explain(err error) string {
 	if errors.Is(err, xiaomi.ErrNotLinked) {
 		return "没有可用的小米登录"
+	}
+	if xiaomi.Hiccup(err) {
+		return "小米服务器偶发返回 code 999，已立即重试"
 	}
 	switch xiaomi.KindOf(err) {
 	case xiaomi.KindNetwork:
