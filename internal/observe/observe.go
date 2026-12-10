@@ -287,12 +287,23 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 	w.status.LastOKAt, w.status.Error, w.status.ErrorKind = started, "", ""
 	sort.Slice(recs, func(i, j int) bool { return recs[i].Time < recs[j].Time })
 	if !w.baseline {
+		// Establish the watermark at the watch's creation time, not at the time
+		// of the first successful API response. Otherwise a command spoken while
+		// the first read is pending is silently swallowed as "old history".
+		since := w.status.Since.UnixMilli()
+		skipped := 0
+		w.status.State = StateListening
 		for _, r := range recs {
+			if r.Time <= since {
+				w.watermark = max(w.watermark, r.Time)
+				skipped++
+				continue
+			}
 			w.watermark = max(w.watermark, r.Time)
+			o.handle(ctx, id, w, r, prevOK, started)
 		}
 		w.baseline = true
-		w.status.State = StateListening
-		o.log.Info("听歌　开始", "音箱", w.status.Name, "跳过旧记录", len(recs))
+		o.log.Info("听歌　开始", "音箱", w.status.Name, "跳过旧记录", skipped, "处理新记录", len(recs)-skipped)
 		return
 	}
 	w.status.State = StateListening
@@ -323,13 +334,47 @@ func (o *Observer) voiceCommandGroups(ctx context.Context) []intent.VoiceCommand
 		o.log.Warn("语音口令　配置格式错误，使用默认口令", "原因", err)
 		return groups
 	}
-	return intent.CleanVoiceCommands(saved)
+	cleaned := intent.CleanVoiceCommands(saved)
+	// Older saved configurations already contain the original built-in phrase
+	// "放点音乐". Add the new natural-language variants without overriding a
+	// user's deliberate removal of that anchor phrase.
+	for i := range cleaned {
+		if cleaned[i].ID != "random" || !cleaned[i].Enabled {
+			continue
+		}
+		hasAnchor := false
+		for _, word := range cleaned[i].Words {
+			if strings.TrimSpace(word) == "放点音乐" {
+				hasAnchor = true
+				break
+			}
+		}
+		if hasAnchor {
+			defaults := intent.DefaultVoiceCommands()
+			for _, group := range defaults {
+				if group.ID == "random" {
+					merged := append(append([]string(nil), cleaned[i].Words...), group.Words...)
+					seen := map[string]bool{}
+					cleaned[i].Words = cleaned[i].Words[:0]
+					for _, word := range merged {
+						key := strings.TrimSpace(word)
+						if key == "" || seen[key] { continue }
+						seen[key] = true
+						cleaned[i].Words = append(cleaned[i].Words, word)
+					}
+					break
+				}
+			}
+		}
+	}
+	return cleaned
 }
 
 // handle records one new utterance. Called with o.mu held.
 func (o *Observer) handle(ctx context.Context, id string, w *watch, r xiaomi.Record, prevOK, seen time.Time) {
 	in := intent.ParseVoiceCommand(r.Query, o.voiceCommandGroups(ctx))
 	if !in.Music() || in.Follow && (o.Follows == nil || !o.Follows(id)) {
+		o.log.Info("语音识别　未命中", "音箱", w.status.Name, "原文", r.Query, "请求ID", r.RequestID)
 		w.status.Ignored++
 		if o.OnOther != nil {
 			o.OnOther(id, r)
@@ -358,7 +403,7 @@ func (o *Observer) handle(ctx context.Context, id string, w *watch, r xiaomi.Rec
 	}
 	if ok {
 		w.status.Recorded++
-		o.log.Info("点歌　听到", "音箱", w.status.Name, "种类", in.Kind, "延迟ms", lag, "过时", c.Stale)
+		o.log.Info("语音识别　命中", "音箱", w.status.Name, "原文", r.Query, "意图", in.Kind, "歌曲", in.Title, "歌手", in.Artist, "控制", in.Control, "延迟ms", lag, "过时", c.Stale)
 		if o.onCommand != nil {
 			o.wg.Add(1)
 			go func(hardware, mode string) {
