@@ -10,15 +10,16 @@ import (
 	"trackferry/internal/names"
 )
 
+type discoveryAnswer struct {
+	candidates []Candidate
+	outcome Outcome
+}
+
 // FindRandom searches every enabled source for a broad music pool, then chooses the
 // first candidate in a randomized order whose full audio can actually be resolved.
 func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome) {
 	if limit <= 0 {
 		limit = 40
-	}
-	type discoveryAnswer struct {
-		candidates []Candidate
-		outcome Outcome
 	}
 	s.mu.Lock()
 	entries := slices.Clone(s.srcs)
@@ -131,10 +132,6 @@ func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome)
 // already played. Results are resolved in source preference order; the first playable
 // different version wins.
 func (s *Service) FindOtherVersion(ctx context.Context, title string, tried []string, artist string) (*Found, []Outcome) {
-	type answer struct {
-		candidates []Candidate
-		outcome Outcome
-	}
 	s.mu.Lock()
 	entries := slices.Clone(s.srcs)
 	enabled, open := make([]bool, len(entries)), make([]bool, len(entries))
@@ -143,7 +140,7 @@ func (s *Service) FindOtherVersion(ctx context.Context, title string, tried []st
 		enabled[i], open[i] = e.enabled, now.Before(e.open)
 	}
 	s.mu.Unlock()
-	answers := make([]answer, len(entries))
+	answers := make([]discoveryAnswer, len(entries))
 	var wg sync.WaitGroup
 	for i, e := range entries {
 		answers[i].outcome = Outcome{Source: e.src.Name(), Candidates: []Candidate{}}
