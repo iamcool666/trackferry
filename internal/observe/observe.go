@@ -10,6 +10,7 @@ package observe
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -299,9 +300,30 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 	}
 }
 
+// voiceCommandGroups reads the live settings on every new utterance. This makes edits,
+// additions, removals and disabled groups take effect without restarting TrackFerry.
+// A missing or unreadable setting safely falls back to the built-in phrases.
+func (o *Observer) voiceCommandGroups(ctx context.Context) []intent.VoiceCommandGroup {
+	groups := intent.DefaultVoiceCommands()
+	raw, err := o.st.Setting(ctx, "voice_commands")
+	if err != nil {
+		o.log.Warn("语音口令　读取配置失败，使用默认口令", "原因", err)
+		return groups
+	}
+	if raw == "" {
+		return groups
+	}
+	var saved []intent.VoiceCommandGroup
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
+		o.log.Warn("语音口令　配置格式错误，使用默认口令", "原因", err)
+		return groups
+	}
+	return intent.CleanVoiceCommands(saved)
+}
+
 // handle records one new utterance. Called with o.mu held.
 func (o *Observer) handle(ctx context.Context, id string, w *watch, r xiaomi.Record, prevOK, seen time.Time) {
-	in := intent.Parse(r.Query)
+	in := intent.ParseVoiceCommand(r.Query, o.voiceCommandGroups(ctx))
 	if !in.Music() || in.Follow && (o.Follows == nil || !o.Follows(id)) {
 		w.status.Ignored++
 		if o.OnOther != nil {
