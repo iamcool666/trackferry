@@ -771,22 +771,6 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 		}
 	}
 
-	// Start online random discovery before touching the local library. Like the
-	// singer flow, local and online work proceed in parallel.
-	type randomSearch struct {
-		found *online.Found
-		outs  []online.Outcome
-	}
-	var randomResult <-chan randomSearch
-	if in.Kind == intent.KindRandom && r.Online != nil {
-		ch := make(chan randomSearch, 1)
-		randomResult = ch
-		go func() {
-			found, outs := r.Online.FindRandom(ctx, 30)
-			ch <- randomSearch{found: found, outs: outs}
-		}()
-	}
-
 	// Start the LX singer search before touching the local library. Both layers work
 	// at the same time; the local result must not delay asking the online source.
 	type artistSearch struct {
