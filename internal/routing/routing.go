@@ -874,7 +874,10 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 			rt.Basis, rt.Others = nil, nil
 			rt.takeOnline(result.found)
 			rt.Reason = ""
-			rt.onlineQueue = r.randomQueue(result.found.Queue, result.found.Candidate.Key, artistQueueTarget)
+			current := result.found.Candidate
+			rt.onlineQueue = append([]QueueSong{{Online: current.Key, Title: current.Title, Artist: current.Artist,
+				Cover: onlineCover(current.ID), DurationMS: current.DurationMS}},
+				r.randomQueue(result.found.Queue, current.Key, artistQueueTarget-1)...)
 			l.State = online.StateHit
 			l.Detail = fmt.Sprintf("本地曲库与在线音源并行随机抽取，在线首播，另有 %d 首候选排队", len(rt.onlineQueue))
 			l.Candidates = []Candidate{{Title: result.found.Candidate.Title, Artist: result.found.Candidate.Artist,
@@ -886,6 +889,9 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 				rt.Reason += "；" + result.outs[0].Detail
 			}
 		} else if result.found != nil && localPlayed {
+			// Include the currently playing local song as queue slot zero. The
+			// dispatcher advances from q.pos, so future online songs follow it.
+			rt.queue, rt.order = []int64{rt.TrackID}, []int64{rt.TrackID}
 			rt.onlineQueue = r.randomQueue(result.found.Queue, "", artistQueueTarget)
 			l.Detail = fmt.Sprintf("本地曲库首播，另有 %d 首在线候选排队", len(rt.onlineQueue))
 			rt.Because("随机来源", "本地曲库与在线音源均找到可播放歌曲，随机选中本地歌曲，在线候选加入连续队列")
