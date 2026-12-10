@@ -47,15 +47,7 @@ func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome)
 			searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
 			defer cancel()
 			s.sem <- struct{}{}
-			var candidates []Candidate
-			var err error
-			if randomSource, ok := e.src.(interface {
-				Random(context.Context, int) ([]Candidate, error)
-			}); ok {
-				candidates, err = randomSource.Random(searchCtx, limit)
-			} else {
-				candidates, err = s.search(searchCtx, e.src, "热门歌曲")
-			}
+			candidates, err := s.search(searchCtx, e.src, "热门歌曲")
 			<-s.sem
 			answers[i].outcome.MS = time.Since(start).Milliseconds()
 			if err != nil {
