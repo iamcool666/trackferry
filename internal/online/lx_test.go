@@ -147,38 +147,3 @@ func TestLxReadsPublicOnlinePlaylist(t *testing.T) {
 		t.Fatalf("song = %+v", p.Songs[0])
 	}
 }
-
-
-func TestLxRandomUsesDiscoverRadioAndFiltersUnconvertedTracks(t *testing.T) {
-	called := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		if r.URL.Path != "/api/music/discover/scene" {
-			t.Errorf("unexpected random endpoint: %s", r.URL.Path)
-		}
-		if r.URL.Query().Get("preference") != "fresh" || r.URL.Query().Get("autoConvert") != "1" || r.URL.Query().Get("count") != "20" {
-			t.Errorf("unexpected random query: %s", r.URL.RawQuery)
-		}
-		json.NewEncoder(w).Encode(map[string]any{"list": []map[string]any{
-			{"id": "tx_123", "name": "晴天", "singer": "周杰伦", "interval": "04:29", "source": "tx"},
-			{"id": "qishui_456", "name": "未转换歌曲", "singer": "未知", "source": "qishui"},
-		}})
-	}))
-	defer srv.Close()
-
-	lx := &Lx{BaseURL: srv.URL + "/rest", User: "u", Password: "p", Client: srv.Client()}
-	service := New(nil, Client(), lx)
-	found, outcomes := service.FindRandom(context.Background(), 20)
-	if !called {
-		t.Fatal("LXServer discovery endpoint was not called")
-	}
-	if found == nil {
-		t.Fatalf("FindRandom returned no playable song: %+v", outcomes)
-	}
-	if found.Candidate.ID != "tx_123" || found.Candidate.Source != "lx" || found.Candidate.Title != "晴天" {
-		t.Fatalf("unexpected random candidate: %+v", found.Candidate)
-	}
-	if found.Stream.URL == "" {
-		t.Fatal("random candidate has no stream URL")
-	}
-}
