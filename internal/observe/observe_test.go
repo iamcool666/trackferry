@@ -100,6 +100,20 @@ func TestBaselineSkipsExistingThenRecordsNewMusicOnly(t *testing.T) {
 	}
 }
 
+
+func TestFirstReadProcessesUtterancesNewerThanWatchStart(t *testing.T) {
+	o, src, st, clock := setup(t)
+	base := clock.UnixMilli()
+	// The command arrives after the watch is created but before its first
+	// successful conversation read. It must not be swallowed by baseline setup.
+	src.set([]xiaomi.Record{{RequestID:"new", Time:base+1, Query:"放点音乐"}}, nil)
+	tick(o, clock, 0)
+	cmds, _ := st.Commands(context.Background(), "", 0, 10)
+	if len(cmds) != 1 || cmds[0].IntentKind != "random" {
+		t.Fatalf("first-read command was not captured: %+v", cmds)
+	}
+}
+
 func TestFailedReadDoesNotSetBaseline(t *testing.T) {
 	o, src, st, clock := setup(t)
 	base := clock.UnixMilli()
