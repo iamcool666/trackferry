@@ -33,3 +33,14 @@ func TestCleanVoiceCommandsKeepsOnlyKnownActionsAndDeduplicates(t *testing.T) {
 	if len(got[0].Words) != 2 { t.Fatalf("pause words: %#v", got[0].Words) }
 	if len(got[1].Words) != 0 || got[1].Enabled { t.Fatalf("resume duplicate phrase should be removed: %#v", got[1]) }
 }
+
+
+func TestRandomMusicPhraseVariants(t *testing.T) {
+	groups := DefaultVoiceCommands()
+	for _, phrase := range []string{"放点音乐", "放一点音乐", "放一些音乐", "来点音乐", "来一点音乐", "播点音乐", "播放点音乐", "播放一点音乐", "随便放点音乐", "随便放一点音乐", "随机来点音乐", "来点歌", "放点歌"} {
+		got := ParseVoiceCommand(phrase, groups)
+		if got.Kind != KindRandom {
+			t.Errorf("%q: got %#v, want random", phrase, got)
+		}
+	}
+}
