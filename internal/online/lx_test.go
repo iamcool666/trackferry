@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A 洛雪 server answers in Subsonic's shape, wrapped once. Each platform is asked on its own,
