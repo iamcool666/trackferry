@@ -14,17 +14,21 @@ import (
 )
 
 type fakeSource struct {
-	mu     sync.Mutex
-	recs   []xiaomi.Record
-	err    error
-	calls  int
-	status xiaomi.AccountStatus
+	mu       sync.Mutex
+	recs     []xiaomi.Record
+	err      error
+	sequence []error
+	calls    int
+	status   xiaomi.AccountStatus
 }
 
 func (f *fakeSource) Conversations(context.Context, string, string, int) ([]xiaomi.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if f.calls <= len(f.sequence) && f.sequence[f.calls-1] != nil {
+		return nil, f.sequence[f.calls-1]
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -140,5 +144,28 @@ func TestStaleRecordFlagged(t *testing.T) {
 	cmds, _ := st.Commands(context.Background(), "", 0, 10)
 	if len(cmds) != 1 || !cmds[0].Stale {
 		t.Fatalf("commands: %+v", cmds)
+	}
+}
+
+
+func TestHiccupRetriesImmediatelyAndRecovers(t *testing.T) {
+	o, src, _, clock := setup(t)
+	src.mu.Lock()
+	src.sequence = []error{
+		&xiaomi.Error{Kind: xiaomi.KindUpstream, Code: 999, Detail: "conversation: code 999"},
+		nil,
+	}
+	src.recs = []xiaomi.Record{}
+	src.mu.Unlock()
+
+	tick(o, clock, 0)
+	src.mu.Lock()
+	calls := src.calls
+	src.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("code 999 should trigger exactly one immediate retry, got %d calls", calls)
+	}
+	if st := o.Status().Devices[0]; st.State != StateListening || st.Error != "" {
+		t.Fatalf("successful retry should recover the watch, got %+v", st)
 	}
 }
