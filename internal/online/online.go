@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/netip"
@@ -1376,6 +1377,34 @@ func (s *Service) fetcher(src Source) *http.Client {
 		}
 	}
 	return s.probe
+}
+
+// FindRandom searches every enabled source in parallel, then randomly tries candidates
+// until one has a playable stream. The broad popular-song query supplies a pool; selection
+// itself is random and never falls back to a single preferred platform.
+func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome) {
+	if limit <= 0 {
+		limit = 30
+	}
+	candidates, outs := s.Search(ctx, "热门歌曲")
+	if len(candidates) == 0 {
+		return nil, outs
+	}
+	rand.Shuffle(len(candidates), func(i, j int) {
+		candidates[i], candidates[j] = candidates[j], candidates[i]
+	})
+	ctx, cancel := context.WithTimeout(ctx, 2*totalBudget)
+	defer cancel()
+	for _, c := range candidates[:min(limit, len(candidates))] {
+		if ctx.Err() != nil {
+			break
+		}
+		f, err := s.Take(ctx, c.Key)
+		if err == nil {
+			return f, outs
+		}
+	}
+	return nil, outs
 }
 
 // FindArtistCandidates searches LXServer for a singer and keeps the results available
