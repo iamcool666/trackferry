@@ -4,7 +4,6 @@ import (
 	"context"
 	"math/rand"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +16,7 @@ func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome)
 	if limit <= 0 {
 		limit = 40
 	}
-	type answer struct {
+	type discoveryAnswer struct {
 		candidates []Candidate
 		outcome Outcome
 	}
@@ -30,7 +29,7 @@ func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome)
 	}
 	s.mu.Unlock()
 
-	answers := make([]answer, len(entries))
+	answers := make([]discoveryAnswer, len(entries))
 	var wg sync.WaitGroup
 	for i, e := range entries {
 		answers[i].outcome = Outcome{Source: e.src.Name(), Candidates: []Candidate{}}
@@ -219,10 +218,7 @@ func (s *Service) FindOtherVersion(ctx context.Context, title string, tried []st
 	return nil, outcomes(answers)
 }
 
-func outcomes(answers []struct {
-	candidates []Candidate
-	outcome Outcome
-}) []Outcome {
+func outcomes(answers []discoveryAnswer) []Outcome {
 	out := make([]Outcome, 0, len(answers))
 	for _, a := range answers {
 		out = append(out, a.outcome)
@@ -230,4 +226,3 @@ func outcomes(answers []struct {
 	return out
 }
 
-var _ = strings.TrimSpace
