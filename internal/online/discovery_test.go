@@ -45,6 +45,7 @@ func TestFindRandomResolvesAPlayableCandidate(t *testing.T) {
 	src := discoveryTestSource{name: "random", songs: []Candidate{
 		{Source: "random", ID: "paid", Title: "会员歌曲", Artist: "歌手", Restricted: true},
 		{Source: "random", ID: "free", Title: "可播放歌曲", Artist: "歌手", Duration: time.Minute},
+		{Source: "random", ID: "free2", Title: "第二首可播放歌曲", Artist: "另一歌手", Duration: time.Minute},
 	}}
 	s := New(log, nil, src)
 	got, outs := s.FindRandom(context.Background(), 10)
@@ -53,5 +54,13 @@ func TestFindRandomResolvesAPlayableCandidate(t *testing.T) {
 	}
 	if len(outs) != 1 || outs[0].State != StateHit {
 		t.Fatalf("unexpected source outcomes: %#v", outs)
+	}
+	if len(got.Queue) != 2 {
+		t.Fatalf("wanted both playable recommendations retained for queue, got %#v", got.Queue)
+	}
+	for _, c := range got.Queue {
+		if c.Key == "" {
+			t.Fatalf("random queue candidate has no take key: %#v", c)
+		}
 	}
 }
