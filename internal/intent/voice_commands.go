@@ -18,7 +18,7 @@ func DefaultVoiceCommands() []VoiceCommandGroup {
 		{ID:"next", Title:"下一首", Enabled:true, Words:[]string{"下一首","下一曲","切歌","换一首","换首歌","换一首歌","播放下一首"}},
 		{ID:"previous", Title:"上一首", Enabled:true, Words:[]string{"上一首","上一曲","播放上一首"}},
 		{ID:"stop", Title:"停止播放", Enabled:true, Words:[]string{"停止","停止播放","别放了","关闭音乐","停止音乐"}},
-		{ID:"random", Title:"随机播放", Enabled:true, Words:[]string{"随机播放","随便放","随便来","播放音乐","播放歌曲","放点音乐"}},
+		{ID:"random", Title:"随机播放", Enabled:true, Words:[]string{"随机播放","随便放","随便来","播放音乐","播放歌曲","放点音乐","放一点音乐","放一些音乐","来点音乐","来一点音乐","播点音乐","播放点音乐","播放一点音乐","随便放点音乐","随便放一点音乐","随机来点音乐","来点歌","放点歌"}},
 		{ID:"favorite_add", Title:"收藏歌曲", Enabled:true, Words:[]string{"收藏","收藏这首歌","收藏一下","加入收藏","添加到收藏"}},
 		{ID:"favorite_remove", Title:"取消收藏", Enabled:true, Words:[]string{"取消收藏","不收藏","移出收藏","从收藏里删掉"}},
 	}
