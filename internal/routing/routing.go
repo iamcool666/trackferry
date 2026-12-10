@@ -865,6 +865,7 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 			// The route may already hold the local random draw; clear its local identity
 			// before replacing it with the online selection.
 			rt.match, rt.TrackID, rt.Path, rt.Album = nil, 0, "", ""
+			rt.Basis, rt.Others = nil, nil
 			rt.takeOnline(result.found)
 			rt.Reason = ""
 			l.State = online.StateHit
