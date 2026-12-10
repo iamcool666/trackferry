@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"strconv"
 	"sync"
 	"time"
 
@@ -132,9 +133,71 @@ func (l *Lx) get(ctx context.Context, method string, v url.Values, out any) erro
 }
 
 
-// Random asks LXServer's own discovery radio for a fresh, already-converted playable pool.
-// The endpoint converts Qishui discovery tracks to supported music platforms; TrackFerry then
-// resolves the selected platform ID through LXServer's normal Subsonic stream endpoint.
+// Random asks LXServer's discovery scene endpoint for fresh recommendations. LXServer
+// converts discovery tracks to playable platform IDs; playback still goes through /rest/stream.
+func (l *Lx) Random(ctx context.Context, limit int) ([]Candidate, error) {
+	if limit <= 0 || limit > 30 { limit = 20 }
+	root := strings.TrimSuffix(strings.TrimSuffix(l.BaseURL, "/"), "/rest")
+	u, err := url.Parse(root + "/api/music/discover/scene")
+	if err != nil { return nil, err }
+	q := u.Query()
+	q.Set("preference", "fresh")
+	q.Set("count", fmt.Sprint(limit))
+	q.Set("autoConvert", "1")
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil { return nil, err }
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := l.Client.Do(req)
+	if err != nil { return nil, err }
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { return nil, httpError(resp.StatusCode) }
+	var payload struct {
+		List []struct {
+			ID string `json:"id"`
+			Name string `json:"name"`
+			Singer string `json:"singer"`
+			Interval string `json:"interval"`
+			Source string `json:"source"`
+		} `json:"list"`
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, lxMaxBody)).Decode(&payload); err != nil {
+		return nil, errors.New("洛雪随机推荐返回的内容读不懂")
+	}
+	if payload.Error != "" { return nil, errors.New(payload.Error) }
+	seen := map[string]bool{}
+	out := make([]Candidate, 0, min(limit, len(payload.List)))
+	for _, song := range payload.List {
+		if song.ID == "" || song.Name == "" || !isLxPlatform(song.Source) || seen[song.ID] { continue }
+		// Only normalized playable platform IDs (e.g. tx_123) can be streamed.
+		if lxPlatformOf(song.ID) != song.Source { continue }
+		seen[song.ID] = true
+		d := parseLxInterval(song.Interval)
+		out = append(out, Candidate{Source:"lx", ID:song.ID, Title:song.Name, Artist:song.Singer,
+			Duration:d, DurationMS:d.Milliseconds(), Note:LxName(song.Source)})
+		if len(out) >= limit { break }
+	}
+	return out, nil
+}
+
+func isLxPlatform(source string) bool {
+	_, ok := lxNames[source]
+	return ok
+}
+
+func parseLxInterval(value string) time.Duration {
+	parts := strings.Split(strings.TrimSpace(value), ":")
+	if len(parts) == 0 || len(parts) > 3 { return 0 }
+	var seconds int
+	for _, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 { return 0 }
+		seconds = seconds*60 + n
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 // Search implements Source. Every platform is asked at once, so none holds the others up, but
 // the answers are kept in a fixed order of preference rather than whoever replies first: the
 // platforms are asked best-first, and a fast platform with a cover or a live cut no longer wins
