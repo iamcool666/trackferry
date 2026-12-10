@@ -299,6 +299,17 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 	if hit {
 		return rt
 	}
+	misheard := 0
+	if len(rivals) == 0 && !version {
+		misheard = r.misheard(in, query)
+	}
+	// A single near match by the named singer is almost certainly what was meant; do not
+	// spend a full online search round-trip before playing a local file.
+	if misheard == 1 && r.near(rt, in, query) {
+		rt.Because("不问线上", "曲库里只有这一首差一个字，歌手也对得上")
+		tr.Layer("library", rt.Layers[0])
+		return rt
+	}
 	if len(rivals) > 0 && (r.Online == nil || r.sure(rivals)) {
 		r.settle(rt, rivals, nil)
 		return rt
@@ -322,8 +333,9 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 			return rt
 		}
 	}
-	if len(rivals) > 0 {
-		// The platforms are only asked for an opinion, so they get less time.
+	if len(rivals) > 0 || misheard > 0 {
+		// The platforms are only asked for an opinion, or the library has what was likely meant,
+		// so they get less time.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 2500*time.Millisecond)
 		defer cancel()
@@ -615,6 +627,40 @@ func (r *Router) near(rt *Route, in intent.Intent, query string) bool {
 	return false
 }
 
+
+ // misheard tells what the library has a character off what was said: 0 nothing, 1 a single
+ // song by the singer that was named, 2 something less certain.
+func (r *Router) misheard(in intent.Intent, query string) int {
+	uncertain := false
+	for i, rd := range Readings(in) {
+		res := r.Library.Near(rd.Title, rd.Artist, query)
+		if len(res.Matches) == 0 {
+			continue
+		}
+		if i > 0 || in.Artist == "" || res.Ambiguous {
+			uncertain = true
+			continue
+		}
+		title := names.Norm(res.Matches[0].Title)
+		singleSinger := true
+		for _, m := range res.Matches {
+			// Copies of one song in other formats are still the one song.
+			if names.Norm(m.Title) != title || !names.CreditNear(m.Artist, in.Artist) {
+				singleSinger = false
+				break
+			}
+		}
+		if singleSinger {
+			return 1
+		}
+		uncertain = true
+	}
+	if uncertain {
+		return 2
+	}
+	return 0
+}
+
 func (r *Router) openable(m library.Match) bool {
 	return r.Openable == nil || r.Openable(m.Path)
 }
@@ -723,15 +769,15 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 				}
 				rt.List = in.Artist + "的歌"
 				rt.onlineQueue = additions
-				l.Detail = fmt.Sprintf("%s的 %d 首本地歌曲 + %d 首 LX 在线歌曲，连着放", in.Artist, len(artistIDs), len(additions))
+				l.Detail = fmt.Sprintf("%s的 %d 首本地歌曲 + %d 首在线音源歌曲，连着放", in.Artist, len(artistIDs), len(additions))
 				rt.Basis[len(rt.Basis)-1].Text = l.Detail
-				rt.Because("补充歌单", "本地与 LX 并行搜索，合并成最多 %d 首的连续播放队列", artistQueueTarget)
+				rt.Because("补充歌单", "本地与在线音源并行搜索，合并成最多 %d 首的连续播放队列", artistQueueTarget)
 			}
 		} else if len(result.candidates) > 0 {
 			ctxTake, cancel := context.WithTimeout(ctx, 2*5*time.Second)
 			defer cancel()
 			var found *online.Found
-			for _, c := range result.candidates[:min(3, len(result.candidates))] {
+			for _, c := range result.candidates[:min(20, len(result.candidates))] {
 				if f, err := r.Online.Take(ctxTake, c.Key); err == nil {
 					found = f
 					break

@@ -70,3 +70,38 @@
 .roots details { flex-basis: 100%; font-size: 14px; color: var(--ink3); } .roots details ul { margin: 6px 0 0; padding-left: 18px; } .roots details li { overflow-wrap: anywhere; }
 .howto pre { margin: 10px 0; padding: 10px 14px; border-radius: 6px; background: rgb(246 243 236 / .07); overflow-x: auto; }
 .device-now { margin: 0 0 14px; color: var(--ink2); } .device-now b { color: var(--ink); font-weight: 560; }
+
+
+/* Voice command entry reuses the exact speaker-list row layout. */
+.voice-command-entry-list { margin-top: 0; }
+.voice-command-row .voice-command-symbol { display: grid; place-items: center; width: 40px; height: 56px; color: var(--ink2); }
+.voice-command-row .voice-command-symbol svg { width: 25px; height: 25px; }
+.voice-command-sheet .sheet-body { padding: 0 24px 22px; }
+.voice-commands { width: 100%; min-width: 0; }
+.voice-command-intro { margin: 0; padding: 4px 0 16px; color: var(--ink2); font-size: 14px; line-height: 1.55; }
+.voice-commands-list { display: grid; }
+.voice-command-group { display: grid; gap: 12px; padding: 18px 0; border-top: 1px solid var(--line); }
+.voice-command-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.voice-command-title h3 { font-size: 16px; font-weight: 560; }
+.voice-command-state { color: var(--ink3); font-size: 13px; margin-left: auto; }
+.voice-command-title .switch { flex: none; }
+.voice-command-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-command-tag { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 12px; border: 1px solid rgb(255 255 255 / .1); border-radius: 999px; background: rgb(255 255 255 / .07); color: var(--ink); font: inherit; font-size: 14px; }
+.voice-command-tag span { color: var(--ink3); font-size: 17px; line-height: 1; }
+.voice-command-tag:hover { border-color: var(--bad); }
+.voice-command-add { min-height: 36px; padding: 6px 13px; border: 1px dashed var(--line); border-radius: 999px; background: transparent; color: var(--stone); font: inherit; font-size: 14px; }
+.voice-command-add:hover { border-color: var(--stone); background: rgb(246 243 236 / .04); }
+.voice-command-add-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-command-add-form input { width: 160px; min-height: 40px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--well); color: var(--ink); font: inherit; font-size: 14px; }
+.voice-commands-note { margin-top: 12px; color: var(--ink3); font-size: 13px; }
+@media (max-width: 860px) {
+  .voice-command-sheet .sheet-body { padding: 0 20px 24px; }
+  .voice-command-group { gap: 12px; padding: 17px 0; }
+  .voice-command-title h3 { font-size: 16px; }
+  .voice-command-tags { gap: 8px; }
+  .voice-command-tag, .voice-command-add { min-height: 38px; font-size: 14px; }
+  .voice-command-add-form { width: 100%; }
+  .voice-command-add-form input { flex: 1; min-width: 100px; min-height: 46px; border-radius: 14px; font-size: 15px; }
+  .voice-command-add-form .btn { min-height: 44px; }
+}
+}

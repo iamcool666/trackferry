@@ -429,6 +429,23 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 			tell(outs[r.i])
 		}
 	}
+	if found != nil {
+		// Voice-found songs need the same stable key and retained candidate as page searches:
+		// lyrics and later queue turns resolve the song by this key.
+		found.Candidate.Key = found.Candidate.Source + ":" + found.Candidate.ID
+		s.offMu.Lock()
+		if s.offered == nil {
+			s.offered = map[string]Candidate{}
+		}
+		if _, ok := s.offered[found.Candidate.Key]; !ok {
+			s.order = append(s.order, found.Candidate.Key)
+		}
+		s.offered[found.Candidate.Key] = found.Candidate
+		s.offMu.Unlock()
+		if s.Remember != nil {
+			go s.Remember(map[string]Saved{found.Candidate.Key: savedOf(found.Candidate)})
+		}
+	}
 	return found, outs
 }
 
@@ -875,7 +892,7 @@ func (s *Service) plays(ctx context.Context, client *http.Client, u string) (for
 		return "", 0, 0, 0, false, httpError(resp.StatusCode)
 	}
 	head, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if !audioHead(head) {
+	if !AudioHead(head) {
 		return "", 0, 0, 0, false, nil
 	}
 	if n := audio.ID3Size(head); n > 0 && int(n) < len(head) {
@@ -1046,11 +1063,11 @@ func looksAudio(resp *http.Response) (head []byte, ok bool) {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(head), resp.Body), resp.Body}
-	return head, audioHead(head)
+	return head, AudioHead(head)
 }
 
 // audioHead reports a recognised audio container from its first bytes.
-func audioHead(b []byte) bool {
+func AudioHead(b []byte) bool {
 	if len(b) >= 4 {
 		switch string(b[:4]) {
 		case "fLaC", "OggS", "RIFF", "FORM":
@@ -1363,56 +1380,104 @@ func (s *Service) fetcher(src Source) *http.Client {
 
 // FindArtistCandidates searches LXServer for a singer and keeps the results available
 // to the playback queue without persisting member-backed candidates.
+// FindArtistCandidates searches every enabled source for songs by a singer.
+// LX uses its dedicated artist endpoint; other sources use their normal search endpoint
+// and are filtered to candidates that actually credit the requested singer.
 func (s *Service) FindArtistCandidates(ctx context.Context, artist string, limit int) ([]Candidate, []Outcome) {
-	var e *entry
-	var lx *Lx
-	s.mu.Lock()
-	for _, candidate := range s.srcs {
-		if candidate.src.Name() == "lx" {
-			e = candidate
-			lx, _ = candidate.src.(*Lx)
-			break
-		}
+	type answer struct {
+		candidates []Candidate
+		outcome    Outcome
 	}
-	enabled, open := false, false
-	if e != nil {
-		enabled, open = e.enabled, time.Now().Before(e.open)
+	s.mu.Lock()
+	entries := slices.Clone(s.srcs)
+	enabled := make([]bool, len(entries))
+	open := make([]bool, len(entries))
+	now := time.Now()
+	for i, e := range entries {
+		enabled[i] = e.enabled
+		open[i] = now.Before(e.open)
 	}
 	s.mu.Unlock()
 
-	out := Outcome{Source: "lx", Candidates: []Candidate{}}
-	switch {
-	case e == nil || lx == nil || !enabled:
-		out.State, out.Detail = StateDisabled, "LX 音源未启用"
-		return nil, []Outcome{out}
-	case open:
-		out.State, out.Detail = StateOpen, "连续失败，暂停询问一会儿"
-		return nil, []Outcome{out}
-	}
+	answers := make([]answer, len(entries))
+	var wg sync.WaitGroup
+	for i, e := range entries {
+		answers[i].outcome = Outcome{Source: e.src.Name(), Candidates: []Candidate{}}
+		switch {
+		case !enabled[i]:
+			answers[i].outcome.State = StateDisabled
+			continue
+		case open[i]:
+			answers[i].outcome.State, answers[i].outcome.Detail = StateOpen, "连续失败，暂停询问一会儿"
+			continue
+		}
+		wg.Go(func() {
+			start := time.Now()
+			answers[i].outcome.State = StateAsking
+			answers[i].outcome.Detail = "正在搜歌手"
+			searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
+			defer cancel()
 
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, totalBudget)
-	defer cancel()
-	searchCtx, stop := context.WithTimeout(ctx, searchTimeout)
-	candidates, err := lx.ArtistSongs(searchCtx, artist, limit)
-	stop()
-	if err != nil {
-		s.record(e, time.Since(start), err)
-		out.State, out.Detail = StateError, describe(err)
-		return nil, []Outcome{out}
+			var candidates []Candidate
+			var err error
+			if lx, ok := e.src.(*Lx); ok {
+				candidates, err = lx.ArtistSongs(searchCtx, artist, limit)
+			} else {
+				var found []Candidate
+				found, err = s.search(searchCtx, e.src, artist)
+				if err == nil {
+					for _, c := range found {
+						if names.ArtistMatch(c.Artist, artist) {
+							candidates = append(candidates, c)
+						}
+					}
+				}
+			}
+			answers[i].outcome.MS = time.Since(start).Milliseconds()
+			if err != nil {
+				s.record(e, time.Since(start), err)
+				state := StateError
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(searchCtx.Err(), context.DeadlineExceeded) {
+					state = StateTimeout
+				}
+				answers[i].outcome.State, answers[i].outcome.Detail = state, describe(err)
+				return
+			}
+			s.record(e, time.Since(start), nil)
+			answers[i].candidates = candidates[:min(limit, len(candidates))]
+			if len(answers[i].candidates) == 0 {
+				answers[i].outcome.State = StateMiss
+				answers[i].outcome.Detail = "没有找到这位歌手的歌曲"
+				return
+			}
+			answers[i].outcome.State = StateHit
+			answers[i].outcome.Detail = fmt.Sprintf("找到这位歌手的 %d 首在线歌曲", len(answers[i].candidates))
+			answers[i].outcome.Candidates = slices.Clone(answers[i].candidates[:min(shownPerSource, len(answers[i].candidates))])
+		})
 	}
-	if len(candidates) == 0 {
-		s.record(e, time.Since(start), nil)
-		out.State, out.Detail = StateMiss, "LX 没找到这位歌手的歌曲"
-		return nil, []Outcome{out}
-	}
+	wg.Wait()
 
-	candidates = s.OfferTemporary(candidates)
-	s.record(e, time.Since(start), nil)
-	out.Candidates = slices.Clone(candidates[:min(shownPerSource, len(candidates))])
-	out.State = StateHit
-	out.Detail = fmt.Sprintf("LX 找到这位歌手的 %d 首在线歌曲", len(candidates))
-	return candidates, []Outcome{out}
+	// Keep source preference order stable; deduplicate by title and singer across platforms.
+	var all []Candidate
+	seen := map[string]bool{}
+	for i := range answers {
+		for _, c := range answers[i].candidates {
+			key := names.Norm(c.Title) + "|" + names.Norm(c.Artist)
+			if c.Title == "" || c.ID == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			all = append(all, c)
+		}
+	}
+	all = all[:min(limit, len(all))]
+	all = s.OfferTemporary(all)
+
+	outs := make([]Outcome, 0, len(answers))
+	for i := range answers {
+		outs = append(outs, answers[i].outcome)
+	}
+	return all, outs
 }
 
 // FindArtist finds and resolves the first playable LX song for a singer. It also returns the

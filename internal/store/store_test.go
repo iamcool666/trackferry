@@ -231,3 +231,42 @@ func TestPruneKeepsTheFirstStartAndTheNewest(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+
+func TestLocalLibraryCleanupKeepsRemoteTracks(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "library.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	rows := []TrackRow{
+		{Path: "/music/local.flac", Root: "/music", Title: "本地歌曲"},
+		{Path: "fn:remote-guid", Root: "/music", GUID: "remote-guid", Title: "飞牛歌曲"},
+	}
+	if err := s.SaveTracks(ctx, 1, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DropUnseen(ctx, 2, "/music"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Tracks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].GUID != "remote-guid" {
+		t.Fatalf("DropUnseen removed or changed remote tracks: %+v", got)
+	}
+
+	if err := s.DropRootsExcept(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Tracks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].GUID != "remote-guid" {
+		t.Fatalf("DropRootsExcept removed remote tracks: %+v", got)
+	}
+}
