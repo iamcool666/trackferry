@@ -102,6 +102,9 @@ func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome)
 		pool = append(pool, answers[i].candidates...)
 	}
 	rand.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+	// Keep every recommendation available to the playback queue, not just the
+	// first candidate whose stream we can resolve now.
+	pool = s.OfferTemporary(pool)
 	ctx, cancel := context.WithTimeout(ctx, 2*totalBudget)
 	defer cancel()
 	for _, c := range pool {
@@ -133,13 +136,7 @@ func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome)
 			continue
 		}
 		f := &Found{Candidate: c, Stream: stream, Unprobed: unprobed(src)}
-		s.offMu.Lock()
-		if s.offered == nil {
-			s.offered = map[string]Candidate{}
-		}
-		s.offered[c.Key] = c
-		s.order = append(s.order, c.Key)
-		s.offMu.Unlock()
+		f.Queue = slices.Clone(pool)
 		return f, outcomes(answers)
 	}
 	return nil, outcomes(answers)
