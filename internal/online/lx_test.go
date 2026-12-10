@@ -147,3 +147,32 @@ func TestLxReadsPublicOnlinePlaylist(t *testing.T) {
 		t.Fatalf("song = %+v", p.Songs[0])
 	}
 }
+
+
+func TestLxRandomUsesDiscoverSceneAndReturnsPlayableIDs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/music/discover/scene" {
+			t.Errorf("random endpoint = %q", r.URL.Path)
+		}
+		if r.URL.Query().Get("preference") != "fresh" ||
+			r.URL.Query().Get("count") != "20" ||
+			r.URL.Query().Get("autoConvert") != "1" {
+			t.Errorf("random query = %s", r.URL.RawQuery)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"list": []map[string]any{
+			{"id":"tx_123", "name":"晴天", "singer":"周杰伦", "interval":"4:29", "source":"tx"},
+			{"id":"qishui_456", "name":"未转换歌曲", "singer":"歌手", "interval":"3:00", "source":"qishui"},
+			{"id":"kg_789", "name":"模特", "singer":"李荣浩", "interval":"5:08", "source":"kg"},
+		}})
+	}))
+	defer srv.Close()
+
+	l := &Lx{BaseURL: srv.URL + "/rest", User:"u", Password:"p", Client:srv.Client()}
+	got, err := l.Random(context.Background(), 20)
+	if err != nil { t.Fatal(err) }
+	if len(got) != 2 { t.Fatalf("random candidates = %+v", got) }
+	if got[0].ID != "tx_123" || got[0].Source != "lx" || got[0].Duration != 269*time.Second {
+		t.Fatalf("first candidate = %+v", got[0])
+	}
+	if got[1].ID != "kg_789" { t.Fatalf("second candidate = %+v", got[1]) }
+}
