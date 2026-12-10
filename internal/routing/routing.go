@@ -276,6 +276,12 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 	case intent.KindVersion:
 		prev, _ := ctx.Value(prevKey{}).(Previous)
 		if prev.Title != "" {
+			// Normalize a possibly misheard singer against the library's known
+			// alternate performers before filtering local and online candidates.
+			// For example, "信乐队" should resolve to the indexed "信乐团".
+			if normalized, ok := r.version(ctx, in, query); ok {
+				in = normalized
+			}
 			r.versionRoute(ctx, rt, in, query, prev)
 			return rt
 		}
