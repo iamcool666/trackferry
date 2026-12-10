@@ -44,3 +44,34 @@ func TestRandomMusicPhraseVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestRandomCustomPhrasesOnlyTriggerRandom(t *testing.T) {
+	groups := DefaultVoiceCommands()
+	var random VoiceCommandGroup
+	for _, group := range groups {
+		if group.ID == "random" {
+			random = group
+			break
+		}
+	}
+	if random.Title != "03 随机点歌" {
+		t.Fatalf("random group title = %q", random.Title)
+	}
+	for _, phrase := range []string{
+		"随机播放音乐", "随机放歌", "随机点歌", "随便听点音乐",
+		"放点音乐", "给我随机放歌", "给我放点音乐", "来点随机音乐",
+	} {
+		got := ParseVoiceCommand(phrase, groups)
+		if got.Kind != KindRandom {
+			t.Errorf("%q: got %#v, want random", phrase, got)
+		}
+	}
+	for i := range groups {
+		if groups[i].ID == "random" {
+			groups[i].Enabled = false
+		}
+	}
+	if got := ParseVoiceCommand("放点音乐", groups); got.Music() {
+		t.Fatalf("disabled random group still matched: %#v", got)
+	}
+}
