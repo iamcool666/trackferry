@@ -273,11 +273,12 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 		tr.Layer("library", rt.Layers[0])
 		return rt
 	case intent.KindVersion:
-		var ok bool
 		prev, _ := ctx.Value(prevKey{}).(Previous)
 		if prev.Title != "" {
-			rt.Because("上一首", "%s", strings.TrimSpace(prev.Title+" "+prev.Artist))
+			r.versionRoute(ctx, rt, in, query, prev)
+			return rt
 		}
+		var ok bool
 		if in, ok = r.version(ctx, in, query); !ok {
 			rt.Reason = "没有别的版本"
 			return rt
@@ -374,6 +375,80 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 	return rt
 }
 
+
+// versionRoute searches the library and every enabled online source together. The local
+// library has first priority; online results follow the configured source order.
+func (r *Router) versionRoute(ctx context.Context, rt *Route, in intent.Intent, query string, prev Previous) {
+	start := time.Now()
+	rt.Because("上一首", "%s", strings.TrimSpace(prev.Title+" "+prev.Artist))
+	if in.Artist != "" && names.SameArtist(in.Artist, prev.Artist) {
+		rt.Reason = "当前已经是这位歌手的版本"
+		rt.Because("没换版本", "%s", rt.Reason)
+		return
+	}
+
+	tried := slices.Clone(prev.Tried)
+	if prev.Artist != "" && !slices.ContainsFunc(tried, func(s string) bool { return names.SameArtist(s, prev.Artist) }) {
+		tried = append(tried, prev.Artist)
+	}
+	type onlineResult struct {
+		found *online.Found
+		outs  []online.Outcome
+	}
+	var result <-chan onlineResult
+	if r.Online != nil {
+		ch := make(chan onlineResult, 1)
+		result = ch
+		go func() {
+			f, outs := r.Online.FindOtherVersion(ctx, prev.Title, tried, in.Artist)
+			ch <- onlineResult{found: f, outs: outs}
+		}()
+	}
+
+	local := Layer{Name: "library", State: online.StateMiss, Candidates: []Candidate{}}
+	matches := r.Library.Song(prev.Title, "", query).Matches
+	for _, m := range matches {
+		if slices.ContainsFunc(tried, func(s string) bool { return names.SameArtist(s, m.Artist) }) {
+			continue
+		}
+		if in.Artist != "" && !names.ArtistMatch(m.Artist, in.Artist) {
+			continue
+		}
+		local.Candidates = append(local.Candidates, Candidate{Title: m.Title, Artist: m.Artist, DurationMS: m.DurationMS, Cover: m.Cover})
+		if !r.openable(m) {
+			local.State, local.Detail = online.StateError, "文件暂时读不到"
+			continue
+		}
+		local.State, local.Detail = online.StateHit, "曲库找到不同歌手的可播放版本"
+		rt.take(m)
+		break
+	}
+	local.MS = time.Since(start).Milliseconds()
+	if result != nil {
+		onlineFound := <-result
+		for _, o := range onlineFound.outs {
+			rt.Layers = append(rt.Layers, layer(o))
+		}
+		if rt.Decision == Native && onlineFound.found != nil {
+			rt.takeOnline(onlineFound.found)
+			rt.Because("选它", "曲库没有可播放的其他版本，按在线音源优先级选择第一个可播放版本")
+		}
+	}
+	rt.Layers = append([]Layer{local}, rt.Layers...)
+	if rt.Decision == Native {
+		rt.Reason = "没有找到其他可播放版本"
+		if local.State == online.StateError {
+			rt.Reason = "曲库中的其他版本暂时无法读取，线上也没有可播放版本"
+		}
+		return
+	}
+	if rt.Decision == Local {
+		rt.Because("选它", "优先使用曲库中尚未播放过的版本")
+	}
+	if rt.Decision == Online {
+		rt.Because("选它", "按音源优先级选择第一个可播放的不同版本")
+	}
+}
 
 func (rt *Route) takeOnline(f *online.Found) {
 	c := f.Candidate
