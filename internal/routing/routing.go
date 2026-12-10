@@ -874,18 +874,21 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 			rt.Basis, rt.Others = nil, nil
 			rt.takeOnline(result.found)
 			rt.Reason = ""
+			rt.onlineQueue = r.randomQueue(result.found.Queue, result.found.Candidate.Key, artistQueueTarget)
 			l.State = online.StateHit
-			l.Detail = "本地曲库与在线音源并行随机抽取，选中在线歌曲"
+			l.Detail = fmt.Sprintf("本地曲库与在线音源并行随机抽取，在线首播，另有 %d 首候选排队", len(rt.onlineQueue))
 			l.Candidates = []Candidate{{Title: result.found.Candidate.Title, Artist: result.found.Candidate.Artist,
 				DurationMS: result.found.Candidate.DurationMS, Cover: onlineCover(result.found.Candidate.ID)}}
-			rt.Because("选它", "本地曲库与所有已启用在线音源并行获取候选，随机选中在线可播放歌曲")
+			rt.Because("选它", "本地曲库与所有已启用在线音源并行获取候选，随机选中在线歌曲，其余可用候选加入连续队列")
 		} else if result.found == nil && !localPlayed {
 			rt.Reason = "本地曲库和在线音源都没有可随机播放的歌曲"
 			if len(result.outs) > 0 && result.outs[0].Detail != "" {
 				rt.Reason += "；" + result.outs[0].Detail
 			}
 		} else if result.found != nil && localPlayed {
-			rt.Because("随机来源", "本地曲库与在线音源均找到可播放歌曲，随机选中本地歌曲")
+			rt.onlineQueue = r.randomQueue(result.found.Queue, "", artistQueueTarget)
+			l.Detail = fmt.Sprintf("本地曲库首播，另有 %d 首在线候选排队", len(rt.onlineQueue))
+			rt.Because("随机来源", "本地曲库与在线音源均找到可播放歌曲，随机选中本地歌曲，在线候选加入连续队列")
 		}
 	}
 	if in.Kind == intent.KindArtist && onlineResult != nil {
@@ -950,6 +953,33 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 	}
 	l.MS = time.Since(start).Milliseconds()
 	rt.Layers = append([]Layer{l}, rt.Layers...)
+}
+
+// randomQueue turns the random discovery pool into temporary online queue entries.
+// The currently playing online song is excluded; a local first song excludes nothing.
+func (r *Router) randomQueue(candidates []online.Candidate, excludeKey string, limit int) []QueueSong {
+	if limit <= 0 {
+		return nil
+	}
+	offered := r.Online.OfferTemporary(candidates)
+	seen := map[string]bool{}
+	out := make([]QueueSong, 0, min(limit, len(offered)))
+	for _, c := range offered {
+		if c.Key == "" || c.Key == excludeKey || c.Title == "" {
+			continue
+		}
+		key := names.Norm(c.Title) + "|" + names.Norm(c.Artist)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, QueueSong{Online: c.Key, Title: c.Title, Artist: c.Artist,
+			Cover: onlineCover(c.ID), DurationMS: c.DurationMS})
+		if len(out) == limit {
+			break
+		}
+	}
+	return out
 }
 
 // artistQueue turns temporary LX candidates into queue entries, excluding songs already in the
