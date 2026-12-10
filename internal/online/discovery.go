@@ -44,7 +44,16 @@ func (s *Service) FindRandom(ctx context.Context, limit int) (*Found, []Outcome)
 		}
 		wg.Go(func() {
 			start := time.Now()
-			searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
+			// LX's discovery endpoint may fetch a recommendation feed and convert
+			// platform IDs before returning. The ordinary 2.2s search deadline is
+			// too short for that multi-provider work and caused false "no songs" results.
+			budget := searchTimeout
+			if _, ok := e.src.(interface {
+				Random(context.Context, int) ([]Candidate, error)
+			}); ok {
+				budget = 12 * time.Second
+			}
+			searchCtx, cancel := context.WithTimeout(ctx, budget)
 			defer cancel()
 			s.sem <- struct{}{}
 			var candidates []Candidate
