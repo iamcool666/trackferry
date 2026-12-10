@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"slices"
 	"strings"
 	"time"
@@ -785,6 +786,19 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 			ch <- artistSearch{candidates: candidates, outs: outs}
 		}()
 	}
+	type randomSearch struct {
+		found *online.Found
+		outs  []online.Outcome
+	}
+	var randomResult <-chan randomSearch
+	if in.Kind == intent.KindRandom && r.Online != nil {
+		ch := make(chan randomSearch, 1)
+		randomResult = ch
+		go func() {
+			found, outs := r.Online.FindRandom(ctx, 60)
+			ch <- randomSearch{found: found, outs: outs}
+		}()
+	}
 
 	artistIDs := []int64{}
 	if in.Kind == intent.KindArtist {
@@ -889,6 +903,24 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 			}
 		} else if len(result.outs) > 0 && !localPlayed {
 			rt.Reason += "；" + result.outs[0].Detail
+		}
+	}
+	if in.Kind == intent.KindRandom && randomResult != nil {
+		result := <-randomResult
+		for _, o := range result.outs {
+			rt.Layers = append(rt.Layers, layer(o))
+		}
+		if result.found != nil {
+			if !localPlayed || rand.Intn(2) == 1 {
+				rt.takeOnline(result.found)
+				rt.Reason = ""
+				rt.Because("选它", "本地与在线音源并行搜索，从可播放候选中随机选中在线歌曲")
+			} else {
+				l.Detail = "本地与在线音源均找到可播放歌曲，本次随机选中曲库歌曲"
+				rt.Because("补充候选", "在线音源也找到可播放歌曲，和本地随机候选一起参与选择")
+			}
+		} else if !localPlayed {
+			rt.Reason = "曲库和在线音源都没有可播放的随机歌曲"
 		}
 	}
 	l.MS = time.Since(start).Milliseconds()
