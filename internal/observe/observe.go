@@ -350,19 +350,13 @@ func (o *Observer) voiceCommandGroups(ctx context.Context) []intent.VoiceCommand
 			}
 		}
 		if hasAnchor {
-			defaults := intent.DefaultVoiceCommands()
-			for _, group := range defaults {
-				if group.ID == "random" {
-					merged := append(append([]string(nil), cleaned[i].Words...), group.Words...)
-					seen := map[string]bool{}
-					cleaned[i].Words = cleaned[i].Words[:0]
-					for _, word := range merged {
-						key := strings.TrimSpace(word)
-						if key == "" || seen[key] { continue }
-						seen[key] = true
-						cleaned[i].Words = append(cleaned[i].Words, word)
-					}
-					break
+			aliases := []string{"放一点音乐","放一些音乐","来点音乐","来一点音乐","播点音乐","播放点音乐","播放一点音乐","随便放点音乐","随便放一点音乐","随机来点音乐","来点歌","放点歌"}
+			seen := map[string]bool{}
+			for _, word := range cleaned[i].Words { seen[strings.TrimSpace(word)] = true }
+			for _, word := range aliases {
+				if !seen[word] {
+					cleaned[i].Words = append(cleaned[i].Words, word)
+					seen[word] = true
 				}
 			}
 		}
