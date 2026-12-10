@@ -132,6 +132,88 @@ func (l *Lx) get(ctx context.Context, method string, v url.Values, out any) erro
 }
 
 
+// Random asks LXServer's own discovery radio for a fresh, already-converted playable pool.
+// The endpoint converts Qishui discovery tracks to supported music platforms; TrackFerry then
+// resolves the selected platform ID through LXServer's normal Subsonic stream endpoint.
+func (l *Lx) Random(ctx context.Context, limit int) ([]Candidate, error) {
+	if limit <= 0 {
+		limit = 40
+	}
+	base := strings.TrimSuffix(strings.TrimSuffix(l.BaseURL, "/rest"), "/")
+	u, err := url.Parse(base + "/api/music/discover/scene")
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("count", fmt.Sprint(min(max(limit, 1), 30)))
+	q.Set("preference", "fresh")
+	q.Set("autoConvert", "1")
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := l.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, httpError(resp.StatusCode)
+	}
+	var payload struct {
+		List []struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Singer   string `json:"singer"`
+			Interval string `json:"interval"`
+		} `json:"list"`
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, lxMaxBody)).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("读取洛雪随机推荐失败：%w", err)
+	}
+	if len(payload.List) == 0 {
+		if payload.Error != "" {
+			return nil, errors.New(payload.Error)
+		}
+		return nil, errors.New("洛雪随机推荐没有返回可播放歌曲")
+	}
+	seen := make(map[string]bool)
+	out := make([]Candidate, 0, min(limit, len(payload.List)))
+	for _, song := range payload.List {
+		id := strings.TrimSpace(song.ID)
+		if id == "" || song.Name == "" || !IsOnlineID(id) || seen[id] {
+			continue // Ignore unconverted Qishui tracks: they cannot be streamed by /rest/stream.
+		}
+		seen[id] = true
+		var duration time.Duration
+		if song.Interval != "" {
+			parts := strings.Split(song.Interval, ":")
+			if len(parts) == 2 {
+				minutes, e1 := time.ParseDuration(parts[0] + "m")
+				seconds, e2 := time.ParseDuration(parts[1] + "s")
+				if e1 == nil && e2 == nil {
+					duration = minutes + seconds
+				}
+			}
+		}
+		out = append(out, Candidate{
+			Source: "lx", ID: id, Title: song.Name, Artist: song.Singer,
+			Duration: duration, DurationMS: duration.Milliseconds(), Note: lxNote(id, ""),
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("洛雪随机推荐没有可转换的在线歌曲")
+	}
+	return out, nil
+}
+
 // Search implements Source. Every platform is asked at once, so none holds the others up, but
 // the answers are kept in a fixed order of preference rather than whoever replies first: the
 // platforms are asked best-first, and a fast platform with a cover or a live cut no longer wins
