@@ -281,6 +281,17 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 		}
 		var ok bool
 		if in, ok = r.version(ctx, in, query); !ok {
+			if prev.Title != "" && r.Online != nil {
+				found, outs := r.Online.FindOtherVersion(ctx, prev.Title, prev.Tried, "")
+				for _, o := range outs {
+					rt.Layers = append(rt.Layers, layer(o))
+				}
+				if found != nil {
+					rt.takeOnline(found)
+					rt.Because("选它", "按已配置音源优先级，找到第一个可播放的不同版本")
+					return rt
+				}
+			}
 			rt.Reason = "没有别的版本"
 			return rt
 		}
