@@ -95,6 +95,7 @@ type Session struct {
 type Error struct {
 	Kind   string // network, expired, auth, upstream, protocol
 	Detail string
+	Code   int // Xiaomi's business code, when the response includes one
 }
 
 func (e *Error) Error() string { return e.Kind + ": " + e.Detail }
@@ -119,6 +120,14 @@ func KindOf(err error) string {
 		return e.Kind
 	}
 	return KindNetwork
+}
+
+// Hiccup identifies Xiaomi's intermittent conversation API response code 999.
+// It is an upstream fault, not an expired login or an account restriction. The
+// caller should retry once immediately instead of backing off.
+func Hiccup(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Kind == KindUpstream && e.Code == 999
 }
 
 // NewDeviceID returns a random client device id, kept for the life of a linked account.
@@ -445,7 +454,10 @@ func (c *Client) Conversations(ctx context.Context, s Session, deviceID, hardwar
 		return nil, errf(KindProtocol, "conversation: %.80q", body)
 	}
 	if outer.Code != 0 {
-		return nil, errf(KindUpstream, "conversation: code %d %s", outer.Code, outer.Message)
+		return nil, &Error{
+			Kind: KindUpstream, Code: outer.Code,
+			Detail: fmt.Sprintf("conversation: code %d %s", outer.Code, outer.Message),
+		}
 	}
 	if outer.Data == "" {
 		return []Record{}, nil
