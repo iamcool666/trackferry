@@ -105,6 +105,9 @@ type Outcome struct {
 type Found struct {
 	Candidate Candidate
 	Stream    Stream
+	// Queue contains the other random candidates offered alongside this playable song.
+	// It is used by voice random-playback to build a continuous queue.
+	Queue     []Candidate
 	Near      bool // only if a character was misheard
 	// Unprobed is a stream taken as it is, without being asked what it holds. Its source
 	// vouches for it: the platforms hand out their own encodings (a 酷我 .mflac, a 酷狗 MP3
