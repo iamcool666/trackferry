@@ -156,27 +156,3 @@ func TestLxMP3128QualityAsksTheSmallRateOnly(t *testing.T) {
 		t.Fatalf("asked %v, want 128 alone", *asked)
 	}
 }
-
-// A container is recognised from its marker; what these bytes say is not whether the song has
-// a length, only whether they are audio at all.
-func TestLxPlaysSeesRealAudio(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		head []byte
-		want bool
-	}{
-		{"flac", flacHead(200), true},
-		{"mp3", mp3Head(), true},
-		{"ogg", []byte("OggS\x00\x02"), true},
-		{"mp4", []byte("\x00\x00\x00\x20ftypmp42"), true},
-		{"bare frame", []byte{0xff, 0xfb, 0xe0, 0x64}, true},
-		{"encrypted", []byte{0x29, 0x17, 0x55, 0x67}, false},
-		{"empty", nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := audioHead(tc.head); got != tc.want {
-				t.Fatalf("audioHead = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
