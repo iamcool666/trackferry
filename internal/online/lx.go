@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -229,58 +228,6 @@ func (l *Lx) Search(ctx context.Context, q string) ([]Candidate, error) {
 	}
 	if len(out) == 0 && firstErr != nil {
 		return nil, firstErr
-	}
-	return out, nil
-}
-
-// Random asks LXServer's discover scene endpoint for an automatically converted pool.
-func (l *Lx) Random(ctx context.Context, limit int) ([]Candidate, error) {
-	if limit <= 0 { limit = 20 }
-	if limit > 30 { limit = 30 }
-	u, err := url.Parse(strings.TrimSuffix(l.BaseURL, "/rest") + "/api/music/discover/scene")
-	if err != nil { return nil, err }
-	q := u.Query()
-	q.Set("preference", "fresh")
-	q.Set("count", fmt.Sprint(limit))
-	q.Set("autoConvert", "1")
-	u.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil { return nil, err }
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := l.Client.Do(req)
-	if err != nil { return nil, err }
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK { return nil, httpError(resp.StatusCode) }
-	var payload struct {
-		List []struct {
-			ID string `json:"id"`
-			Name string `json:"name"`
-			Singer string `json:"singer"`
-			Interval string `json:"interval"`
-			Source string `json:"source"`
-			NeedsConvert bool `json:"needsConvert"`
-		} `json:"list"`
-		Error string `json:"error"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, lxMaxBody)).Decode(&payload); err != nil {
-		return nil, errors.New("洛雪随机推荐返回的内容读不懂")
-	}
-	if payload.Error != "" { return nil, errors.New(payload.Error) }
-	out := make([]Candidate, 0, min(limit, len(payload.List)))
-	for _, song := range payload.List {
-		id := strings.TrimSpace(song.ID)
-		platform := lxPlatformOf(id)
-		if id == "" || platform == "" || song.NeedsConvert { continue }
-		duration := time.Duration(0)
-		if parts := strings.Split(song.Interval, ":"); len(parts) == 2 {
-			minutes, e1 := strconv.Atoi(parts[0]); seconds, e2 := strconv.Atoi(parts[1])
-			if e1 == nil && e2 == nil && seconds >= 0 && seconds < 60 {
-				duration = time.Duration(minutes*60+seconds) * time.Second
-			}
-		}
-		out = append(out, Candidate{Source:"lx", ID:id, Title:song.Name, Artist:song.Singer,
-			Duration:duration, DurationMS:duration.Milliseconds(), Member:true, Note:LxName(platform)})
-		if len(out) >= limit { break }
 	}
 	return out, nil
 }
