@@ -273,3 +273,44 @@ func TestRunTellsHowItEnded(t *testing.T) {
 		sp.mu.Unlock()
 	}
 }
+
+type songQueueExtensionDecider struct {
+	ext routing.SongQueueExtension
+}
+
+func (songQueueExtensionDecider) Decide(context.Context, intent.Intent, string) *routing.Route {
+	return nil
+}
+func (d songQueueExtensionDecider) ExtendSongQueue(context.Context, *routing.Route) routing.SongQueueExtension {
+	return d.ext
+}
+
+func TestDeferredSongQueueExtensionAppendsWithoutReplacingCurrent(t *testing.T) {
+	rt := routing.ForTest("当前歌曲", "周杰伦")
+	d := &Dispatcher{
+		Router: songQueueExtensionDecider{ext: routing.SongQueueExtension{
+			LocalIDs: []int64{22},
+			Online: []routing.QueueSong{{Online: "lx:33", Title: "七里香", Artist: "周杰伦"}},
+		}},
+		queues: map[string]*queue{},
+	}
+	q := &queue{dev: "d1", ids: []int64{11}, order: []int64{11}, solo: true, extending: true}
+	d.queues["d1"] = q
+	d.extendSongQueue(rt, q)
+	if !slices.Equal(q.ids, []int64{11, 22, -1}) || !slices.Equal(q.order, q.ids) {
+		t.Fatalf("extension should append after current: ids=%v order=%v", q.ids, q.order)
+	}
+	if q.solo || q.extending || q.outside[-1].Online != "lx:33" {
+		t.Fatalf("extension did not activate the queue: %+v", q)
+	}
+}
+
+func TestDeferredSongQueueExtensionEndsIfNothingFoundAfterSong(t *testing.T) {
+	d := &Dispatcher{Router: songQueueExtensionDecider{}, queues: map[string]*queue{}}
+	q := &queue{dev: "d1", ids: []int64{11}, solo: true, extending: true, waiting: true, turn: 1}
+	d.queues["d1"] = q
+	d.extendSongQueue(routing.ForTest("当前歌曲", "周杰伦"), q)
+	if d.queues["d1"] != nil {
+		t.Fatal("an empty extension should finish the one-song queue after it has ended")
+	}
+}
