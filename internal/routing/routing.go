@@ -1074,7 +1074,7 @@ func (r *Router) ExtendSongQueue(ctx context.Context, rt *Route) SongQueueExtens
 	}
 	const maxMore = artistQueueTarget - 1
 	seen := map[string]bool{}
-	mark := func(title, artist string) bool {
+	mark := func(title string) bool {
 		key := names.Norm(title)
 		if key == "" || seen[key] {
 			return false
@@ -1082,7 +1082,7 @@ func (r *Router) ExtendSongQueue(ctx context.Context, rt *Route) SongQueueExtens
 		seen[key] = true
 		return true
 	}
-	mark(rt.Title, rt.Artist)
+	mark(rt.Title)
 
 	switch rt.Decision {
 	case Local:
@@ -1093,7 +1093,7 @@ func (r *Router) ExtendSongQueue(ctx context.Context, rt *Route) SongQueueExtens
 				continue
 			}
 			t, ok := r.Library.Track(id)
-			if !ok || !names.ArtistMatch(t.Artist, rt.Artist) || !mark(t.Title, t.Artist) {
+			if !ok || !names.ArtistMatch(t.Artist, rt.Artist) || !mark(t.Title) {
 				continue
 			}
 			others = append(others, id)
@@ -1112,7 +1112,7 @@ func (r *Router) ExtendSongQueue(ctx context.Context, rt *Route) SongQueueExtens
 			if len(out.LocalIDs)+len(out.Online) >= maxMore {
 				break
 			}
-			if c.Restricted || c.ID == "" || !names.ArtistMatch(c.Artist, rt.Artist) || !mark(c.Title, c.Artist) {
+			if c.Restricted || c.ID == "" || !names.ArtistMatch(c.Artist, rt.Artist) || !mark(c.Title) {
 				continue
 			}
 			out.Online = append(out.Online, QueueSong{Online: c.Key, Title: c.Title, Artist: c.Artist,
