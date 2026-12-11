@@ -314,3 +314,22 @@ func TestDeferredSongQueueExtensionEndsIfNothingFoundAfterSong(t *testing.T) {
 		t.Fatal("an empty extension should finish the one-song queue after it has ended")
 	}
 }
+
+func TestExtendsSingerQueueForSongAndSwitchedVersion(t *testing.T) {
+	local := &routing.Route{Decision: routing.Local, Artist: "王菲"}
+	online := &routing.Route{Decision: routing.Online, Source: "kuwo", Artist: "王菲"}
+	for _, kind := range []string{intent.KindSong, intent.KindVersion} {
+		if !extendsSingerQueue(intent.Intent{Kind: kind}, local) {
+			t.Errorf("%s local route should build a fresh singer queue", kind)
+		}
+		if !extendsSingerQueue(intent.Intent{Kind: kind}, online) {
+			t.Errorf("%s online route should build a fresh singer queue", kind)
+		}
+	}
+	if extendsSingerQueue(intent.Intent{Kind: intent.KindVersion}, &routing.Route{Decision: routing.Native, Artist: "王菲"}) {
+		t.Fatal("native route must not replace the previous queue")
+	}
+	if extendsSingerQueue(intent.Intent{Kind: intent.KindVersion}, &routing.Route{Decision: routing.Online}) {
+		t.Fatal("route without a reliable singer must not expand")
+	}
+}
