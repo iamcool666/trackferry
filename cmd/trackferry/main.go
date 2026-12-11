@@ -459,6 +459,8 @@ func serve() error {
 	filler := fill.New(lib, st, sources, log)
 	go filler.Run(ctx)
 	router.LoadSettings(ctx, st)
+	// Keep one ten-song LX metadata batch ready before the first random-play command.
+	sources.StartRandomCache(ctx)
 	kept, err := openCache(cfg.DataDir, cacheLimit(ctx, st), log)
 	if err != nil {
 		log.Warn("缓存　打不开，这次不用", "原因", err)
@@ -476,6 +478,7 @@ func serve() error {
 		return d.Name
 	}
 	dispatcher := &takeover.Dispatcher{Live: hub, Name: speakerName, Engine: engine, Store: st, Router: router, Streams: streams, Log: log, RouteLog: routeLogger, SilentWhenMissing: true,
+		RandomOnline: router.RandomQueueBatch,
 		MP3: func(id string) bool {
 			if streams.MP3 == nil {
 				return false

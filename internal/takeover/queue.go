@@ -12,6 +12,7 @@ import (
 
 	"trackferry/internal/library"
 	"trackferry/internal/live"
+	"trackferry/internal/names"
 	"trackferry/internal/routing"
 	"trackferry/internal/store"
 )
@@ -28,6 +29,9 @@ const (
 // queue is a list being played on a speaker, one song after another.
 type queue struct {
 	dev, hardware, list string
+	random              bool
+	randomBatchEnd      int
+	randomRefreshing    bool
 	ids                 []int64
 	pos                 int
 	turn                int    // which start is the current one
@@ -977,7 +981,73 @@ func (d *Dispatcher) play(ctx context.Context, q *queue, rt *routing.Route, over
 		return errors.New("没能开始：" + err.Error())
 	}
 	d.warm(q)
+	d.refreshRandomQueueIfNeeded(q)
 	return nil
+}
+
+// refreshRandomQueueIfNeeded starts preparing the next ten LX metadata entries when the
+// current batch's last song starts. It never resolves their stream URLs.
+func (d *Dispatcher) refreshRandomQueueIfNeeded(q *queue) {
+	if d.RandomOnline == nil {
+		return
+	}
+	d.mu.Lock()
+	if d.queues[q.dev] != q || !q.random || q.randomRefreshing ||
+		q.pos != q.randomBatchEnd || q.turn == 0 {
+		d.mu.Unlock()
+		return
+	}
+	q.randomRefreshing = true
+	turn, at := q.turn, q.pos
+	d.mu.Unlock()
+	go d.extendRandomQueue(q, turn, at)
+}
+
+func (d *Dispatcher) extendRandomQueue(q *queue, turn, at int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	songs := d.RandomOnline(ctx, 10)
+	cancel()
+	q.move.Lock()
+	defer q.move.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.queues[q.dev] != q || q.turn != turn || q.pos != at {
+		q.randomRefreshing = false
+		return
+	}
+	seen := map[string]bool{}
+	for _, item := range q.outside {
+		seen[names.Norm(item.Title)+"|"+names.Norm(item.Artist)] = true
+	}
+	if q.first != nil {
+		seen[names.Norm(q.first.Title)+"|"+names.Norm(q.first.Artist)] = true
+	}
+	if q.outside == nil {
+		q.outside = map[int64]Item{}
+	}
+	for _, song := range songs {
+		key := names.Norm(song.Title)+"|"+names.Norm(song.Artist)
+		if song.Online == "" || song.Title == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		id := int64(-1)
+		for q.outside[id].Online != "" {
+			id--
+		}
+		q.outside[id] = Item{Online: song.Online, Title: song.Title, Artist: song.Artist,
+			Cover: song.Cover, DurationMS: song.DurationMS}
+		q.ids = append(q.ids, id)
+		q.order = append(q.order, id)
+	}
+	if len(q.ids) > at+1 {
+		q.randomBatchEnd = len(q.ids)-1
+		q.solo = false
+	} else {
+		// Do not hammer LX on every repeat if this batch had no fresh songs.
+		q.randomBatchEnd = -1
+	}
+	q.randomRefreshing = false
 }
 
 func (d *Dispatcher) name(dev string) string {

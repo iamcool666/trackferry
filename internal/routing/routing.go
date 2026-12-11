@@ -804,14 +804,21 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 		}()
 	}
 	type randomSearch struct {
-		found *online.Found
-		outs  []online.Outcome
+		found     *online.Found
+		outs      []online.Outcome
+		candidates []online.Candidate
+		cached    bool
+		localOnly bool
 	}
 	var randomResult <-chan randomSearch
 	if in.Kind == intent.KindRandom && r.Online != nil {
 		ch := make(chan randomSearch, 1)
 		randomResult = ch
 		go func() {
+			if candidates := r.Online.TakeRandomCache(); len(candidates) > 0 {
+				ch <- randomSearch{candidates: candidates, cached: true}
+				return
+			}
 			found, outs := r.Online.FindRandom(ctx, 60)
 			ch <- randomSearch{found: found, outs: outs}
 		}()
@@ -867,7 +874,34 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 		for _, o := range result.outs {
 			rt.Layers = append(rt.Layers, layer(o))
 		}
-		if result.found != nil && (!localPlayed || rand.Intn(2) == 0) {
+		if result.cached {
+			pool := r.Online.OfferTemporary(result.candidates)
+			if localPlayed && rand.Intn(2) != 0 {
+				// Keep the local song first. The nine LX entries remain metadata-only
+				// until each one is actually reached by the queue.
+				result.found = &online.Found{Queue: pool}
+				result.localOnly = true
+			} else {
+				rand.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+				for _, candidate := range pool {
+					found, err := r.Online.Take(ctx, candidate.Key)
+					if err == nil {
+						found.Queue = pool
+						result.found = found
+						break
+					}
+				}
+				if result.found == nil {
+					// A stale or unplayable standby pool must never block the old
+					// multi-source random route.
+					result.found, result.outs = r.Online.FindRandom(ctx, 60)
+					for _, o := range result.outs {
+						rt.Layers = append(rt.Layers, layer(o))
+					}
+				}
+			}
+		}
+		if result.found != nil && !result.localOnly {
 			// The route may already hold the local random draw; clear its local identity
 			// before replacing it with the online selection.
 			rt.match, rt.TrackID, rt.Path, rt.Album = nil, 0, "", ""
@@ -877,7 +911,7 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 			current := result.found.Candidate
 			rt.onlineQueue = append([]QueueSong{{Online: current.Key, Title: current.Title, Artist: current.Artist,
 				Cover: onlineCover(current.ID), DurationMS: current.DurationMS}},
-				r.randomQueue(result.found.Queue, current.Key, artistQueueTarget-1)...)
+				r.randomQueue(result.found.Queue, current.Key, 9)...)
 			l.State = online.StateHit
 			l.Detail = fmt.Sprintf("本地曲库与在线音源并行随机抽取，在线首播，另有 %d 首候选排队", len(rt.onlineQueue))
 			l.Candidates = []Candidate{{Title: result.found.Candidate.Title, Artist: result.found.Candidate.Artist,
@@ -892,7 +926,7 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 			// Include the currently playing local song as queue slot zero. The
 			// dispatcher advances from q.pos, so future online songs follow it.
 			rt.queue, rt.order = []int64{rt.TrackID}, []int64{rt.TrackID}
-			rt.onlineQueue = r.randomQueue(result.found.Queue, "", artistQueueTarget)
+			rt.onlineQueue = r.randomQueue(result.found.Queue, "", 9)
 			l.Detail = fmt.Sprintf("本地曲库首播，另有 %d 首在线候选排队", len(rt.onlineQueue))
 			rt.Because("随机来源", "本地曲库与在线音源均找到可播放歌曲，随机选中本地歌曲，在线候选加入连续队列")
 		}
@@ -963,6 +997,18 @@ func (r *Router) pick(ctx context.Context, rt *Route, in intent.Intent) {
 
 // randomQueue turns the random discovery pool into temporary online queue entries.
 // The currently playing online song is excluded; a local first song excludes nothing.
+// RandomQueueBatch prepares the next ten LX queue entries without resolving their streams.
+func (r *Router) RandomQueueBatch(ctx context.Context, limit int) []QueueSong {
+	if r.Online == nil {
+		return nil
+	}
+	candidates, err := r.Online.RandomBatch(ctx, limit)
+	if err != nil {
+		return nil
+	}
+	return r.randomQueue(candidates, "", limit)
+}
+
 func (r *Router) randomQueue(candidates []online.Candidate, excludeKey string, limit int) []QueueSong {
 	if limit <= 0 {
 		return nil

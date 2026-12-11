@@ -333,3 +333,28 @@ func TestExtendsSingerQueueForSongAndSwitchedVersion(t *testing.T) {
 		t.Fatal("route without a reliable singer must not expand")
 	}
 }
+
+func TestRandomQueueAppendsNextBatchOnlyToTheStillActiveQueue(t *testing.T) {
+	d, _, q, _ := queueSetup(t)
+	q.random, q.randomBatchEnd, q.turn, q.pos = true, 0, 4, 0
+	q.first = routing.ForTest("当前歌曲", "歌手")
+	q.outside = map[int64]Item{-1: {Online: "lx:1", Title: "重复歌", Artist: "歌手"}}
+	d.RandomOnline = func(context.Context, int) []routing.QueueSong {
+		return []routing.QueueSong{
+			{Online: "lx:2", Title: "重复歌", Artist: "歌手"},
+			{Online: "lx:3", Title: "新歌", Artist: "歌手"},
+		}
+	}
+	d.extendRandomQueue(q, 4, 0)
+	if len(q.ids) != 5 || q.randomBatchEnd != 4 || q.outside[-2].Online != "lx:3" {
+		t.Fatalf("unexpected appended batch: ids=%v end=%d outside=%+v", q.ids, q.randomBatchEnd, q.outside)
+	}
+	old := q
+	d.mu.Lock()
+	d.queues["d1"] = &queue{dev: "d1", ids: []int64{99}}
+	d.mu.Unlock()
+	d.extendRandomQueue(old, 4, 0)
+	if len(old.ids) != 5 {
+		t.Fatal("stale batch changed a replaced queue", old.ids)
+	}
+}

@@ -82,6 +82,8 @@ type Dispatcher struct {
 
 	// Random draws songs of the library to go on with; optional.
 	Random func(n int) []int64
+	// RandomOnline fetches the next LX metadata batch when a random queue reaches its last song.
+	RandomOnline func(context.Context, int) []routing.QueueSong
 }
 
 type lastSong struct {
@@ -469,6 +471,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 				stage(store.StageNative, "could not start takeover")
 				return
 			}
+			d.refreshRandomQueueIfNeeded(q)
 			stage(store.StageTakenOver, rt.Source)
 			return
 		}
@@ -603,7 +606,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	} else {
 		ids, onlineSongs := rt.Queue(), rt.OnlineQueue()
 		if (len(ids) > 0 || len(onlineSongs) > 0) && d.Next != nil {
-			q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: slices.Clone(ids), order: slices.Clone(rt.Order())}
+			q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: slices.Clone(ids), order: slices.Clone(rt.Order()), first: rt, random: in.Kind == intent.KindRandom}
 			if q.order == nil {
 				q.order = slices.Clone(ids)
 			}
@@ -618,6 +621,9 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 			}
 			if at := slices.Index(q.order, rt.TrackID); at >= 0 && d.PlayMode(bg, c.DeviceID) == ModeLoop {
 				q.ids, q.pos = slices.Clone(q.order), at
+			}
+			if q.random {
+				q.randomBatchEnd = len(q.ids) - 1
 			}
 			req.Ended = d.follow(q)
 		} else {

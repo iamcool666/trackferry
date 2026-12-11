@@ -161,6 +161,9 @@ type Service struct {
 	offered map[string]Candidate // shown by Search, until picked
 	order   []string
 
+	randomMu    sync.Mutex
+	randomCache []Candidate // LX metadata only; stream URLs are never cached
+
 	quality atomic.Value // Quality
 	techMu  sync.Mutex
 	tech    map[string]Tech // what each played song really was

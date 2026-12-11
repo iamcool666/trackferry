@@ -106,3 +106,43 @@ func TestFindArtistCandidatesFromSourceOnlySearchesSelectedSource(t *testing.T) 
 		t.Fatalf("source calls: kuwo=%d netease=%d", kuwo.calls.Load(), netease.calls.Load())
 	}
 }
+
+type randomCacheTestSource struct {
+	calls atomic.Int32
+	resolved atomic.Int32
+}
+
+func (s *randomCacheTestSource) Name() string { return "lx" }
+func (s *randomCacheTestSource) Search(context.Context, string) ([]Candidate, error) { return nil, nil }
+func (s *randomCacheTestSource) Resolve(context.Context, Candidate) (string, error) {
+	s.resolved.Add(1)
+	return "https://audio.invalid/should-not-be-resolved-during-cache", nil
+}
+func (s *randomCacheTestSource) Random(_ context.Context, limit int) ([]Candidate, error) {
+	s.calls.Add(1)
+	out := make([]Candidate, 0, limit)
+	for i := 0; i < limit; i++ {
+		out = append(out, Candidate{Source: "lx", ID: fmt.Sprint(i+1), Title: fmt.Sprintf("歌曲%d", i+1), Artist: "歌手"})
+	}
+	return out, nil
+}
+
+func TestRandomCachePreparesTenMetadataEntriesWithoutResolvingStreams(t *testing.T) {
+	src := &randomCacheTestSource{}
+	s := New(slog.New(slog.DiscardHandler), nil, src)
+	if err := s.RefreshRandomCache(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	batch := s.TakeRandomCache()
+	if len(batch) != 10 || src.calls.Load() != 1 || src.resolved.Load() != 0 {
+		t.Fatalf("metadata batch=%d discovery calls=%d stream resolutions=%d", len(batch), src.calls.Load(), src.resolved.Load())
+	}
+	for i, c := range batch {
+		if c.Key != "lx:"+c.ID || c.Title == "" || c.Artist == "" {
+			t.Fatalf("candidate %d is not ready for later Take: %+v", i, c)
+		}
+	}
+	if again := s.TakeRandomCache(); len(again) != 0 {
+		t.Fatalf("prepared batch should be consumed once: %+v", again)
+	}
+}
