@@ -358,6 +358,13 @@ func (d *Dispatcher) Halt(dev string) {
 	}
 }
 
+// extendsSingerQueue applies the deferred singer expansion to a newly selected song,
+// including a successful "another version" replacement.
+func extendsSingerQueue(in intent.Intent, rt *routing.Route) bool {
+	return rt != nil && (in.Kind == intent.KindSong || in.Kind == intent.KindVersion) &&
+		rt.Artist != "" && (rt.Decision == routing.Local || rt.Decision == routing.Online)
+}
+
 // OnCommand is the observer callback.
 func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, mode string) {
 	ctx, current, done := d.begin(ctx, c.DeviceID)
@@ -518,7 +525,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	} else if in.Kind == intent.KindArtist || in.Kind == intent.KindRandom {
 		d.Forget(c.DeviceID)
 	}
-	if in.Kind == intent.KindSong && rt.Artist != "" && (rt.Decision == routing.Local || rt.Decision == routing.Online) {
+	if extendsSingerQueue(in, rt) {
 		rt.List = rt.Artist + "的歌"
 	}
 	save := func() {
@@ -581,7 +588,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	}
 	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, Trace: tr, Answer: utf8.RuneCountInString(c.Answer)}
 	var extendQueue *queue
-	if in.Kind == intent.KindSong && rt.Artist != "" && (rt.Decision == routing.Local || rt.Decision == routing.Online) {
+	if extendsSingerQueue(in, rt) {
 		// Start with the selected song only. The singer search begins after Start succeeds.
 		rt.List = rt.Artist + "的歌"
 		q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, solo: true, extending: true, first: rt}
