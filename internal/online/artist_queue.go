@@ -50,6 +50,12 @@ func (s *Service) FindArtistCandidatesFromSource(ctx context.Context, sourceName
 		}
 		return nil
 	}
+	for _, e := range s.srcs {
+		if e.src.Name() == sourceName {
+			s.record(e, time.Since(time.Now().Add(-searchTimeout)), nil)
+			break
+		}
+	}
 	for i := range candidates {
 		candidates[i].Source = sourceName
 	}
