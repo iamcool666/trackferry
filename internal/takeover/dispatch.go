@@ -577,27 +577,42 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		return
 	}
 	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, Trace: tr, Answer: utf8.RuneCountInString(c.Answer)}
-	ids, onlineSongs := rt.Queue(), rt.OnlineQueue()
-	if (len(ids) > 0 || len(onlineSongs) > 0) && d.Next != nil {
-		q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: slices.Clone(ids), order: slices.Clone(rt.Order())}
-		if q.order == nil {
-			q.order = slices.Clone(ids)
+	var extendQueue *queue
+	if in.Kind == intent.KindSong && rt.Artist != "" && (rt.Decision == routing.Local || rt.Decision == routing.Online) {
+		// Start with the selected song only. The singer search begins after Start succeeds.
+		rt.List = rt.Artist + "的歌"
+		q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, solo: true, extending: true, first: rt}
+		if rt.TrackID > 0 {
+			q.ids = []int64{rt.TrackID}
+		} else {
+			q.ids = []int64{0}
 		}
-		for i, song := range onlineSongs {
-			id := -int64(i + 1)
-			q.ids = append(q.ids, id)
-			q.order = append(q.order, id)
-			if q.outside == nil {
-				q.outside = map[int64]Item{}
-			}
-			q.outside[id] = Item{Online: song.Online, Title: song.Title, Artist: song.Artist, Cover: song.Cover, DurationMS: song.DurationMS}
-		}
-		if at := slices.Index(q.order, rt.TrackID); at >= 0 && d.PlayMode(bg, c.DeviceID) == ModeLoop {
-			q.ids, q.pos = slices.Clone(q.order), at
-		}
+		q.order = slices.Clone(q.ids)
 		req.Ended = d.follow(q)
+		extendQueue = q
 	} else {
-		req.Ended = d.After(c.DeviceID, hardware, rt.TrackID, rt, false)
+		ids, onlineSongs := rt.Queue(), rt.OnlineQueue()
+		if (len(ids) > 0 || len(onlineSongs) > 0) && d.Next != nil {
+			q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: slices.Clone(ids), order: slices.Clone(rt.Order())}
+			if q.order == nil {
+				q.order = slices.Clone(ids)
+			}
+			for i, song := range onlineSongs {
+				id := -int64(i + 1)
+				q.ids = append(q.ids, id)
+				q.order = append(q.order, id)
+				if q.outside == nil {
+					q.outside = map[int64]Item{}
+				}
+				q.outside[id] = Item{Online: song.Online, Title: song.Title, Artist: song.Artist, Cover: song.Cover, DurationMS: song.DurationMS}
+			}
+			if at := slices.Index(q.order, rt.TrackID); at >= 0 && d.PlayMode(bg, c.DeviceID) == ModeLoop {
+				q.ids, q.pos = slices.Clone(q.order), at
+			}
+			req.Ended = d.follow(q)
+		} else {
+			req.Ended = d.After(c.DeviceID, hardware, rt.TrackID, rt, false)
+		}
 	}
 	if _, err := d.Engine.Start(ctx, req); err != nil {
 		d.Drop(c.DeviceID)
@@ -607,6 +622,9 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		return
 	}
 	unquiet(false) // the run has it now
+	if extendQueue != nil {
+		go d.extendSongQueue(rt, extendQueue)
+	}
 	stage(store.StageTakenOver, rt.Source)
 }
 
