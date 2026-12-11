@@ -1075,8 +1075,8 @@ func (r *Router) ExtendSongQueue(ctx context.Context, rt *Route) SongQueueExtens
 	const maxMore = artistQueueTarget - 1
 	seen := map[string]bool{}
 	mark := func(title, artist string) bool {
-		key := names.Norm(title) + "|" + names.Norm(artist)
-		if key == "|" || seen[key] {
+		key := names.Norm(title)
+		if key == "" || seen[key] {
 			return false
 		}
 		seen[key] = true
