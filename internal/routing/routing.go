@@ -1127,7 +1127,7 @@ func (r *Router) ExtendSongQueue(ctx context.Context, rt *Route) SongQueueExtens
 			if len(out.Online) >= maxMore {
 				break
 			}
-			if c.Restricted || c.ID == "" || !names.ArtistMatch(c.Artist, rt.Artist) || !mark(c.Title, c.Artist) {
+			if c.Restricted || c.ID == "" || !names.ArtistMatch(c.Artist, rt.Artist) || !mark(c.Title) {
 				continue
 			}
 			out.Online = append(out.Online, QueueSong{Online: c.Key, Title: c.Title, Artist: c.Artist,
