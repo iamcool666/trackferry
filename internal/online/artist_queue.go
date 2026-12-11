@@ -22,6 +22,7 @@ func (s *Service) FindArtistCandidatesFromSource(ctx context.Context, sourceName
 		return nil
 	}
 
+	start := time.Now()
 	searchCtx, cancel := context.WithTimeout(ctx, 2*searchTimeout)
 	defer cancel()
 	s.sem <- struct{}{}
@@ -44,7 +45,7 @@ func (s *Service) FindArtistCandidatesFromSource(ctx context.Context, sourceName
 	if err != nil {
 		for _, e := range s.srcs {
 			if e.src.Name() == sourceName {
-				s.record(e, searchTimeout, err)
+				s.record(e, time.Since(start), err)
 				break
 			}
 		}
@@ -52,7 +53,7 @@ func (s *Service) FindArtistCandidatesFromSource(ctx context.Context, sourceName
 	}
 	for _, e := range s.srcs {
 		if e.src.Name() == sourceName {
-			s.record(e, time.Since(time.Now().Add(-searchTimeout)), nil)
+			s.record(e, time.Since(start), nil)
 			break
 		}
 	}
