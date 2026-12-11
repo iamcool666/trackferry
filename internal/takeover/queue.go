@@ -483,7 +483,7 @@ func (d *Dispatcher) song(q *queue, id int64) (*routing.Route, bool) {
 // more draws songs to come after a single one that was skipped.
 func (d *Dispatcher) more(q *queue) {
 	d.mu.Lock()
-	dry := !q.web && q.solo && q.pos == len(q.ids)-1
+	dry := !q.web && q.solo && !q.extending && q.pos == len(q.ids)-1
 	d.mu.Unlock()
 	if !dry || d.Random == nil {
 		return
