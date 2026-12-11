@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"trackferry/internal/intent"
@@ -338,5 +339,91 @@ func TestSingleNearSongByNamedSingerSkipsOnlineSearch(t *testing.T) {
 	}
 	if src.calls != 0 {
 		t.Fatalf("online search was unnecessarily asked %d times", src.calls)
+	}
+}
+
+type songExtensionSource struct {
+	name string
+	calls atomic.Int32
+	songs []online.Candidate
+}
+
+func (s *songExtensionSource) Name() string { return s.name }
+func (s *songExtensionSource) Search(context.Context, string) ([]online.Candidate, error) {
+	s.calls.Add(1)
+	return append([]online.Candidate(nil), s.songs...), nil
+}
+func (s *songExtensionSource) Resolve(_ context.Context, c online.Candidate) (string, error) {
+	return "https://audio.invalid/" + c.ID, nil
+}
+func (*songExtensionSource) Unprobed() bool { return true }
+
+func TestSongNameQueueExtensionUsesOnlineSourcesWhenLocalHasOnlyCurrentSong(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "周杰伦 - 晴天.mp3"), []byte("no tags"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	log := slog.New(slog.DiscardHandler)
+	lib := library.New(dir, st, log)
+	if err := lib.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	kuwo := &songExtensionSource{name: "kuwo", songs: []online.Candidate{
+		{Source: "kuwo", ID: "same", Title: "晴天", Artist: "周杰伦"},
+		{Source: "kuwo", ID: "seven", Title: "七里香", Artist: "周杰伦"},
+		{Source: "kuwo", ID: "wrong", Title: "其他歌曲", Artist: "其他歌手"},
+	}}
+	netease := &songExtensionSource{name: "netease", songs: []online.Candidate{
+		{Source: "netease", ID: "blue", Title: "青花瓷", Artist: "周杰伦"},
+	}}
+	r := &Router{Library: lib, Online: online.New(log, nil, kuwo, netease), Log: log}
+	m, ok := r.Track(lib.ArtistIDs("周杰伦")[0])
+	if !ok {
+		t.Fatal("local current song is not readable")
+	}
+	ext := r.ExtendSongQueue(ctx, &Route{Decision: Local, Source: "library", TrackID: m.ID, Title: m.Title, Artist: m.Artist})
+	if len(ext.LocalIDs) != 0 || len(ext.Online) != 2 {
+		t.Fatalf("one local song should be supplemented online: %+v", ext)
+	}
+	if ext.Online[0].Title == "晴天" || ext.Online[1].Title == "晴天" {
+		t.Fatalf("current song was duplicated: %+v", ext.Online)
+	}
+	if kuwo.calls.Load() != 1 || netease.calls.Load() != 1 {
+		t.Fatalf("local-source expansion should search enabled online sources: kuwo=%d netease=%d", kuwo.calls.Load(), netease.calls.Load())
+	}
+}
+
+func TestSongNameOnlineQueueExtensionStaysOnCurrentSource(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	log := slog.New(slog.DiscardHandler)
+	lib := library.New(dir, st, log)
+	if err := lib.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	kuwo := &songExtensionSource{name: "kuwo", songs: []online.Candidate{
+		{Source: "kuwo", ID: "k1", Title: "七里香", Artist: "周杰伦"},
+	}}
+	netease := &songExtensionSource{name: "netease", songs: []online.Candidate{
+		{Source: "netease", ID: "n1", Title: "青花瓷", Artist: "周杰伦"},
+	}}
+	r := &Router{Library: lib, Online: online.New(log, nil, kuwo, netease), Log: log}
+	ext := r.ExtendSongQueue(ctx, &Route{Decision: Online, Source: "kuwo", Title: "晴天", Artist: "周杰伦"})
+	if len(ext.Online) != 1 || ext.Online[0].Online != "kuwo:k1" {
+		t.Fatalf("online hit should extend from its own source only: %+v", ext)
+	}
+	if kuwo.calls.Load() != 1 || netease.calls.Load() != 0 {
+		t.Fatalf("online-source expansion switched platforms: kuwo=%d netease=%d", kuwo.calls.Load(), netease.calls.Load())
 	}
 }
