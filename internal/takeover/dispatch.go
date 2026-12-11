@@ -606,7 +606,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	} else {
 		ids, onlineSongs := rt.Queue(), rt.OnlineQueue()
 		if (len(ids) > 0 || len(onlineSongs) > 0) && d.Next != nil {
-			q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: slices.Clone(ids), order: slices.Clone(rt.Order()), first: rt, random: in.Kind == intent.KindRandom}
+			q := &queue{dev: c.DeviceID, hardware: hardware, list: rt.List, ids: slices.Clone(ids), order: slices.Clone(rt.Order()), random: in.Kind == intent.KindRandom}
 			if q.order == nil {
 				q.order = slices.Clone(ids)
 			}
@@ -623,6 +623,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 				q.ids, q.pos = slices.Clone(q.order), at
 			}
 			if q.random {
+				q.first = rt
 				q.randomBatchEnd = len(q.ids) - 1
 			}
 			req.Ended = d.follow(q)
