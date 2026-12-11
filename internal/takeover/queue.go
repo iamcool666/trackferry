@@ -39,6 +39,8 @@ type queue struct {
 	order []int64        // the list as it was given
 	first *routing.Route // song 0: one that is not in the library
 	solo  bool           // a single song: nothing follows it on its own
+	extending bool       // a song-name request is still discovering its continuation
+	waiting bool         // the current song ended before that discovery completed
 	move  sync.Mutex     // one move at a time
 
 	wishes    []Wish         // asked for by hand, before the list goes on
@@ -497,6 +499,81 @@ func (d *Dispatcher) more(q *queue) {
 	}
 }
 
+
+// extendSongQueue searches only after the first song has been accepted by the speaker.
+// Results are appended to the existing queue; the active song and its position are untouched.
+func (d *Dispatcher) extendSongQueue(rt *routing.Route, q *queue) {
+	extender, ok := d.Router.(interface {
+		ExtendSongQueue(context.Context, *routing.Route) routing.SongQueueExtension
+	})
+	var ext routing.SongQueueExtension
+	if ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+		ext = extender.ExtendSongQueue(ctx, rt)
+		cancel()
+	}
+	d.mu.Lock()
+	if d.queues[q.dev] != q {
+		d.mu.Unlock()
+		return
+	}
+	q.extending = false
+	added := 0
+	seenIDs := make(map[int64]bool, len(q.ids))
+	for _, id := range q.ids {
+		seenIDs[id] = true
+	}
+	for _, id := range ext.LocalIDs {
+		if id <= 0 || seenIDs[id] || len(q.ids) >= 20 {
+			continue
+		}
+		seenIDs[id] = true
+		q.ids = append(q.ids, id)
+		q.order = append(q.order, id)
+		added++
+	}
+	if len(ext.Online) > 0 && q.outside == nil {
+		q.outside = map[int64]Item{}
+	}
+	for _, song := range ext.Online {
+		if song.Online == "" || len(q.ids) >= 20 {
+			continue
+		}
+		duplicate := false
+		for _, item := range q.outside {
+			if strings.EqualFold(strings.TrimSpace(item.Title), strings.TrimSpace(song.Title)) &&
+				strings.EqualFold(strings.TrimSpace(item.Artist), strings.TrimSpace(song.Artist)) {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		id := int64(-1)
+		for q.outside[id].Online != "" {
+			id--
+		}
+		q.outside[id] = Item{Online: song.Online, Title: song.Title, Artist: song.Artist,
+			Cover: song.Cover, DurationMS: song.DurationMS}
+		q.ids = append(q.ids, id)
+		q.order = append(q.order, id)
+		added++
+	}
+	if added > 0 {
+		q.solo = false
+	}
+	waiting, turn := q.waiting, q.turn
+	q.waiting = false
+	if waiting && added == 0 {
+		delete(d.queues, q.dev)
+	}
+	d.mu.Unlock()
+	if waiting && added > 0 {
+		go d.advance(q, turn)
+	}
+}
+
 // lasts says until when songs follow on their own.
 func (d *Dispatcher) lasts(q *queue) {
 	t := time.Time{}
@@ -829,7 +906,12 @@ func (d *Dispatcher) advance(q *queue, n int) {
 	}
 	d.mu.Lock()
 	q.aside = false
-	solo, count := q.solo, len(q.ids)
+	solo, count, extending := q.solo, len(q.ids), q.extending
+	if !ok && solo && count == 1 && extending && d.queues[q.dev] == q && q.turn == n {
+		q.waiting = true
+		d.mu.Unlock()
+		return
+	}
 	d.mu.Unlock()
 	if d.PlayMode(ctx, q.dev) == ModeOne && (solo || fails == 0) {
 		rt, ok = d.song(q, id)
