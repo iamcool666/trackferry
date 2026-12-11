@@ -1056,3 +1056,83 @@ func onlineCover(id string) string {
 	}
 	return ""
 }
+
+
+// SongQueueExtension contains songs found after the current song has already been pushed.
+type SongQueueExtension struct {
+	LocalIDs []int64
+	Online   []QueueSong
+}
+
+// ExtendSongQueue discovers up to 19 more songs for a 01 song-name request.
+// Local songs are preferred for a local hit; online sources fill only the remaining slots.
+// An online hit stays on the exact source that supplied the current song.
+func (r *Router) ExtendSongQueue(ctx context.Context, rt *Route) SongQueueExtension {
+	var out SongQueueExtension
+	if rt == nil || rt.Artist == "" || r.Library == nil {
+		return out
+	}
+	const maxMore = artistQueueTarget - 1
+	seen := map[string]bool{}
+	mark := func(title, artist string) bool {
+		key := names.Norm(title) + "|" + names.Norm(artist)
+		if key == "|" || seen[key] {
+			return false
+		}
+		seen[key] = true
+		return true
+	}
+	mark(rt.Title, rt.Artist)
+
+	switch rt.Decision {
+	case Local:
+		ids := r.playableArtistIDs(rt.Artist)
+		var others []int64
+		for _, id := range ids {
+			if id == rt.TrackID {
+				continue
+			}
+			t, ok := r.Library.Track(id)
+			if !ok || !names.ArtistMatch(t.Artist, rt.Artist) || !mark(t.Title, t.Artist) {
+				continue
+			}
+			others = append(others, id)
+		}
+		if len(others) > 0 {
+			// Keep the current song first; shuffle only the songs that follow it.
+			rand.Shuffle(len(others), func(i, j int) { others[i], others[j] = others[j], others[i] })
+			out.LocalIDs = append(out.LocalIDs, others[:min(maxMore, len(others))]...)
+		}
+		remaining := maxMore - len(out.LocalIDs)
+		if remaining <= 0 || r.Online == nil {
+			return out
+		}
+		candidates, _ := r.Online.FindArtistCandidates(ctx, rt.Artist, remaining+4)
+		for _, c := range candidates {
+			if len(out.LocalIDs)+len(out.Online) >= maxMore {
+				break
+			}
+			if c.Restricted || c.ID == "" || !names.ArtistMatch(c.Artist, rt.Artist) || !mark(c.Title, c.Artist) {
+				continue
+			}
+			out.Online = append(out.Online, QueueSong{Online: c.Key, Title: c.Title, Artist: c.Artist,
+				Cover: onlineCover(c.ID), DurationMS: c.DurationMS})
+		}
+	case Online:
+		if r.Online == nil {
+			return out
+		}
+		candidates := r.Online.FindArtistCandidatesFromSource(ctx, rt.Source, rt.Artist, maxMore)
+		for _, c := range candidates {
+			if len(out.Online) >= maxMore {
+				break
+			}
+			if c.Restricted || c.ID == "" || !names.ArtistMatch(c.Artist, rt.Artist) || !mark(c.Title, c.Artist) {
+				continue
+			}
+			out.Online = append(out.Online, QueueSong{Online: c.Key, Title: c.Title, Artist: c.Artist,
+				Cover: onlineCover(c.ID), DurationMS: c.DurationMS})
+		}
+	}
+	return out
+}
