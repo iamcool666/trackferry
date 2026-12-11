@@ -518,6 +518,9 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	} else if in.Kind == intent.KindArtist || in.Kind == intent.KindRandom {
 		d.Forget(c.DeviceID)
 	}
+	if in.Kind == intent.KindSong && rt.Artist != "" && (rt.Decision == routing.Local || rt.Decision == routing.Online) {
+		rt.List = rt.Artist + "的歌"
+	}
 	save := func() {
 		if err := d.Store.SetCommandRoute(bg, c.ID, rt.JSON()); err != nil {
 			d.Log.Warn("点歌　结果没有存上", "记录", c.ID, "原因", err)
